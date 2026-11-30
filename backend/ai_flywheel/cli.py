@@ -8,22 +8,50 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-import uvicorn
+HOOK_FORWARD_TIMEOUT_SECONDS = 2.5
 
-from ai_flywheel.app import create_app
-from ai_flywheel.config import load_config
-from ai_flywheel.core.doctor import PASS, run_doctor
-from ai_flywheel.core.onboarding import (
-    SUPPORTED_CLIENTS,
-    apply_init_client,
-    plan_init_client,
-)
-from ai_flywheel.mcp_server import build_mcp_server
-from ai_flywheel.runtime import FlywheelRuntime
-from ai_flywheel.storage.seed import seed_demo_data
+
+def _hook_forward_index(argv: list[str]) -> int | None:
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token in {"--config", "--base-dir"}:
+            index += 2
+            continue
+        if token.startswith("--config=") or token.startswith("--base-dir="):
+            index += 1
+            continue
+        break
+    if index < len(argv) and argv[index] == "hook-forward":
+        return index
+    return None
+
+
+def _run_hook_forward(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="flywheel hook-forward")
+    parser.add_argument("client", help="Client name, e.g. codex or claude-code")
+    parser.add_argument("--url", default="http://127.0.0.1:8765", help="Base URL of running ai-flywheel server")
+    args = parser.parse_args(argv)
+    raw = sys.stdin.read()
+    endpoint = f"{args.url.rstrip('/')}/api/hooks/{args.client}"
+    try:
+        req = urllib.request.Request(
+            endpoint,
+            data=raw.encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=HOOK_FORWARD_TIMEOUT_SECONDS) as resp:
+            sys.stdout.write(resp.read().decode("utf-8"))
+    except Exception:
+        sys.stdout.write('{"continue": true}')
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    hook_index = _hook_forward_index(raw_argv)
+    if hook_index is not None:
+        return _run_hook_forward(raw_argv[hook_index + 1 :])
     parser = argparse.ArgumentParser(prog="flywheel", description="AI Collaboration Flywheel CLI")
     parser.add_argument("--config", default=None, help="Path to flywheel.yaml")
     parser.add_argument("--base-dir", default=None, help="Repository / working root directory")
@@ -64,6 +92,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_doctor.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
+    from ai_flywheel.core.onboarding import SUPPORTED_CLIENTS
+
     p_init = sub.add_parser(
         "init-client",
         help="Render (dry-run) or merge the ai-flywheel MCP entry into a client configuration",
@@ -86,6 +116,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "doctor":
+        from ai_flywheel.config import load_config
+        from ai_flywheel.core.doctor import PASS, run_doctor
+
         try:
             cfg = load_config(config_path=args.config, base_dir=args.base_dir)
         except Exception as exc:
@@ -110,6 +143,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if report["ok"] else 1
 
     if args.command == "init-client":
+        from ai_flywheel.config import load_config
+        from ai_flywheel.core.onboarding import apply_init_client, plan_init_client
+
         try:
             cfg = load_config(config_path=args.config, base_dir=args.base_dir)
         except Exception as exc:
@@ -178,21 +214,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.command == "hook-forward":
-        raw = sys.stdin.read()
-        endpoint = f"{args.url.rstrip('/')}/api/hooks/{args.client}"
-        try:
-            req = urllib.request.Request(
-                endpoint,
-                data=raw.encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                sys.stdout.write(resp.read().decode("utf-8"))
-        except Exception:
-            sys.stdout.write('{"continue": true}')
-        return 0
+        return _run_hook_forward([args.client, "--url", args.url])
 
     if args.command == "serve":
+        import uvicorn
+
+        from ai_flywheel.app import create_app
+        from ai_flywheel.runtime import FlywheelRuntime
+
         rt = FlywheelRuntime.create(
             config_path=args.config,
             base_dir=args.base_dir,
@@ -210,6 +239,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "mcp-stdio":
+        from ai_flywheel.mcp_server import build_mcp_server
+        from ai_flywheel.runtime import FlywheelRuntime
+
         rt = FlywheelRuntime.create(
             config_path=args.config,
             base_dir=args.base_dir,
@@ -219,12 +251,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "seed":
+        from ai_flywheel.runtime import FlywheelRuntime
+        from ai_flywheel.storage.seed import seed_demo_data
+
         rt = FlywheelRuntime.create(config_path=args.config, base_dir=args.base_dir)
         res = seed_demo_data(rt.cfg, rt.db, rt.activation, rt.receipts)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
 
     if args.command == "run":
+        from ai_flywheel.runtime import FlywheelRuntime
+
         rt = FlywheelRuntime.create(config_path=args.config, base_dir=args.base_dir)
         run = rt.orchestrator.start_run(
             trigger="cli",
@@ -235,6 +272,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if run.status.value in {"PASS", "AWAITING_APPROVAL", "PARTIAL", "CANCELLED"} else 1
 
     if args.command == "export-public":
+        from ai_flywheel.runtime import FlywheelRuntime
+
         rt = FlywheelRuntime.create(config_path=args.config, base_dir=args.base_dir)
         snap = rt.publication.export_public_snapshot()
         out_path = Path(args.output).resolve()
