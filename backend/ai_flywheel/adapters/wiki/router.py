@@ -675,6 +675,21 @@ def _evaluate_incident_route(
     return decision
 
 
+def _path_matches_project(
+    segment: str, project: dict[str, Any], candidates: list[dict[str, Any]]
+) -> bool:
+    """Whether a path's project segment uniquely names the already-validated ``project``.
+
+    Matches the project's canonical directory name directly, or its ``project_id`` / alias
+    only when that identifier resolves unambiguously to this exact candidate across the
+    mounted Wiki. Never matches another project, an ambiguous alias, or an unknown name.
+    """
+    if segment.lower() == project["dir_name"].lower():
+        return True
+    state, matched = declared_project(segment, candidates)
+    return state == "ok" and matched is project
+
+
 def _evaluate_deposit_route(
     *,
     context: RouteContext,
@@ -743,9 +758,12 @@ def _evaluate_deposit_route(
         return verdict(False, code=conflict[0], detail=conflict[1])
 
     # 1. The path names one page inside the domain's directory.
+    #    A planner that declared a valid project via its `project_id` or alias may also use
+    #    that same unambiguous identifier in `relative_path`; canonicalise it to the project's
+    #    real directory name once verified against the already-validated project.
     parts = _domain_path_parts(rel, context.projects_root_rel)
     domain = next((item for item in domains if parts and item["subdir"] == parts[1]), None)
-    if parts is None or parts[0].lower() != name.lower() or domain is None:
+    if parts is None or not _path_matches_project(parts[0], project, candidates.projects) or domain is None:
         where = " | ".join(item["subdir"] for item in domains)
         return verdict(
             False,
@@ -753,14 +771,20 @@ def _evaluate_deposit_route(
             detail=f"{UNROUTED_REASON_TEXT['domain_path_mismatch']}：目标路径须为 "
             f"{context.projects_root_rel}/{name}/({where})/<页面名>.md，实际为 {rel or '（空）'}",
         )
+    canonical_rel = (
+        f"{context.projects_root_rel}/{name}/{parts[1]}/{parts[2]}"
+        if parts[0].lower() != name.lower()
+        else rel
+    )
     file_name = parts[2]
     if not file_name.lower().endswith(".md") or any(
-        segment.startswith((".", "archive-")) or segment in FORBIDDEN_PATH_SEGMENTS for segment in rel.split("/")
+        segment.startswith((".", "archive-")) or segment in FORBIDDEN_PATH_SEGMENTS
+        for segment in canonical_rel.split("/")
     ):
         return verdict(
             False,
             code="domain_path_mismatch",
-            detail=f"{UNROUTED_REASON_TEXT['domain_path_mismatch']}：{rel} 不是领域目录下的 Markdown 页面",
+            detail=f"{UNROUTED_REASON_TEXT['domain_path_mismatch']}：{canonical_rel} 不是领域目录下的 Markdown 页面",
         )
     stem = file_name[: -len(".md")]
     if any(template.get("knowledge_kind") == "ddl" for template in domain["templates"]) and not is_single_table_name(stem):
@@ -771,10 +795,11 @@ def _evaluate_deposit_route(
         )
 
     # 2. The page that exists, if any, decides what the action can mean.
-    existing = context.read_document(rel) if context.read_document is not None else None
+    existing = context.read_document(canonical_rel) if context.read_document is not None else None
     flags: dict[str, Any] = {
         "domain": domain["domain"],
         "sensitive": bool(domain["sensitive"]) or declares_private_page(existing or content),
+        "resolved_path": canonical_rel,
     }
     if flags["sensitive"]:
         # A configuration page records where a credential is kept, never the credential itself.
@@ -796,14 +821,14 @@ def _evaluate_deposit_route(
     if action == "update" or existing is not None:
         if existing is None:
             return verdict(
-                False, code="update_target_missing", detail=f"{UNROUTED_REASON_TEXT['update_target_missing']}：{rel}"
+                False, code="update_target_missing", detail=f"{UNROUTED_REASON_TEXT['update_target_missing']}：{canonical_rel}"
             )
         existing_type = _frontmatter_field(existing, "type")
         if existing_type != page_type:
             return verdict(
                 False,
                 code="update_target_type_mismatch",
-                detail=f"{UNROUTED_REASON_TEXT['update_target_type_mismatch']}：{rel} 为「{existing_type or '未知'}」，"
+                detail=f"{UNROUTED_REASON_TEXT['update_target_type_mismatch']}：{canonical_rel} 为「{existing_type or '未知'}」，"
                 f"路由声明为「{page_type}」",
             )
         template_sections = [name for template in domain["templates"] for name in template["body_sections"]]
@@ -821,7 +846,7 @@ def _evaluate_deposit_route(
                 detail=f"{UPDATE_NO_NEW_CONTENT}：{UNROUTED_REASON_TEXT['update_no_new_content']}"
                 f"（{stem}，{merge.duplicates} 条均已存在）",
             )
-        gate = context.validate_document(rel, merge.merged)
+        gate = context.validate_document(canonical_rel, merge.merged)
         if not gate.ok:
             return verdict(
                 False,
@@ -837,12 +862,13 @@ def _evaluate_deposit_route(
         )
 
     # 3. A new page: the draft when it already satisfies the schema, else the template's shape.
-    if check is not None and check.ok:
-        if check.page_type != page_type:
+    effective_check = context.validate_document(canonical_rel, content) if canonical_rel != rel else check
+    if effective_check is not None and effective_check.ok:
+        if effective_check.page_type != page_type:
             return verdict(
                 False,
                 code="declaration_invalid",
-                detail=f"声明的页面类型「{page_type}」与草稿页面的类型「{check.page_type}」不一致",
+                detail=f"声明的页面类型「{page_type}」与草稿页面的类型「{effective_check.page_type}」不一致",
             )
         return routed(page=content)
     draft_type = _frontmatter_field(content, "type")
@@ -869,7 +895,7 @@ def _evaluate_deposit_route(
     )
     gate_issues = [{"code": "DOMAIN_PAGE_BUILD", "message": note} for note in problems]
     if not gate_issues:
-        gate = context.validate_document(rel, page)
+        gate = context.validate_document(canonical_rel, page)
         gate_issues = list(gate.issues) if not gate.ok else []
     if gate_issues:
         placement = [issue for issue in gate_issues if issue.get("code") in _PLACEMENT_ISSUE_CODES]

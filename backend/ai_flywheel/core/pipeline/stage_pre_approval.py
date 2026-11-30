@@ -638,10 +638,21 @@ class PreApprovalStagesMixin:
                         new_md,
                     )
                 )
-                side_effect = index_registration.side_effect() if index_registration else None
+                wiki_index_registration = (
+                    self.knowledge.wiki_gate.plan_wiki_index_registration(
+                        new_rel,
+                        new_md,
+                    )
+                )
+                side_effects: list[dict[str, Any]] = []
                 candidate_paths = {new_rel}
-                if side_effect and side_effect.get("status") == "update":
-                    candidate_paths.add(str(side_effect["target_path"]))
+                for reg in (index_registration, wiki_index_registration):
+                    if reg is None:
+                        continue
+                    eff = reg.side_effect()
+                    side_effects.append(eff)
+                    if eff.get("status") == "update":
+                        candidate_paths.add(str(eff["target_path"]))
                 if len(knowledge_write_paths | candidate_paths) > max_physical_paths:
                     index_capacity_drops.append(
                         {
@@ -657,7 +668,7 @@ class PreApprovalStagesMixin:
                 used_norm_paths.add(new_rel)
                 w.relative_path = new_rel
                 w.content_preview = new_md
-                w.side_effects = [side_effect] if side_effect else []
+                w.side_effects = side_effects
                 apply_route_decision(w, decision)
                 routed_writes.append(w)
                 routed_docs.append(

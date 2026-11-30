@@ -366,7 +366,8 @@ def _p03_deposit_text(
         "4. architecture_flows and business_calibers follow the same rule for the pages of their domain.\n"
         'EVERY domain "knowledge_doc" carries "wiki_route"={"page_type": <one page_types value of that domain>, '
         '"project": <one project, copied exactly>, "reason": "..."}; "relative_path" = that domain\'s target_path with '
-        '{project} and {page} filled in; "action"="create|update"; and a "content_preview" that REPLACES the shape of '
+        '{project} (use the candidate\'s exact "project" directory name, not "project_id") and {page} filled in; '
+        '"action"="create|update"; and a "content_preview" that REPLACES the shape of '
         'rule 1. For action="update" it is ONLY the increment: no frontmatter, no "# " title and nothing the page '
         'already holds, just the sections to extend, each as "## <section name copied from the domain\'s templates '
         'body_sections or from domain_page_sections>" followed by the new rows or bullets, a table row having exactly '

@@ -413,8 +413,10 @@ class RouteDecision:
     incremental: bool = False
     sensitive: bool = False
     relabel: str = ""  # CREATE_TARGET_EXISTS when a create met an existing page and became an update
-    # Working state the normalisation step reads back: the page a create will write, or the
-    # increment an update will merge (already free of what the page holds).
+    # Working state the normalisation step reads back: the canonical relative path (when a
+    # domain path used the validated project's project_id or alias), the page a create will
+    # write, or the increment an update will merge (already free of what the page holds).
+    resolved_path: str = ""
     page: str = ""
     increment: str = ""
     duplicates: int = 0

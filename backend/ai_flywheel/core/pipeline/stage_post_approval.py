@@ -15,7 +15,9 @@ from typing import Any
 from ai_flywheel.adapters.runners import normalize_rule_payload
 from ai_flywheel.adapters.wiki import (
     UPDATE_NO_NEW_CONTENT,
+    WIKI_INDEX_SIDE_EFFECT_KIND,
     approved_registration_matches,
+    approved_wiki_index_registration_matches,
 )
 from ai_flywheel.core.pipeline.constants import LANDING_FAILED_REASON
 from ai_flywheel.core.pipeline.git_commit import commit_p04_written_files
@@ -144,7 +146,7 @@ class PostApprovalStagesMixin:
             physical_paths.update(
                 str(effect["target_path"])
                 for effect in item.side_effects
-                if effect.get("kind") == "practice_index_entry"
+                if effect.get("kind") in {"practice_index_entry", WIKI_INDEX_SIDE_EFFECT_KIND}
                 and effect.get("status") == "update"
                 and effect.get("target_path")
             )
@@ -159,6 +161,17 @@ class PostApprovalStagesMixin:
                         f"for '{item.title}'. Re-plan and approve the batch."
                     )
                 physical_paths.add(registration.target_relative_path)
+            wiki_index_reg = self.knowledge.wiki_gate.plan_wiki_index_registration(
+                item.relative_path,
+                item.content_preview,
+            )
+            if wiki_index_reg is not None and wiki_index_reg.status == "update":
+                if not approved_wiki_index_registration_matches(wiki_index_reg, item.side_effects):
+                    raise ValueError(
+                        "P04 wiki-index side effect is outside the approved scope "
+                        f"for '{item.title}'. Re-plan and approve the batch."
+                    )
+                physical_paths.add(wiki_index_reg.target_relative_path)
         limit = max(1, int(self.cfg.knowledge_sink.max_write_set))
         if len(physical_paths) > limit:
             raise ValueError(
@@ -382,13 +395,14 @@ class PostApprovalStagesMixin:
                     if res.get("merge"):
                         merged_domain_pages += 1
                     written_paths.append(res["relative_path"])
-                    index_receipt = res.get("practice_index") or {}
-                    if (
-                        index_receipt.get("status") == "update"
-                        and index_receipt.get("target_path")
-                        and index_receipt["target_path"] not in written_index_paths
-                    ):
-                        written_index_paths.append(str(index_receipt["target_path"]))
+                    for receipt_key in ("practice_index", "wiki_index"):
+                        index_receipt = res.get(receipt_key) or {}
+                        if (
+                            index_receipt.get("status") == "update"
+                            and index_receipt.get("target_path")
+                            and index_receipt["target_path"] not in written_index_paths
+                        ):
+                            written_index_paths.append(str(index_receipt["target_path"]))
                     write_receipts.append(res)
                 elif item.target_kind == "flywheel_rule":
                     normalized_payload = normalize_rule_payload(item)

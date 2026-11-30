@@ -342,7 +342,7 @@ D2 写后钩子的 `--write-set` MUST 同时包含主卡与项目索引。成功
 
 系统 SHALL 对声明为项目领域页面类型（如 `project-algorithm`、`project-architecture`、`project-config`）的 `knowledge_doc` 计划项执行确定性路由与写前校验：
 - 必须通过与经验卡同等的候选项目精确匹配与工作区/内容冲突校验；
-- 目标相对路径必须匹配该页面类型在 `.wiki-schema.md` 中声明的分区与 `path_pattern`；
+- 目标相对路径必须落在该已验证项目对应领域的合法子目录下，并匹配 `.wiki-schema.md` 中声明的分区与 `path_pattern`；当目标路径的项目段使用该已验证项目的 `project_id` 或在候选集中唯一指向该项目的别名时，系统 MUST 将目标路径规范化为该项目的真实目录名路径，再执行既有页面读取、增量合并与写前校验；当路径项目段指向其他项目、未知项目或存在跨项目歧义别名时，MUST 拒绝路由（`domain_path_mismatch`），不得猜测或跨项目改判；
 - 动作为 `update` 时目标文件必须已存在，且增量合并后必须保留原文件既有章节并在写前去除完全重复的内容（无新增实质内容时丢弃并留痕 `UPDATE_NO_NEW_CONTENT`）；
 - 动作为 `create` 而目标文件已存在时，MUST 不得静默覆写原文件（应改标或拒绝并留痕）。
 
@@ -353,6 +353,14 @@ D2 写后钩子的 `--write-set` MUST 同时包含主卡与项目索引。成功
 #### Scenario: 重复的增量内容被丢弃留痕
 - **WHEN** 计划项对已有表结构页执行 `action="update"`，但其待补充条目均已存在于原文件中
 - **THEN** 系统不修改磁盘文件，并记录 `UPDATE_NO_NEW_CONTENT`
+
+#### Scenario: 领域页路径使用已验证项目的 project_id 或唯一别名时规范化落点
+- **WHEN** 候选项目目录名为 `alpha-orders`、`project_id` 为 `alpha`，模型在 `wiki_route.project` 声明 `alpha` 且将 `relative_path` 写为 `{项目根}/alpha/数据库结构/orders.md`
+- **THEN** 路由校验将其规范化为 `{项目根}/alpha-orders/数据库结构/orders.md`，读取该规范路径上的既有文件并完成校验与落点返回
+
+#### Scenario: 领域页路径指向其他项目、未知段或歧义别名时仍被拒绝
+- **WHEN** 模型声明项目 `alpha`，但 `relative_path` 的项目段为另一项目的标识、不存在的项目名或被多个候选项目共用的别名
+- **THEN** 路由校验 MUST 拒绝该项（`domain_path_mismatch`），不得改写为目标项目目录
 
 ### Requirement: 敏感项目配置页强制审批与凭据零落盘护栏
 当 `knowledge_doc` 计划项的目标页面类型为 `project-config` 或目标路径命中敏感配置分区（或原文件 frontmatter 含 `sensitivity: private_sensitive`）时，`models.is_sensitive_write()` MUST 返回真，使其在审批门、Web 控制台与外部审批卡片上统一触发人工审批，不得在 `smart` 模式下自动静默落盘。
@@ -381,4 +389,21 @@ D2 写后钩子的 `--write-set` MUST 同时包含主卡与项目索引。成功
 #### Scenario: allowed_write_prefixes 未开放事故前缀时拒绝路由
 - **WHEN** 挂载 Wiki 声明了 `incident` 类型，但 `allowed_write_prefixes` 未包含事故目录前缀
 - **THEN** `incident` 不得进入可路由候选，模型强行声明 `incident` 时必须被拦截为未路由并留痕
+
+### Requirement: 非项目正式页与挂载 Wiki 根索引原子登记
+当 Schema 治理的挂载 Wiki 在 `core_contract.core_files` 中存在根分类索引（`type: index`），且 P04 写入的是 `formal_active` 范围内非项目分区（不在 `partition_contract.families.project` 内）且状态属于该页面类型 `indexable_status` 的正式页面（如 `incident` 事故卡）时，系统 SHALL 在同一受控补偿事务中确保该根索引正文包含指向该页面的路径限定 WikiLink（`- [[<相对路径去后缀>|<文件名>]]`）：
+
+- P03 路由规划阶段 MUST 预计算该根索引副作用（`kind="wiki_index_entry"`）并记录在计划项 `side_effects` 中，同时计入单批物理写入路径上限；
+- P04 写入前 MUST 核验该根索引副作用在已批准写入范围内，并通过跨进程文件锁串行执行读改写；同一页面已有路径限定链接时 MUST 视为已登记（`already_present`），不得重复插入；
+- 写入成功时 MUST 将主文档与根索引一并传入 D2 后检的 `--write-set`；主文档写入、回读校验、topic lint 或 D2 后检任一步失败时，系统 MUST 将主文档与根索引同时回滚至写前字节（preimage），再执行回滚后索引重同步；
+- 挂载 Wiki 不存在根 `type: index` 文件时，系统 MUST 视为无需根索引登记，保持既有写入行为不变；
+- 直接以 `knowledge_doc` 指向根索引文件的写入 MUST 继续被前缀白名单与核心文件门禁（`CORE_FILE_BLOCKED`）阻断。
+
+#### Scenario: 事故卡写入时原子登记到根索引并一并送入 D2 后检
+- **WHEN** 挂载 Wiki 存在根 `type: index` 文件，且 P03 规划的两张事故卡经人工审批进入 P04
+- **THEN** P03 为每张事故卡预览 `wiki_index_entry` 副作用；P04 串行向根索引对应分区追加两条路径限定 WikiLink，并将卡片与根索引路径一并传入 D2 后检；重复规划已登记卡片时返回 `already_present`
+
+#### Scenario: D2 后检阻断时主文档与根索引双路径回滚
+- **WHEN** 事故卡与根索引写入后 D2 后检返回阻断
+- **THEN** 新建事故卡被删除且根索引恢复至精确写前字节，批次回退为 `FAILED`
 

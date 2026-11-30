@@ -32,6 +32,14 @@ from ai_flywheel.adapters.wiki.postflight import (
     run_topic_lint,
     work_root_env,
 )
+from ai_flywheel.adapters.wiki.global_index import (
+    WIKI_INDEX_SIDE_EFFECT_KIND,
+    WIKI_INDEX_TYPE,
+    WikiIndexError,
+    WikiIndexRegistration,
+    approved_wiki_index_registration_matches,
+    plan_wiki_index_registration,
+)
 from ai_flywheel.adapters.wiki.practice_index import (
     PRACTICE_INDEX_FILE,
     PRACTICE_INDEX_MARKER,
@@ -165,6 +173,10 @@ __all__ = [
     "RoutingCandidates",
     "PracticeIndexError",
     "PracticeIndexRegistration",
+    "WIKI_INDEX_SIDE_EFFECT_KIND",
+    "WIKI_INDEX_TYPE",
+    "WikiIndexError",
+    "WikiIndexRegistration",
     "WikiGate",
     "WikiGateError",
     "WikiGateResult",
@@ -200,7 +212,9 @@ __all__ = [
     "page_section_sketch",
     "preserves_existing",
     "approved_registration_matches",
+    "approved_wiki_index_registration_matches",
     "plan_practice_index_registration",
+    "plan_wiki_index_registration",
     "practice_index_write_lock",
     "project_of_path",
     "resync_after_rollback",

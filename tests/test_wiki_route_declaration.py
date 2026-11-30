@@ -2726,6 +2726,146 @@ def test_a_domain_page_path_must_name_one_page_of_the_domains_directory(tmp_path
     assert (rt.knowledge.root / ORDERS_REL).read_bytes() == ORDERS_PAGE.encode("utf-8")
 
 
+@pytest.mark.parametrize("path_project", [DEPOSIT_PROJECT[1], DEPOSIT_PROJECT[2][1]])
+def test_domain_path_using_validated_projects_id_or_alias_canonicalizes_to_dir_name(
+    tmp_path: Path, path_project: str
+):
+    """When the planner declares a project by project_id/alias and uses that same unambiguous
+    identifier in the domain relative_path, routing canonicalises the path to the project's
+    directory name for both create and update instead of failing with domain_path_mismatch."""
+    rt = _deposit_runtime(tmp_path)
+    gate = rt.knowledge.wiki_gate
+
+    # 1. Create a new table page whose relative_path uses project_id / alias.
+    create_rel = _page(TABLE_DIR, "payments", path_project)
+    created = _domain_route(rt, create_rel, PAYMENTS_DRAFT, title="payments 支付流水表", action="create")
+    assert (created.routed, created.domain, created.resolved_path) == (True, "数据库结构", PAYMENTS_REL)
+    assert gate.normalize_planned_document(
+        create_rel, "payments 支付流水表", "新建 payments 表结构页", PAYMENTS_DRAFT, route=created, action="create"
+    ) == (PAYMENTS_REL, created.page)
+    assert gate.validate_document(PAYMENTS_REL, created.page).ok
+
+    # 2. Update an existing table page (orders.md lives under the canonical dir_name).
+    update_rel = _page(TABLE_DIR, "orders", path_project)
+    updated = _domain_route(rt, update_rel, ORDERS_INCREMENT, action="update")
+    assert (updated.routed, updated.incremental, updated.resolved_path) == (True, True, ORDERS_REL)
+    assert gate.normalize_planned_document(
+        update_rel, "orders 表结构增量", "补记已查证字段", ORDERS_INCREMENT, route=updated, action="update"
+    ) == (ORDERS_REL, updated.increment)
+
+
+def test_domain_path_canonicalization_refuses_other_unknown_or_ambiguous_projects(tmp_path: Path):
+    """Canonicalization never rewrites a path that names another project, an unknown segment,
+    or an alias shared ambiguously across two projects."""
+    rt = _deposit_runtime(tmp_path)
+    _register_project(rt.knowledge.root, BILLING_PROJECT[0], BILLING_PROJECT[1], ("共享别名",))
+    _register_project(rt.knowledge.root, "gamma-shared-共享", "gamma", ("共享别名",))
+
+    # Unknown segment -> domain_path_mismatch
+    unknown = _domain_route(rt, _page(TABLE_DIR, "payments", "unknown-proj"), PAYMENTS_DRAFT, action="create")
+    assert (unknown.routed, unknown.reason_code) == (False, "domain_path_mismatch")
+
+    # Ambiguous alias shared by two projects -> domain_path_mismatch
+    ambiguous = _domain_route(rt, _page(TABLE_DIR, "payments", "共享别名"), PAYMENTS_DRAFT, action="create")
+    assert (ambiguous.routed, ambiguous.reason_code) == (False, "domain_path_mismatch")
+
+    # Different project's project_id even when workspace confirms alpha -> domain_path_mismatch
+    other = _domain_route(
+        rt,
+        _page(TABLE_DIR, "payments", BILLING_PROJECT[1]),
+        PAYMENTS_DRAFT,
+        source_workspaces=["D:/work/alpha-orders"],
+        action="create",
+    )
+    assert (other.routed, other.reason_code) == (False, "domain_path_mismatch")
+
+
+def test_p03_and_p04_land_domain_page_at_canonical_path_when_model_uses_project_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """End-to-end: P03 returns a domain relative_path with project_id; P03 canonicalises it
+    to dir_name and P04 writes the page to the canonical directory on disk."""
+    rt = _deposit_runtime(tmp_path)
+    rt.cfg.runner.mode = "api"
+    rt.cfg.runner.api.base_url = "http://127.0.0.1:9999/v1"
+    rt.cfg.runner.api.model = "mock-model"
+    rt.cfg.workflow.approval_mode = "auto"
+    rt.cfg.safety_valves.auto_approve_writes = True
+
+    rt.register_session(
+        RegisterSessionRequest(
+            client="codex",
+            session_id="s-domain-id",
+            title="核实 payments 表结构",
+            project="alpha",
+            workspace="D:/work/alpha-orders",
+            summary="查证 payments 表字段",
+            content="用户：核实 payments 表字段。助手：amount 为 int 分单位，status=2 为失败。",
+        )
+    )
+    review_json = json.dumps(
+        {
+            "findings": [
+                {
+                    "session_key": "codex:s-domain-id",
+                    "client": "codex",
+                    "project": "alpha",
+                    "title": "核实 payments 表结构",
+                    "worthy": True,
+                    "category": "project",
+                    "skip_reason": "",
+                    "facts": ["payments.amount 为 int，单位为分"],
+                    "anomalies": [],
+                    "tags": ["alpha"],
+                    "suggest_rule": False,
+                    "skill_route": {"hit": False, "action": "none", "target_skill": "", "reason": "单次查证"},
+                    "domain_signals": {
+                        "database_tables": [
+                            {"table": "payments", "verified_fields": ["amount int"], "enums": ["status=2 失败"], "join_keys": ["order_id"], "pitfalls": []}
+                        ],
+                        "project_configs": [],
+                        "architecture_flows": [],
+                        "business_calibers": [],
+                    },
+                }
+            ],
+            "mistakes": [],
+            "dissents": [],
+            "repeated_workflows": [],
+        },
+        ensure_ascii=False,
+    )
+    plan_json = json.dumps(
+        {
+            "planned_writes": [
+                {
+                    "target_kind": "knowledge_doc",
+                    "action": "create",
+                    "title": "payments 支付流水表",
+                    "summary": "记录 payments 表已证字段与枚举。",
+                    "relative_path": _page(TABLE_DIR, "payments", DEPOSIT_PROJECT[1]),
+                    "source_session_keys": ["codex:s-domain-id"],
+                    "content_preview": PAYMENTS_DRAFT,
+                    "wiki_route": TABLE_ROUTE,
+                }
+            ]
+        },
+        ensure_ascii=False,
+    )
+
+    def _fake_chat(_self: Any, prompt: str, _sys: str) -> str:
+        return review_json if prompt.startswith("You are the P02 Review Worker") else plan_json
+
+    monkeypatch.setattr(OpenAICompatibleRunner, "_call_chat_completion", _fake_chat)
+    run = rt.orchestrator.start_run(trigger="test", phase="daily", session_keys=["codex:s-domain-id"])
+
+    assert run.status == RunStatus.PASS, run.error
+    assert len(run.planned_writes) == 1
+    assert run.planned_writes[0].relative_path == PAYMENTS_REL
+    assert (rt.knowledge.root / PAYMENTS_REL).is_file()
+    assert not (rt.knowledge.root / _page(TABLE_DIR, "payments", DEPOSIT_PROJECT[1])).exists()
+
+
 def test_one_table_per_page_applies_to_the_table_domain_only(tmp_path: Path):
     rt = _deposit_runtime(tmp_path)
     caliber_rel = _page("业务算法", "amount,rounding")
@@ -3834,3 +3974,155 @@ def test_an_incident_card_takes_the_gate_every_sensitive_write_takes(
     assert reason == (
         "当前为每次人工审批模式（共 1 项）" if approval_mode == "always" else "事故卡属于敏感写入，需人工确认后才会落盘"
     )
+
+
+_SYNTHESIS_ROOT_INDEX = textwrap.dedent(
+    f"""\
+    ---
+    title: 知识库索引
+    description: 测试 Wiki 分类索引
+    type: index
+    created: 2026-11-01
+    updated: 2026-11-28
+    status: active
+    authority: wiki-classified-index
+    load_policy: index_then_on_demand
+    generated_by: test-generator
+    ---
+
+    # 知识库索引
+
+    ## 事故台账
+
+    > 协作事故台账。
+
+    - [[{INCIDENT_LEDGER}/001-2026-11-01-历史事故|001-2026-11-01-历史事故]]
+    - [[{INCIDENT_ROOT}/通用复盘|通用复盘]]
+
+    ---
+
+    ## 相关页面
+    """
+)
+
+
+def _incident_schema_with_indexable_synthesis() -> str:
+    fm_text, body = split_frontmatter(incident_schema())
+    data = yaml.safe_load(fm_text)
+    data["core_contract"]["core_files"] = list(
+        dict.fromkeys([*(data["core_contract"].get("core_files") or []), "index-索引.md"])
+    )
+    data["partition_contract"]["families"] = {"project": ["projects"], "knowledge": ["incidents"]}
+    content = data["content_contract"]
+    formal = content.setdefault("scope_profiles", {}).setdefault("formal_active", {})
+    formal["partition_ids"] = list(dict.fromkeys([*(formal.get("partition_ids") or []), "incidents"]))
+    content.setdefault("partitions", {})["incidents"] = {
+        "root_ref": "partition_contract.partitions.incidents.root",
+        "label": "事故台账",
+        "count_mode": "recursive_markdown",
+        "allowed_page_types": ["incident"],
+    }
+    content["page_types"]["incident"]["indexable_status"] = ["active"]
+    return f"---\n{yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=1000)}---\n{body}"
+
+
+def test_incident_cards_atomically_register_in_wiki_root_index_and_pass_write_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """When a mounted Wiki holds a root ``type: index`` file, P03 previews the
+    ``wiki_index_entry`` side effect, P04 appends path-qualified WikiLinks for each
+    incident card under the matching section, and passes both paths to postflight."""
+    rel_1 = _incident_rel(_file_name(slug="first-incident"))
+    rel_2 = _incident_rel(_file_name(slug="second-incident"))
+
+    def plan(key: str) -> list[dict[str, Any]]:
+        return [
+            _incident_item(key, relative_path=rel_1, title="第一起协作事故"),
+            _incident_item(key, relative_path=rel_2, title="第二起协作事故"),
+        ]
+
+    rt, _runner, key = _incident_run(tmp_path, monkeypatch, plan)
+    (rt.knowledge.root / ".wiki-schema.md").write_text(
+        _incident_schema_with_indexable_synthesis(), encoding="utf-8"
+    )
+    index_path = rt.knowledge.root / "index-索引.md"
+    index_path.write_bytes(_SYNTHESIS_ROOT_INDEX.encode("utf-8"))
+
+    seen_postflight_sets: list[list[str]] = []
+
+    def _spy_postflight(result: Any, paths: str | list[str]) -> None:
+        seen_postflight_sets.append(list(paths) if isinstance(paths, list) else [paths])
+
+    monkeypatch.setattr(rt.knowledge.wiki_gate, "run_postflight", _spy_postflight)
+
+    run = rt.orchestrator.start_run(trigger="test", phase="daily", session_keys=[key])
+    assert run.status == RunStatus.AWAITING_APPROVAL, run.error
+    assert len(run.planned_writes) == 2
+    for pw, rel in zip(run.planned_writes, (rel_1, rel_2)):
+        stem = Path(rel).stem
+        expected_entry = f"- [[{rel[:-3]}|{stem}]]"
+        assert pw.side_effects == [
+            {
+                "kind": "wiki_index_entry",
+                "target_path": "index-索引.md",
+                "action": "append_entry",
+                "status": "update",
+                "entry_preview": expected_entry,
+            }
+        ]
+
+    finished = rt.orchestrator.approve_and_resume(run.run_id)
+    assert finished.status == RunStatus.PASS, finished.error
+    assert sorted(_ledger_files(rt)) == sorted([rel_1, rel_2])
+    assert seen_postflight_sets == [
+        [rel_1, "index-索引.md"],
+        [rel_2, "index-索引.md"],
+    ]
+
+    updated_index = index_path.read_text(encoding="utf-8")
+    lines = updated_index.splitlines()
+    idx_hist = lines.index(f"- [[{INCIDENT_LEDGER}/001-2026-11-01-历史事故|001-2026-11-01-历史事故]]")
+    idx_1 = lines.index(f"- [[{rel_1[:-3]}|{Path(rel_1).stem}]]")
+    idx_2 = lines.index(f"- [[{rel_2[:-3]}|{Path(rel_2).stem}]]")
+    idx_other = lines.index(f"- [[{INCIDENT_ROOT}/通用复盘|通用复盘]]")
+    assert idx_hist < idx_1 < idx_2 < idx_other
+
+    # Idempotent: re-planning against the already-registered card returns already_present.
+    again = rt.knowledge.wiki_gate.plan_wiki_index_registration(
+        rel_1, (rt.knowledge.root / rel_1).read_text(encoding="utf-8")
+    )
+    assert again is not None and again.status == "already_present"
+
+
+def test_incident_root_index_rolls_back_atomically_when_postflight_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """If D2 postflight blocks an incident write, both the new incident file and the
+    root ``index-索引.md`` mutation are rolled back to their exact preimages."""
+    rel = _incident_rel(_file_name(slug="rollback-incident"))
+    rt, _runner, key = _incident_run(tmp_path, monkeypatch, lambda k: [_incident_item(k, relative_path=rel)])
+    (rt.knowledge.root / ".wiki-schema.md").write_text(
+        _incident_schema_with_indexable_synthesis(), encoding="utf-8"
+    )
+    index_path = rt.knowledge.root / "index-索引.md"
+    preimage = _SYNTHESIS_ROOT_INDEX.encode("utf-8")
+    index_path.write_bytes(preimage)
+
+    def _blocking_postflight(result: Any, _paths: str | list[str]) -> None:
+        result.error("D2_BLOCKED", "simulated validator block")
+
+    monkeypatch.setattr(rt.knowledge.wiki_gate, "run_postflight", _blocking_postflight)
+    monkeypatch.setattr(
+        rt.knowledge.wiki_gate,
+        "resync_after_rollback",
+        lambda _paths: {"status": "pass", "returncode": 0},
+    )
+
+    run = rt.orchestrator.start_run(trigger="test", phase="daily", session_keys=[key])
+    assert run.status == RunStatus.AWAITING_APPROVAL, run.error
+
+    failed = rt.orchestrator.approve_and_resume(run.run_id)
+    assert failed.status == RunStatus.FAILED
+    assert not (rt.knowledge.root / rel).exists()
+    assert index_path.read_bytes() == preimage
+

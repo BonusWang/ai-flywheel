@@ -20,6 +20,10 @@ from ai_flywheel.adapters.wiki.postflight import (
     run_postflight,
     run_topic_lint,
 )
+from ai_flywheel.adapters.wiki.global_index import (
+    WikiIndexRegistration,
+    plan_wiki_index_registration,
+)
 from ai_flywheel.adapters.wiki.practice_index import (
     PracticeIndexRegistration,
     plan_practice_index_registration,
@@ -386,7 +390,7 @@ class WikiGate:
         if route.passthrough:
             return rel, content
         if route.domain:
-            return rel, (route.increment if route.incremental else route.page)
+            return (route.resolved_path or rel), (route.increment if route.incremental else route.page)
         if route.page_type == INCIDENT_PAGE_TYPE:
             return rel, route.page
 
@@ -415,6 +419,20 @@ class WikiGate:
         if not self.applicable:
             return None
         return plan_practice_index_registration(self.root, relative_path, content)
+
+    def plan_wiki_index_registration(
+        self,
+        relative_path: str,
+        content: str,
+    ) -> WikiIndexRegistration | None:
+        """Return the root-index side effect of a non-project formal page write."""
+        if not self.applicable:
+            return None
+        try:
+            schema = self._load_schema()
+        except (OSError, WikiGateError, yaml.YAMLError):
+            return None
+        return plan_wiki_index_registration(self.root, schema, relative_path, content)
 
     def run_topic_lint(self, result: WikiGateResult, relative_path: str) -> None:
         run_topic_lint(result, relative_path, sink=self.sink, root=self.root)

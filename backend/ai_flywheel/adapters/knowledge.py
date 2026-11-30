@@ -17,8 +17,11 @@ from ai_flywheel.adapters.wiki import (
     UPDATE_NO_NEW_CONTENT,
     WikiGate,
     WikiGateError,
+    WikiIndexError,
+    WikiIndexRegistration,
     WikiSchemaLoader,
     approved_registration_matches,
+    approved_wiki_index_registration_matches,
     merge_domain_increment,
     practice_index_write_lock,
     preserves_existing,
@@ -497,14 +500,51 @@ class KnowledgeSinkAdapter:
         approved_side_effects: list[dict[str, object]] | None,
         expected_preimage_sha256: str | None = None,
     ) -> dict[str, Any]:
-        """Write a prepared document: the practice-index transaction, then the document itself."""
+        """Write a prepared document: any index side-effect transaction, then the document itself."""
         registration = (
             self._plan_practice_index_registration(rel, content)
             if sync_practice_index
             else None
         )
+        wiki_index_registration = (
+            self._plan_wiki_index_registration(rel, content)
+            if sync_practice_index
+            else None
+        )
         self._require_approved_practice_index(registration, approved_side_effects)
-        receipt: dict[str, Any]
+        self._require_approved_wiki_index(wiki_index_registration, approved_side_effects)
+
+        def _commit_with_wiki_index(locked_practice: PracticeIndexRegistration | None) -> dict[str, Any]:
+            if wiki_index_registration is not None:
+                wiki_index_target = self._safe_resolve_wiki_index(
+                    wiki_index_registration.target_relative_path
+                )
+                with practice_index_write_lock(wiki_index_target):
+                    # Re-read under the lock: sequential writes in the same batch or another
+                    # process may have appended entries to the root index since P03.
+                    refreshed = self._plan_wiki_index_registration(rel, content)
+                    self._require_approved_wiki_index(refreshed, approved_side_effects)
+                    return self._write_document_transaction(
+                        target=target,
+                        rel=rel,
+                        content=content,
+                        action=action,
+                        sync_fts=sync_fts,
+                        registration=locked_practice,
+                        wiki_index_registration=refreshed,
+                        expected_preimage_sha256=expected_preimage_sha256,
+                    )
+            return self._write_document_transaction(
+                target=target,
+                rel=rel,
+                content=content,
+                action=action,
+                sync_fts=sync_fts,
+                registration=locked_practice,
+                wiki_index_registration=None,
+                expected_preimage_sha256=expected_preimage_sha256,
+            )
+
         if registration is not None:
             index_target = self._safe_resolve(registration.target_relative_path)
             with practice_index_write_lock(index_target):
@@ -512,26 +552,8 @@ class KnowledgeSinkAdapter:
                 # between the approved preview and this write.
                 registration = self._plan_practice_index_registration(rel, content)
                 self._require_approved_practice_index(registration, approved_side_effects)
-                receipt = self._write_document_transaction(
-                    target=target,
-                    rel=rel,
-                    content=content,
-                    action=action,
-                    sync_fts=sync_fts,
-                    registration=registration,
-                    expected_preimage_sha256=expected_preimage_sha256,
-                )
-        else:
-            receipt = self._write_document_transaction(
-                target=target,
-                rel=rel,
-                content=content,
-                action=action,
-                sync_fts=sync_fts,
-                registration=registration,
-                expected_preimage_sha256=expected_preimage_sha256,
-            )
-        return receipt
+                return _commit_with_wiki_index(registration)
+        return _commit_with_wiki_index(None)
 
     def _merge_domain_increment(
         self, rel: str, increment: str, *, existing: str | None = None
@@ -587,6 +609,7 @@ class KnowledgeSinkAdapter:
         action: str,
         sync_fts: bool,
         registration: PracticeIndexRegistration | None,
+        wiki_index_registration: WikiIndexRegistration | None = None,
         expected_preimage_sha256: str | None = None,
     ) -> dict[str, Any]:
         """Write one document and verify it. Raises `_PageChangedUnderMerge` before anything
@@ -600,6 +623,7 @@ class KnowledgeSinkAdapter:
                 {
                     "stage": "pre_write",
                     "practice_index": registration.side_effect() if registration else None,
+                    "wiki_index": wiki_index_registration.side_effect() if wiki_index_registration else None,
                 },
             )
             raise WikiGateError(_format_gate_failure(rel, gate_result))
@@ -649,6 +673,25 @@ class KnowledgeSinkAdapter:
                     f"'{registration.target_relative_path}': {exc}"
                 ) from exc
 
+        wiki_index_target: Path | None = None
+        wiki_index_preimage: bytes | None = None
+        wiki_index_written = False
+        if wiki_index_registration is not None and wiki_index_registration.status == "update":
+            wiki_index_target = self._safe_resolve_wiki_index(
+                wiki_index_registration.target_relative_path
+            )
+            wiki_index_preimage = wiki_index_target.read_bytes()
+            try:
+                _atomic_write_text(wiki_index_target, wiki_index_registration.new_content)
+                wiki_index_written = True
+            except OSError as exc:
+                if index_written and index_target is not None:
+                    self._rollback(index_target, index_preimage)
+                raise KnowledgeWriteError(
+                    f"Wiki index write failed for "
+                    f"'{wiki_index_registration.target_relative_path}': {exc}"
+                ) from exc
+
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             if expected_preimage_sha256 is not None and _on_disk_sha256(target) != expected_preimage_sha256:
@@ -657,6 +700,8 @@ class KnowledgeSinkAdapter:
                 raise _PageChangedUnderMerge(rel)
             _atomic_write_text(target, content)
         except Exception:
+            if wiki_index_written and wiki_index_target is not None:
+                self._rollback(wiki_index_target, wiki_index_preimage)
             if index_written and index_target is not None:
                 self._rollback(index_target, index_preimage)
             raise
@@ -665,6 +710,8 @@ class KnowledgeSinkAdapter:
         postimage_sha = file_sha256(target)
         if readback != content:
             rollback = self._rollback(target, preimage_bytes)
+            if wiki_index_written and wiki_index_target is not None:
+                rollback["wiki_index"] = self._rollback(wiki_index_target, wiki_index_preimage)
             if index_written and index_target is not None:
                 rollback["practice_index"] = self._rollback(index_target, index_preimage)
             raise KnowledgeWriteError(f"Read-back content mismatch on {rel}: {rollback}")
@@ -674,15 +721,32 @@ class KnowledgeSinkAdapter:
             and _read_text_exact(index_target) != registration.new_content
         ):
             self._rollback(target, preimage_bytes)
+            if wiki_index_written and wiki_index_target is not None:
+                self._rollback(wiki_index_target, wiki_index_preimage)
             self._rollback(index_target, index_preimage)
             raise KnowledgeWriteError(
                 f"Read-back mismatch on practice index "
                 f"'{registration.target_relative_path}'"
             )
+        if (
+            wiki_index_target is not None
+            and wiki_index_registration is not None
+            and _read_text_exact(wiki_index_target) != wiki_index_registration.new_content
+        ):
+            self._rollback(target, preimage_bytes)
+            self._rollback(wiki_index_target, wiki_index_preimage)
+            if index_written and index_target is not None:
+                self._rollback(index_target, index_preimage)
+            raise KnowledgeWriteError(
+                f"Read-back mismatch on wiki index "
+                f"'{wiki_index_registration.target_relative_path}'"
+            )
 
         postflight_paths = [rel]
         if registration is not None:
             postflight_paths.append(registration.target_relative_path)
+        if wiki_index_registration is not None and wiki_index_registration.status == "update":
+            postflight_paths.append(wiki_index_registration.target_relative_path)
         rollback_info: dict[str, Any] | None = None
         if gate_result.applicable:
             try:
@@ -696,6 +760,11 @@ class KnowledgeSinkAdapter:
                 )
             if not gate_result.ok:
                 rollback_info = self._rollback(target, preimage_bytes)
+                if wiki_index_written and wiki_index_target is not None:
+                    rollback_info["wiki_index"] = self._rollback(
+                        wiki_index_target,
+                        wiki_index_preimage,
+                    )
                 if index_written and index_target is not None:
                     rollback_info["practice_index"] = self._rollback(
                         index_target,
@@ -725,6 +794,7 @@ class KnowledgeSinkAdapter:
                         "stage": "post_write",
                         "rollback": rollback_info,
                         "practice_index": registration.receipt() if registration else None,
+                        "wiki_index": wiki_index_registration.receipt() if wiki_index_registration else None,
                     },
                 )
                 raise WikiGateError(_format_gate_failure(rel, gate_result, rollback_info))
@@ -734,6 +804,7 @@ class KnowledgeSinkAdapter:
                 {
                     "stage": "post_write",
                     "practice_index": registration.receipt() if registration else None,
+                    "wiki_index": wiki_index_registration.receipt() if wiki_index_registration else None,
                 },
             )
 
@@ -767,7 +838,22 @@ class KnowledgeSinkAdapter:
             "verified": True,
             "wiki_gate": gate_result.to_dict() if gate_result.applicable else None,
             "practice_index": registration.receipt() if registration else None,
+            "wiki_index": wiki_index_registration.receipt() if wiki_index_registration else None,
         }
+
+    def _safe_resolve_wiki_index(self, relative_path: str) -> Path:
+        """Resolve the Wiki's root index path inside the knowledge root.
+
+        Root index files sit at the Wiki root (outside ``allowed_write_prefixes`` on
+        purpose, so user-planned ``knowledge_doc`` writes never reach them directly).
+        Only schema-declared root index side effects use this resolver.
+        """
+        norm = relative_path.replace("\\", "/").lstrip("/")
+        target = (self.root / norm).resolve()
+        root_resolved = self.root.resolve()
+        if root_resolved not in target.parents or target == root_resolved:
+            raise KnowledgeWriteError(f"Path traversal blocked: {relative_path}")
+        return target
 
     def _plan_practice_index_registration(
         self,
@@ -777,6 +863,16 @@ class KnowledgeSinkAdapter:
         try:
             return self.wiki_gate.plan_practice_index_registration(relative_path, content)
         except PracticeIndexError as exc:
+            raise KnowledgeWriteError(str(exc)) from None
+
+    def _plan_wiki_index_registration(
+        self,
+        relative_path: str,
+        content: str,
+    ) -> WikiIndexRegistration | None:
+        try:
+            return self.wiki_gate.plan_wiki_index_registration(relative_path, content)
+        except WikiIndexError as exc:
             raise KnowledgeWriteError(str(exc)) from None
 
     @staticmethod
@@ -790,6 +886,20 @@ class KnowledgeSinkAdapter:
         ):
             raise KnowledgeWriteError(
                 "Practice index registration is not in the approved write scope "
+                f"for '{registration.target_relative_path}'. Re-plan and approve it."
+            )
+
+    @staticmethod
+    def _require_approved_wiki_index(
+        registration: WikiIndexRegistration | None,
+        approved_side_effects: list[dict[str, object]] | None,
+    ) -> None:
+        if registration is not None and not approved_wiki_index_registration_matches(
+            registration,
+            approved_side_effects,
+        ):
+            raise KnowledgeWriteError(
+                "Wiki index registration is not in the approved write scope "
                 f"for '{registration.target_relative_path}'. Re-plan and approve it."
             )
 
