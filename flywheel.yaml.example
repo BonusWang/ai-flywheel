@@ -113,6 +113,13 @@ knowledge_sink:
   wiki_bash: "bash"
   wiki_gate_timeout_seconds: 300
   wiki_gate_evidence_dir: ""   # default: <data_dir>/wiki-gate
+  # Differential postflight (opt-in, default off).  The hook is first invoked with
+  # `--phase pre` (read-only) before the write and its issue list is passed to the
+  # post-write call as `--baseline <path>`, so the hook blocks only on errors that
+  # are new or on a written file; standing debt elsewhere is reported, not fatal.
+  # Requires a hook that understands `--phase pre`; a hook that does not keeps the
+  # exact legacy contract while this stays false.
+  postflight_baseline: false   # or FLYWHEEL_POSTFLIGHT_BASELINE
   # Name of the environment variable the D2 script reads as its work root.
   # Empty means the neutral default (FLYWHEEL_WORK_ROOT); set the name your
   # script expects here (or via FLYWHEEL_D2_WORK_ROOT_ENV).

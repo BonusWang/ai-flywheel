@@ -286,6 +286,120 @@ def test_gate_rolls_back_when_postflight_blocks(tmp_path: Path):
     assert not (rt.knowledge.root / rel).exists()
 
 
+_FAKE_D2_BASELINE_SH = r"""#!/usr/bin/env bash
+set -u
+PHASE="post"; BASELINE=""; OUT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --phase) PHASE="$2"; shift 2 ;;
+    --baseline) BASELINE="$2"; shift 2 ;;
+    --json-out) OUT="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf 'phase=%s baseline=[%s] out=%s\n' "$PHASE" "$BASELINE" "$OUT" >> "$FAKE_D2_LOG"
+STANDING='{"severity": "error", "code": "X", "file": "github-repos.json", "message": "m"}'
+if [ "$PHASE" = "pre" ]; then
+  if [ "${FAKE_D2_PRE_CRASH:-0}" = "1" ]; then echo "pre crashed" >&2; exit 2; fi
+  printf '{"ok": true, "status": "CAPTURED", "phase": "pre", "issues": [%s]}\n' "$STANDING" > "$OUT"
+  exit 0
+fi
+if [ "${FAKE_D2_WARN:-0}" != "1" ]; then
+  printf '{"ok": true, "status": "PASS", "fail_reason": null, "validator": {"errors": 0, "warnings": 0, "issue_codes": []}, "issues": []}\n' > "$OUT"
+  exit 0
+fi
+printf '{"ok": true, "status": "WARN", "fail_reason": "validator_failed_standing_debt_only", "validator": {"errors": 1, "warnings": 0, "issue_codes": ["X"]}, "issues": [%s], "differential": {"verdict": "PASS", "standing_debt": [%s]}}\n' "$STANDING" "$STANDING" > "$OUT"
+exit 0
+"""
+
+
+def _runtime_with_fake_d2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[FlywheelRuntime, Path]:
+    from ai_flywheel.adapters.wiki import resolve_bash_executable
+
+    bash = resolve_bash_executable("bash")
+    if not bash or not Path(bash).is_file():
+        pytest.skip("bash is required for the D2 postflight baseline tests")
+    rt = _make_runtime(tmp_path)
+    _add_project(rt.knowledge.root, "demo-project", "demo")
+    log = tmp_path / "d2-calls.log"
+    monkeypatch.setenv("FAKE_D2_LOG", str(log))
+    fake = tmp_path / "fake-d2.sh"
+    fake.write_text(_FAKE_D2_BASELINE_SH, encoding="utf-8", newline="\n")
+    rt.cfg.knowledge_sink.wiki_d2_postflight_script = str(fake)
+    rt.cfg.knowledge_sink.wiki_bash = bash
+    return rt, log
+
+
+def _d2_log_lines(log: Path) -> list[str]:
+    return [line for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def test_postflight_baseline_off_by_default_calls_the_hook_once_without_a_phase(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    rt, log = _runtime_with_fake_d2(tmp_path, monkeypatch)
+    assert rt.cfg.knowledge_sink.postflight_baseline is False
+    rel = "wiki-知识库/projects-项目/demo-project/实战笔记/2026-11-30-基线默认关闭.md"
+    receipt = rt.knowledge.write_document_verified(rel, _lite_note("基线默认关闭"), sync_fts=False)
+    lines = _d2_log_lines(log)
+    assert len(lines) == 1
+    assert lines[0].startswith("phase=post baseline=[]")
+    assert receipt["verified"] is True
+    assert "baseline" not in (receipt["wiki_gate"]["postflight"] or {})
+    assert receipt["wiki_gate"]["warnings"] == []
+
+
+def test_postflight_baseline_on_passes_the_pre_capture_as_baseline_and_surfaces_warn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    rt, log = _runtime_with_fake_d2(tmp_path, monkeypatch)
+    rt.cfg.knowledge_sink.postflight_baseline = True
+    monkeypatch.setenv("FAKE_D2_WARN", "1")
+    rel = "wiki-知识库/projects-项目/demo-project/实战笔记/2026-11-30-差分基线.md"
+    receipt = rt.knowledge.write_document_verified(rel, _lite_note("差分基线"), sync_fts=False)
+    lines = _d2_log_lines(log)
+    assert len(lines) == 2
+    assert lines[0].startswith("phase=pre baseline=[]")
+    pre_out = lines[0].split("out=", 1)[1].strip()
+    assert Path(pre_out).is_file()
+    assert lines[1].startswith(f"phase=post baseline=[{pre_out}] out=")
+    assert (rt.knowledge.root / rel).exists()
+    postflight = receipt["wiki_gate"]["postflight"]
+    assert postflight["status"] == "pass"
+    assert postflight["baseline"] == pre_out
+    assert postflight["diagnostic"]["status"] == "WARN"
+    assert any("standing debt" in warning for warning in receipt["wiki_gate"]["warnings"])
+
+
+def test_postflight_baseline_preflight_failure_falls_back_to_the_strict_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    rt, log = _runtime_with_fake_d2(tmp_path, monkeypatch)
+    rt.cfg.knowledge_sink.postflight_baseline = True
+    monkeypatch.setenv("FAKE_D2_PRE_CRASH", "1")
+    rel = "wiki-知识库/projects-项目/demo-project/实战笔记/2026-11-30-基线失败回退.md"
+    receipt = rt.knowledge.write_document_verified(rel, _lite_note("基线失败回退"), sync_fts=False)
+    lines = _d2_log_lines(log)
+    assert [line.split(" baseline=", 1)[0] for line in lines] == ["phase=pre", "phase=post"]
+    assert lines[1].startswith("phase=post baseline=[]")
+    assert (rt.knowledge.root / rel).exists()
+    assert "baseline" not in (receipt["wiki_gate"]["postflight"] or {})
+    assert any("baseline unavailable" in warning for warning in receipt["wiki_gate"]["warnings"])
+
+
+def test_env_flag_enables_the_postflight_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from ai_flywheel.config import load_config
+
+    monkeypatch.delenv("FLYWHEEL_CONFIG", raising=False)
+    monkeypatch.setenv("FLYWHEEL_POSTFLIGHT_BASELINE", "1")
+    cfg = load_config(base_dir=tmp_path)
+    assert cfg.knowledge_sink.postflight_baseline is True
+    monkeypatch.setenv("FLYWHEEL_POSTFLIGHT_BASELINE", "0")
+    assert load_config(base_dir=tmp_path).knowledge_sink.postflight_baseline is False
+
+
 def test_gate_blocks_core_files_even_when_prefix_allows(tmp_path: Path):
     rt = _make_runtime(tmp_path)
     rt.cfg.knowledge_sink.allowed_write_prefixes = [""]

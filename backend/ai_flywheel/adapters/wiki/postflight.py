@@ -5,6 +5,12 @@ and the post-write hook (the contract's own index/validator sync, configured thr
 neutral ``postflight_hook_script`` name or the legacy ``wiki_d2_postflight_script`` alias).
 Both are optional; when the sink requires them, a missing script is an error rather than a
 silent skip.
+
+With ``knowledge_sink.postflight_baseline`` on, the same hook is first invoked in a
+read-only ``--phase pre`` to capture the contract's issue list *before* the write; that
+JSON becomes the ``--baseline`` of the post-write call, so the hook can tell standing
+debt (already there, untouched) from damage this write did. The engine stays generic: it
+only relays the phase flag and the baseline path.
 """
 from __future__ import annotations
 
@@ -137,8 +143,14 @@ def run_postflight(
     sink: KnowledgeSinkConfig,
     root: Path,
     evidence_dir: Path,
+    baseline: str = "",
 ) -> None:
-    """Run the contract's D2 postflight script over the written document."""
+    """Run the contract's D2 postflight script over the written document.
+
+    ``baseline`` is the pre-write issue list captured by :func:`run_preflight`; when
+    given, the hook judges the write differentially and may pass with standing debt
+    (``status: WARN``), which is surfaced as a gate warning rather than an error.
+    """
     script = sink.effective_postflight_script
     if not script:
         if sink.wiki_gate_require_scripts:
@@ -167,6 +179,8 @@ def run_postflight(
         "--json-out",
         str(json_out),
     ]
+    if baseline:
+        command += ["--baseline", baseline]
     env = os.environ.copy()
     env["PYTHON_BIN"] = python
     env.update(work_root_env(sink, evidence_dir / "d2-work"))
@@ -200,6 +214,8 @@ def run_postflight(
         "stderr_tail": proc.stderr[-2000:],
         "evidence": str(json_out),
     }
+    if baseline:
+        result.postflight["baseline"] = baseline
     if proc.returncode != 0:
         detail = ""
         validator = diagnostic.get("validator") or {}
@@ -209,6 +225,91 @@ def run_postflight(
             "D2_BLOCKED" if proc.returncode == 3 else "D2_FAILED",
             f"D2 postflight did not pass (rc={proc.returncode}).{detail}",
         )
+    elif diagnostic.get("status") == "WARN":
+        differential = diagnostic.get("differential") or {}
+        standing = differential.get("standing_debt") or []
+        codes = sorted({str(item.get("code") or "") for item in standing if isinstance(item, dict)} - {""})
+        result.warn(
+            "D2 passed with standing debt tolerated by the pre-write baseline "
+            f"({diagnostic.get('fail_reason')}): {len(standing)} standing error(s)"
+            f"{', codes=' + ','.join(codes) if codes else ''}"
+        )
+
+
+def run_preflight(
+    *,
+    sink: KnowledgeSinkConfig,
+    root: Path,
+    evidence_dir: Path,
+) -> dict[str, Any]:
+    """Capture the pre-write baseline through the same hook (``--phase pre``).
+
+    The hook must treat the phase as read-only (no lint rewrites, no index sync) and
+    print its current issue list. Any non-zero exit, or a diagnostic without an
+    ``issues`` list, yields ``status: error``: the caller then keeps the strict legacy
+    verdict rather than guessing a baseline.
+    """
+    script = sink.effective_postflight_script
+    if not script:
+        return {"status": "skipped", "reason": "d2_script_not_configured"}
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    json_out = evidence_dir / (
+        "d2-pre-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + ".json"
+    )
+    python = sink.wiki_python.strip() or sys.executable
+    command = [
+        resolve_bash_executable(sink.wiki_bash),
+        script,
+        "--wiki-root",
+        str(root),
+        "--today",
+        shanghai_today_ymd(),
+        "--phase",
+        "pre",
+        "--json-out",
+        str(json_out),
+    ]
+    env = os.environ.copy()
+    env["PYTHON_BIN"] = python
+    env.update(work_root_env(sink, evidence_dir / "d2-work"))
+    try:
+        proc = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=sink.wiki_gate_timeout_seconds,
+            cwd=str(root),
+            env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"status": "error", "reason": "preflight_hook_failed", "error": str(exc)}
+    diagnostic = _last_json_line(proc.stdout) or {}
+    if not diagnostic and json_out.is_file():
+        try:
+            diagnostic = json.loads(json_out.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            diagnostic = {}
+    issues = diagnostic.get("issues")
+    if proc.returncode != 0 or not isinstance(issues, list):
+        return {
+            "status": "error",
+            "reason": "preflight_no_baseline",
+            "returncode": proc.returncode,
+            "stderr_tail": proc.stderr[-1000:],
+            "evidence": str(json_out) if json_out.is_file() else "",
+        }
+    errors = [item for item in issues if isinstance(item, dict) and item.get("severity") == "error"]
+    return {
+        "status": "captured",
+        "evidence": str(json_out),
+        "returncode": proc.returncode,
+        "validator": {
+            "errors": len(errors),
+            "issue_codes": sorted({str(item.get("code")) for item in errors if item.get("code")}),
+        },
+    }
 
 
 def resync_after_rollback(

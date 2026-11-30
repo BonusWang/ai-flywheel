@@ -18,6 +18,7 @@ from ai_flywheel.adapters.wiki.domain_pages import page_section_sketch
 from ai_flywheel.adapters.wiki.postflight import (
     resync_after_rollback,
     run_postflight,
+    run_preflight,
     run_topic_lint,
 )
 from ai_flywheel.adapters.wiki.global_index import (
@@ -441,10 +442,27 @@ class WikiGate:
         self,
         result: WikiGateResult,
         relative_path: str | list[str],
+        *,
+        baseline: str = "",
     ) -> None:
         run_postflight(
             result,
             relative_path,
+            sink=self.sink,
+            root=self.root,
+            evidence_dir=self.cfg.wiki_gate_evidence_path,
+            baseline=baseline,
+        )
+
+    def run_preflight(self) -> dict[str, Any]:
+        """Capture the pre-write baseline when ``postflight_baseline`` is on.
+
+        Returns ``{"status": "skipped"}`` when the differential postflight is off, so
+        callers never need to read the configuration flag themselves.
+        """
+        if not self.sink.postflight_baseline:
+            return {"status": "skipped", "reason": "postflight_baseline_disabled"}
+        return run_preflight(
             sink=self.sink,
             root=self.root,
             evidence_dir=self.cfg.wiki_gate_evidence_path,

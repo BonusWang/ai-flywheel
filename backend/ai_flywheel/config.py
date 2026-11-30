@@ -120,6 +120,15 @@ class KnowledgeSinkConfig(BaseModel):
     wiki_bash: str = "bash"
     wiki_gate_timeout_seconds: int = 300
     wiki_gate_evidence_dir: str = ""
+    # Differential postflight (opt-in). The core validator behind many postflight hooks
+    # judges the whole Wiki, so one standing error anywhere blocks every future write.
+    # When on, the sink first invokes the same hook with `--phase pre` (read-only: the
+    # hook must only run its checks and print its issue list), keeps that JSON as the
+    # pre-write baseline and passes it to the post-write call as `--baseline <path>`.
+    # The hook then blocks only on errors that are new against the baseline or that sit
+    # on a written file; standing debt elsewhere is reported, not fatal. Off by default:
+    # a hook that does not know `--phase pre` keeps the exact legacy contract.
+    postflight_baseline: bool = False
     # Name of the environment variable the D2 script reads as its work root. Empty means
     # the neutral default (FLYWHEEL_WORK_ROOT); a deployment whose script expects a
     # legacy name sets it here (or via the FLYWHEEL_D2_WORK_ROOT_ENV variable).
@@ -431,6 +440,7 @@ def _apply_env_knowledge_sink(raw: dict[str, Any]) -> dict[str, Any]:
     bool_map = {
         "FLYWHEEL_WIKI_GATE_ENABLED": "wiki_gate_enabled",
         "FLYWHEEL_WIKI_GATE_REQUIRE_SCRIPTS": "wiki_gate_require_scripts",
+        "FLYWHEEL_POSTFLIGHT_BASELINE": "postflight_baseline",
     }
     for env_key, field_name in bool_map.items():
         val = os.environ.get(env_key)

@@ -641,6 +641,20 @@ class KnowledgeSinkAdapter:
             # whatever changed the page. Nothing has been written.
             raise _PageChangedUnderMerge(rel)
 
+        # Differential postflight (opt-in): capture the contract's issue list before the
+        # first byte is written, so the post-write hook can tell standing debt from the
+        # damage this write did. No baseline → the hook keeps its strict whole-wiki verdict.
+        d2_baseline = ""
+        if gate_result.applicable:
+            preflight = self.wiki_gate.run_preflight()
+            if preflight.get("status") == "captured":
+                d2_baseline = str(preflight.get("evidence") or "")
+            elif preflight.get("status") == "error":
+                gate_result.warn(
+                    "D2 preflight baseline unavailable "
+                    f"({preflight.get('reason')}); postflight keeps the strict whole-wiki verdict."
+                )
+
         index_target: Path | None = None
         index_preimage: bytes | None = None
         index_written = False
@@ -752,7 +766,10 @@ class KnowledgeSinkAdapter:
             try:
                 self.wiki_gate.run_topic_lint(gate_result, rel)
                 if gate_result.ok:
-                    self.wiki_gate.run_postflight(gate_result, postflight_paths)
+                    if d2_baseline:
+                        self.wiki_gate.run_postflight(gate_result, postflight_paths, baseline=d2_baseline)
+                    else:
+                        self.wiki_gate.run_postflight(gate_result, postflight_paths)
             except Exception as exc:
                 gate_result.error(
                     "D2_FAILED",
