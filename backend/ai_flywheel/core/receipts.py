@@ -146,11 +146,13 @@ class ReceiptService:
         record.revalidation_effects = effects
         self.db.save_outcome(record)
 
-        # v3: Attribute Skill invocation & pass/fail outcomes (anti-Skill-theater)
+        # v3: Attribute Skill invocation & pass/fail outcomes (anti-Skill-theater).
+        # Only explicit `failed` outcomes increment `fail_count`; `partial` / `unverified`
+        # still record the invocation without penalizing failure counters.
         if used_skills:
             self.db.record_skill_usage(
                 used_skills,
-                passed=(req.status == OutcomeStatus.SUCCESS),
+                status=req.status.value,
                 at=payload["created_at"],
             )
 

@@ -9,6 +9,7 @@ import json
 import shutil
 import sqlite3
 
+from ai_flywheel.storage.db.asset_repo import aggregate_skill_usage_from_outcomes
 from ai_flywheel.storage.db.schema import (
     KNOWLEDGE_FTS_COLUMNS,
     SCHEMA_SQL,
@@ -46,6 +47,8 @@ class MigrationsMixin:
             self._migrate_to_v4(conn, preexisting=preexisting)
             # Additive queue hierarchy columns: must run even on preexisting v4 DBs.
             self._ensure_queue_hierarchy_columns(conn)
+            # Repair legacy Skill failure counts inflated by partial/unverified outcomes.
+            self._reconcile_partial_skill_failures(conn)
             # The builtin dictionary is planted on every start, not only when the
             # migration first runs: a new builtin item reaches an existing database.
             self._seed_builtin_dicts(conn)
@@ -335,6 +338,43 @@ class MigrationsMixin:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_distill_queue_parent ON distill_queue(parent_session_key, status)"
         )
+
+    def _reconcile_partial_skill_failures(self, conn: sqlite3.Connection) -> None:
+        """Idempotently repair legacy skill_assets rows inflated by partial/unverified outcomes.
+
+        Recognises legacy rows purely by shape against immutable ``outcomes``:
+        ``invoke_count`` and ``verified_pass_count`` match ``outcomes`` exactly, while
+        ``fail_count`` equals total non-success outcomes and strictly exceeds explicit
+        ``failed`` outcomes. Rows without backing ``outcomes`` (e.g. direct test fixtures)
+        are left untouched.
+        """
+        agg = aggregate_skill_usage_from_outcomes(conn)
+        if not agg:
+            return
+        rows = conn.execute(
+            "SELECT skill_name, invoke_count, verified_pass_count, fail_count, health_state FROM skill_assets"
+        ).fetchall()
+        now = self._now_iso()
+        for row in rows:
+            name = row["skill_name"]
+            stats = agg.get(name)
+            if not stats:
+                continue
+            if (
+                int(row["invoke_count"] or 0) == stats["invoke_count"]
+                and int(row["verified_pass_count"] or 0) == stats["verified_pass_count"]
+                and int(row["fail_count"] or 0) == stats["non_success_count"]
+                and stats["non_success_count"] > stats["fail_count"]
+            ):
+                new_health = "failing" if stats["fail_count"] >= 3 else "active"
+                conn.execute(
+                    """
+                    UPDATE skill_assets
+                    SET fail_count = ?, health_state = ?, updated_at = ?
+                    WHERE skill_name = ?
+                    """,
+                    (stats["fail_count"], new_health, now, name),
+                )
 
     def _migrate_knowledge_fts(self, conn: sqlite3.Connection) -> None:
         """Rebuild the FTS table when its column contract changed (pre-2026-11-23 layouts)."""

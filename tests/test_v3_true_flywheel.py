@@ -580,3 +580,164 @@ content_contract:
     assert res.page_type == "project-practice-note"
     assert "适用前提与失效条件" in norm_md
     assert "分歧与反例" in norm_md
+
+
+def test_skill_usage_only_counts_explicit_failed_not_partial_or_unverified(rt: FlywheelRuntime):
+    # 1 success + 3 partial + 1 unverified -> invoke=5, pass=1, fail=0, active
+    rt.receipts.record_outcome(
+        RecordOutcomeRequest(
+            session_key="codex:s-ok",
+            client="codex",
+            status=OutcomeStatus.SUCCESS,
+            summary="完整通过交付",
+            used_skills=["confirm-intent-skill"],
+        )
+    )
+    for i in range(3):
+        rt.receipts.record_outcome(
+            RecordOutcomeRequest(
+                session_key=f"codex:s-partial-{i}",
+                client="codex",
+                status=OutcomeStatus.PARTIAL,
+                summary=f"阶段性收口 {i}",
+                used_skills=["confirm-intent-skill"],
+            )
+        )
+    rt.receipts.record_outcome(
+        RecordOutcomeRequest(
+            session_key="codex:s-unverified",
+            client="codex",
+            status=OutcomeStatus.UNVERIFIED,
+            summary="待人工复核",
+            used_skills=["confirm-intent-skill"],
+        )
+    )
+
+    # 3 explicit failed outcomes -> invoke=3, pass=0, fail=3, failing
+    for i in range(3):
+        rt.receipts.record_outcome(
+            RecordOutcomeRequest(
+                session_key=f"codex:s-fail-{i}",
+                client="codex",
+                status=OutcomeStatus.FAILED,
+                summary=f"执行失败 {i}",
+                used_skills=["broken-skill"],
+            )
+        )
+
+    skills_by_name = {s["skill_name"]: s for s in rt.db.list_skill_assets()}
+    confirm = skills_by_name["confirm-intent-skill"]
+    assert confirm["invoke_count"] == 5
+    assert confirm["verified_pass_count"] == 1
+    assert confirm["fail_count"] == 0
+    assert confirm["health_state"] == "active"
+
+    broken = skills_by_name["broken-skill"]
+    assert broken["invoke_count"] == 3
+    assert broken["verified_pass_count"] == 0
+    assert broken["fail_count"] == 3
+    assert broken["health_state"] == "failing"
+
+    dream = run_dream_consolidation(rt.cfg, rt.db, run_id="run-partial-check")
+    alert_names = {a["skill_name"] for a in dream["skill_alerts"]}
+    assert "confirm-intent-skill" not in alert_names
+    assert "broken-skill" in alert_names
+
+    with pytest.raises(ValueError, match="Either 'status' or 'passed'"):
+        rt.db.record_skill_usage(["confirm-intent-skill"])
+
+
+def test_startup_migration_repairs_legacy_partial_inflated_skill_failures_idempotently(rt: FlywheelRuntime):
+    # Create immutable outcomes: 1 success + 3 partial for legacy-partial-skill,
+    # and 1 partial + 3 failed for truly-failing-skill.
+    rt.receipts.record_outcome(
+        RecordOutcomeRequest(
+            session_key="codex:mig-ok",
+            client="codex",
+            status=OutcomeStatus.SUCCESS,
+            summary="完成",
+            used_skills=["legacy-partial-skill"],
+        )
+    )
+    for i in range(3):
+        rt.receipts.record_outcome(
+            RecordOutcomeRequest(
+                session_key=f"codex:mig-part-{i}",
+                client="codex",
+                status=OutcomeStatus.PARTIAL,
+                summary=f"部分完成 {i}",
+                used_skills=["legacy-partial-skill"],
+            )
+        )
+    rt.receipts.record_outcome(
+        RecordOutcomeRequest(
+            session_key="codex:mig-tf-part",
+            client="codex",
+            status=OutcomeStatus.PARTIAL,
+            summary="部分完成",
+            used_skills=["truly-failing-skill"],
+        )
+    )
+    for i in range(3):
+        rt.receipts.record_outcome(
+            RecordOutcomeRequest(
+                session_key=f"codex:mig-tf-fail-{i}",
+                client="codex",
+                status=OutcomeStatus.FAILED,
+                summary=f"失败 {i}",
+                used_skills=["truly-failing-skill"],
+            )
+        )
+
+    # Simulate legacy pre-fix inflated fail_count rows in skill_assets
+    with rt.db.connect() as conn:
+        conn.execute(
+            "UPDATE skill_assets SET fail_count = 3, health_state = 'failing' WHERE skill_name = 'legacy-partial-skill'"
+        )
+        conn.execute(
+            "UPDATE skill_assets SET fail_count = 4, health_state = 'failing' WHERE skill_name = 'truly-failing-skill'"
+        )
+
+    # Direct usage without backing outcomes must stay untouched by startup migration
+    for _ in range(3):
+        rt.db.record_skill_usage(["manual-fixture-skill"], passed=False)
+
+    # Re-open DB to trigger startup migration
+    db2 = FlywheelDB(rt.db.db_path)
+    by_name = {s["skill_name"]: s for s in db2.list_skill_assets()}
+
+    assert by_name["legacy-partial-skill"]["invoke_count"] == 4
+    assert by_name["legacy-partial-skill"]["verified_pass_count"] == 1
+    assert by_name["legacy-partial-skill"]["fail_count"] == 0
+    assert by_name["legacy-partial-skill"]["health_state"] == "active"
+
+    assert by_name["truly-failing-skill"]["invoke_count"] == 4
+    assert by_name["truly-failing-skill"]["verified_pass_count"] == 0
+    assert by_name["truly-failing-skill"]["fail_count"] == 3
+    assert by_name["truly-failing-skill"]["health_state"] == "failing"
+
+    assert by_name["manual-fixture-skill"]["invoke_count"] == 3
+    assert by_name["manual-fixture-skill"]["fail_count"] == 3
+    assert by_name["manual-fixture-skill"]["health_state"] == "failing"
+
+    # Re-opening again is a strict no-op (updated_at unchanged)
+    prev_updated = by_name["legacy-partial-skill"]["updated_at"]
+    db3 = FlywheelDB(rt.db.db_path)
+    after = {s["skill_name"]: s for s in db3.list_skill_assets()}["legacy-partial-skill"]
+    assert after["updated_at"] == prev_updated
+
+    # Explicit reconcile method repairs arbitrary drift and is idempotent
+    with db3.connect() as conn:
+        conn.execute(
+            "UPDATE skill_assets SET invoke_count = 99, fail_count = 9, health_state = 'failing' "
+            "WHERE skill_name = 'legacy-partial-skill'"
+        )
+    res1 = db3.reconcile_skill_usage_from_outcomes()
+    assert "legacy-partial-skill" in res1["updated_skills"]
+    repaired = {s["skill_name"]: s for s in db3.list_skill_assets()}["legacy-partial-skill"]
+    assert repaired["invoke_count"] == 4
+    assert repaired["verified_pass_count"] == 1
+    assert repaired["fail_count"] == 0
+    assert repaired["health_state"] == "active"
+    res2 = db3.reconcile_skill_usage_from_outcomes()
+    assert res2["updated_skills"] == []

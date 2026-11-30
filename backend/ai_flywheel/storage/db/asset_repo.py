@@ -7,7 +7,61 @@ in force. They are not part of the rule lifecycle, so they live apart from it.
 from __future__ import annotations
 
 import json
+import sqlite3
 from typing import Any
+
+
+def aggregate_skill_usage_from_outcomes(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    """Aggregate Skill invocation/pass/fail ground truth from immutable `outcomes` rows.
+
+    Only explicit ``status == 'failed'`` outcomes count toward ``fail_count``;
+    ``partial`` and ``unverified`` outcomes increment ``invoke_count`` (and are
+    tracked in ``non_success_count`` solely so startup migration can recognise
+    legacy rows inflated under the pre-fix boolean rule).
+    """
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(outcomes)").fetchall()}
+    if "used_skills_json" not in cols:
+        return {}
+    rows = conn.execute(
+        "SELECT status, used_skills_json, created_at FROM outcomes ORDER BY created_at ASC"
+    ).fetchall()
+    agg: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        raw_skills = row["used_skills_json"]
+        if not raw_skills:
+            continue
+        try:
+            parsed = json.loads(raw_skills)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(parsed, list):
+            continue
+        names = [s.strip() for s in dict.fromkeys(parsed) if isinstance(s, str) and s.strip()]
+        if not names:
+            continue
+        status = str(row["status"] or "").strip().lower()
+        created_at = str(row["created_at"] or "")
+        for name in names:
+            entry = agg.setdefault(
+                name,
+                {
+                    "invoke_count": 0,
+                    "verified_pass_count": 0,
+                    "fail_count": 0,
+                    "non_success_count": 0,
+                    "last_used_at": None,
+                },
+            )
+            entry["invoke_count"] += 1
+            if status == "success":
+                entry["verified_pass_count"] += 1
+            else:
+                entry["non_success_count"] += 1
+                if status == "failed":
+                    entry["fail_count"] += 1
+            if created_at and (entry["last_used_at"] is None or created_at > entry["last_used_at"]):
+                entry["last_used_at"] = created_at
+    return agg
 
 
 class AssetRepoMixin:
@@ -51,11 +105,30 @@ class AssetRepoMixin:
             return [dict(r) for r in rows]
 
     # ---------------- v3 Skill Usage & Health ----------------
-    def record_skill_usage(self, skill_names: list[str], *, passed: bool, at: str | None = None) -> None:
+    def record_skill_usage(
+        self,
+        skill_names: list[str],
+        *,
+        passed: bool | None = None,
+        status: str | None = None,
+        at: str | None = None,
+    ) -> None:
+        if status is not None:
+            norm_status = str(status).strip().lower()
+            is_pass = norm_status == "success"
+            is_fail = norm_status == "failed"
+        elif passed is not None:
+            is_pass = bool(passed)
+            is_fail = not bool(passed)
+        else:
+            raise ValueError("Either 'status' or 'passed' must be provided to record_skill_usage.")
+
         names = [s.strip() for s in dict.fromkeys(skill_names) if s and s.strip()]
         if not names:
             return
         now = at or self._now_iso()
+        pass_delta = 1 if is_pass else 0
+        fail_delta = 1 if is_fail else 0
         with self.connect() as conn:
             for name in names:
                 existing = conn.execute(
@@ -63,7 +136,7 @@ class AssetRepoMixin:
                     (name,),
                 ).fetchone()
                 if existing:
-                    new_fails = int(existing["fail_count"] or 0) + (0 if passed else 1)
+                    new_fails = int(existing["fail_count"] or 0) + fail_delta
                     health = "failing" if new_fails >= 3 else "active"
                     conn.execute(
                         """
@@ -76,7 +149,7 @@ class AssetRepoMixin:
                             updated_at = ?
                         WHERE skill_name = ?
                         """,
-                        (1 if passed else 0, new_fails, now, health, now, name),
+                        (pass_delta, new_fails, now, health, now, name),
                     )
                 else:
                     conn.execute(
@@ -87,8 +160,80 @@ class AssetRepoMixin:
                             health_state, created_at, updated_at
                         ) VALUES (?, '', '', 'observed', '', 1, 1, ?, ?, ?, 'active', ?, ?)
                         """,
-                        (name, 1 if passed else 0, 0 if passed else 1, now, now, now),
+                        (name, pass_delta, fail_delta, now, now, now),
                     )
+
+    def reconcile_skill_usage_from_outcomes(self) -> dict[str, Any]:
+        """Recompute usage counters for Skills referenced in `outcomes`."""
+        now = self._now_iso()
+        updated_skills: list[str] = []
+        with self.connect() as conn:
+            agg = aggregate_skill_usage_from_outcomes(conn)
+            for name, stats in agg.items():
+                health = "failing" if stats["fail_count"] >= 3 else "active"
+                existing = conn.execute(
+                    """
+                    SELECT invoke_count, verified_pass_count, fail_count, last_used_at, health_state
+                    FROM skill_assets WHERE skill_name = ?
+                    """,
+                    (name,),
+                ).fetchone()
+                if existing:
+                    changed = (
+                        int(existing["invoke_count"] or 0) != stats["invoke_count"]
+                        or int(existing["verified_pass_count"] or 0) != stats["verified_pass_count"]
+                        or int(existing["fail_count"] or 0) != stats["fail_count"]
+                        or (existing["last_used_at"] or None) != stats["last_used_at"]
+                        or str(existing["health_state"] or "") != health
+                    )
+                    if changed:
+                        conn.execute(
+                            """
+                            UPDATE skill_assets
+                            SET invoke_count = ?,
+                                verified_pass_count = ?,
+                                fail_count = ?,
+                                last_used_at = ?,
+                                health_state = ?,
+                                updated_at = ?
+                            WHERE skill_name = ?
+                            """,
+                            (
+                                stats["invoke_count"],
+                                stats["verified_pass_count"],
+                                stats["fail_count"],
+                                stats["last_used_at"],
+                                health,
+                                now,
+                                name,
+                            ),
+                        )
+                        updated_skills.append(name)
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO skill_assets (
+                            skill_name, source_dir, description, origin, sha256, version,
+                            invoke_count, verified_pass_count, fail_count, last_used_at,
+                            health_state, created_at, updated_at
+                        ) VALUES (?, '', '', 'observed', '', 1, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            name,
+                            stats["invoke_count"],
+                            stats["verified_pass_count"],
+                            stats["fail_count"],
+                            stats["last_used_at"],
+                            health,
+                            now,
+                            now,
+                        ),
+                    )
+                    updated_skills.append(name)
+        return {
+            "skills_checked": len(agg),
+            "updated_skills": sorted(updated_skills),
+        }
 
     # ---------------- Policy Overrides ----------------
     def get_policy_overrides(self) -> dict[str, dict[str, Any]]:
