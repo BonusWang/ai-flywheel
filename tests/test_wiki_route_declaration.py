@@ -27,6 +27,7 @@ from typing import Any
 import pytest
 import yaml
 
+from ai_flywheel.adapters.knowledge import KnowledgeWriteError
 from ai_flywheel.adapters.runners import (
     PLAN_SOURCE_MODEL,
     P03_REPAIR_SCHEMA_HINT,
@@ -2525,6 +2526,44 @@ def test_an_increment_that_cannot_enter_the_page_losslessly_is_refused(tmp_path:
         assert (decision.routed, decision.reason_code) == (False, "increment_invalid"), increment
         assert note in decision.detail, increment
     assert (rt.knowledge.root / ORDERS_REL).read_bytes() == ORDERS_PAGE.encode("utf-8")
+
+
+def _algorithm_page(title: str) -> str:
+    return (
+        f"---\ntitle: {title}\ndescription: 合成业务算法页\ntype: project-algorithm\nproject_id: alpha\n"
+        "knowledge_kind: algorithm\nload_policy: index_then_on_demand\ndefault_load: false\n"
+        "created: 2026-01-01\nupdated: 2026-01-01\nstatus: active\n---\n\n"
+        f"# {title}\n\n## 适用场景\n\n- 续期池圈选。\n\n## 算法步骤\n\n- 按保单周年日圈选。\n\n"
+        "## 坑与边界\n\n- 未记录\n"
+    )
+
+
+def test_an_update_is_judged_against_the_target_pages_own_template_not_its_siblings(tmp_path: Path):
+    """P03 must refuse what P04 would refuse: the page's template, not the domain's union.
+
+    `业务算法` holds two templates (algorithm / caliber). An algorithm page that is given
+    a caliber-only section used to pass planning because the pre-check merged against the
+    union of both templates; P04 then merged against the page's own template, refused the
+    increment and failed the whole batch.
+    """
+    rt = _deposit_runtime(tmp_path)
+    rel = _page("业务算法", "renewal-pool")
+    _write(rt.knowledge.root, rel, _algorithm_page("续期池算法"))
+    gate = rt.knowledge.wiki_gate
+    assert (gate.domain_page_template(rel, _algorithm_page("续期池算法")) or {}).get("id") == "T1"
+
+    sibling_section = "## 口径定义\n\n金额口径：含税。\n"
+    refused = _domain_route(rt, rel, sibling_section, action="update")
+    assert (refused.routed, refused.reason_code) == (False, "increment_invalid"), refused.detail
+    assert "口径定义" in refused.detail
+    # And the same refusal at write time, so planning and writing agree.
+    with pytest.raises(KnowledgeWriteError, match="口径定义"):
+        rt.knowledge._merge_domain_increment(rel, sibling_section)
+
+    own_section = "## 算法步骤\n\n- 新增一步：排除已终止保单。\n"
+    accepted = _domain_route(rt, rel, own_section, action="update")
+    assert (accepted.routed, accepted.incremental) == (True, True), accepted.detail
+    assert (rt.knowledge.root / rel).read_text(encoding="utf-8") == _algorithm_page("续期池算法")
 
 
 def test_a_new_table_page_is_built_from_the_template_and_passes_the_gate(tmp_path: Path):

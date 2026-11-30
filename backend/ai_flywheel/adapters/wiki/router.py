@@ -831,7 +831,19 @@ def _evaluate_deposit_route(
                 detail=f"{UNROUTED_REASON_TEXT['update_target_type_mismatch']}：{canonical_rel} 为「{existing_type or '未知'}」，"
                 f"路由声明为「{page_type}」",
             )
-        template_sections = [name for template in domain["templates"] for name in template["body_sections"]]
+        # Judge the increment against the template the *target page* follows, exactly as
+        # P04 merges it. The union of the domain's templates used to let a sibling
+        # template's section through planning (an algorithm page given a caliber
+        # section), and the write stage then refused the whole batch for a plan it had
+        # already passed.
+        template, template_problem = _domain_template(domain, existing)
+        if template is None:
+            return verdict(
+                False,
+                code="increment_invalid",
+                detail=f"{UNROUTED_REASON_TEXT['increment_invalid']}：{template_problem}",
+            )
+        template_sections = [str(name) for name in (template.get("body_sections") or [])]
         merge = merge_domain_increment(existing, content, template_sections=template_sections)
         if not merge.ok:
             return verdict(
