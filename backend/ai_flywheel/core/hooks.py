@@ -119,7 +119,6 @@ class ThinHookProcessor:
                 "hookEventName": "UserPromptSubmit",
                 "additionalContext": context_text,
             },
-            "receipt_id": resp.receipt_id,
         }
 
     def _handle_pre_tool(

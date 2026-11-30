@@ -176,6 +176,7 @@ def test_thin_hooks_fail_open_and_retry_breaker(isolated_runtime: FlywheelRuntim
         },
     )
     assert res["continue"] is True
+    assert set(res.keys()) == {"continue", "hookSpecificOutput"}
     assert res["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
     assert "[反偷懒·执行]" in res["hookSpecificOutput"]["additionalContext"]
 
