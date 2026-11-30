@@ -538,8 +538,8 @@ def _domain_template(domain: dict[str, Any], content: str) -> tuple[dict[str, An
     if not kind and len(by_kind) == 1:
         return next(iter(by_kind.values())), ""
     if kind:
-        return None, f"草稿的 knowledge_kind「{kind}」不属于领域 {domain['domain']}（可为：{'、'.join(by_kind)}）"
-    return None, f"领域 {domain['domain']} 有多个模板（{'、'.join(by_kind)}），草稿须声明 knowledge_kind"
+        return None, f"knowledge_kind「{kind}」不属于领域 {domain['domain']}（可为：{'、'.join(by_kind)}）"
+    return None, f"领域 {domain['domain']} 有多个模板（{'、'.join(by_kind)}），须声明 knowledge_kind"
 
 
 def _incident_file_name_problem(file_name: str, today: str) -> str:

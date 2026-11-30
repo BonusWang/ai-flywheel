@@ -2566,6 +2566,28 @@ def test_an_update_is_judged_against_the_target_pages_own_template_not_its_sibli
     assert (rt.knowledge.root / rel).read_text(encoding="utf-8") == _algorithm_page("续期池算法")
 
 
+def test_an_update_of_a_multi_template_page_that_names_no_kind_is_refused_not_guessed(tmp_path: Path):
+    """A several-template domain cannot pick a template for a page that names no kind.
+
+    P04 would fail the whole batch on such a page; P03 now refuses the item instead and
+    never falls back to the union of the templates or to the first one.
+    """
+    rt = _deposit_runtime(tmp_path)
+    rel = _page("业务算法", "renewal-pool")
+    page = _algorithm_page("续期池算法").replace("knowledge_kind: algorithm\n", "")
+    assert "knowledge_kind" not in page
+    _write(rt.knowledge.root, rel, page)
+    assert rt.knowledge.wiki_gate.domain_page_template(rel, page) is None
+
+    increment = "## 算法步骤\n\n- 新增一步：排除已终止保单。\n"
+    refused = _domain_route(rt, rel, increment, action="update")
+    assert (refused.routed, refused.reason_code) == (False, "increment_invalid"), refused.detail
+    assert "knowledge_kind" in refused.detail
+    with pytest.raises(KnowledgeWriteError):
+        rt.knowledge._merge_domain_increment(rel, increment)
+    assert (rt.knowledge.root / rel).read_text(encoding="utf-8") == page
+
+
 def test_a_new_table_page_is_built_from_the_template_and_passes_the_gate(tmp_path: Path):
     rt = _deposit_runtime(tmp_path)
     gate = rt.knowledge.wiki_gate
