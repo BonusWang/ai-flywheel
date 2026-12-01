@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -34,16 +35,27 @@ def _run_hook_forward(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     raw = sys.stdin.read()
     endpoint = f"{args.url.rstrip('/')}/api/hooks/{args.client}"
-    try:
-        req = urllib.request.Request(
-            endpoint,
-            data=raw.encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=HOOK_FORWARD_TIMEOUT_SECONDS) as resp:
-            sys.stdout.write(resp.read().decode("utf-8"))
-    except Exception:
+    result: list[str] = []
+
+    def _forward() -> None:
+        try:
+            req = urllib.request.Request(
+                endpoint,
+                data=raw.encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=HOOK_FORWARD_TIMEOUT_SECONDS) as resp:
+                result.append(resp.read().decode("utf-8"))
+        except Exception:
+            return
+
+    worker = threading.Thread(target=_forward, daemon=True)
+    worker.start()
+    worker.join(HOOK_FORWARD_TIMEOUT_SECONDS)
+    if worker.is_alive() or not result:
         sys.stdout.write('{"continue": true}')
+    else:
+        sys.stdout.write(result[0])
     return 0
 
 

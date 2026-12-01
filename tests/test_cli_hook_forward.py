@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import threading
+import time
 import urllib.error
 
 from ai_flywheel import cli
@@ -83,4 +85,24 @@ def test_hook_forward_fails_open_when_the_server_is_unreachable(monkeypatch, cap
     monkeypatch.setattr("urllib.request.urlopen", _raise)
     monkeypatch.setattr(sys, "stdin", type("_Stdin", (), {"read": staticmethod(lambda: '{"client": "codex"}')})())
     assert cli.main(["hook-forward", "codex"]) == 0
+    assert capsys.readouterr().out == '{"continue": true}'
+
+
+def test_hook_forward_enforces_a_hard_wall_clock_deadline(monkeypatch, capsys) -> None:
+    release = threading.Event()
+
+    def _block(*args, **kwargs):
+        release.wait(timeout=2)
+        raise urllib.error.URLError("deadline exceeded")
+
+    monkeypatch.setattr(cli, "HOOK_FORWARD_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr("urllib.request.urlopen", _block)
+    monkeypatch.setattr(sys, "stdin", type("_Stdin", (), {"read": staticmethod(lambda: '{"client": "codex"}')})())
+
+    started = time.monotonic()
+    assert cli.main(["hook-forward", "codex"]) == 0
+    elapsed = time.monotonic() - started
+    release.set()
+
+    assert elapsed < 0.5
     assert capsys.readouterr().out == '{"continue": true}'
