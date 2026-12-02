@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 from datetime import date, timedelta
 from typing import Any
 
 from ai_flywheel.core.time_utils import compute_valid_until, shanghai_today_ymd
-from ai_flywheel.storage.db.schema import _knowledge_query_terms, _knowledge_snippet
+from ai_flywheel.storage.db.schema import (
+    _knowledge_query_terms,
+    _knowledge_snippet,
+    extract_preflight_signal_terms,
+)
 
 
 class KnowledgeRepoMixin:
@@ -47,14 +52,24 @@ class KnowledgeRepoMixin:
             )
         return len(docs)
 
-    def search_knowledge_fts(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
+    def search_knowledge_fts(
+        self, query: str, limit: int = 5, *, preflight_mode: bool = False
+    ) -> list[dict[str, Any]]:
         """Chinese-capable search over formal Wiki cards.
 
         FTS5's unicode61 tokenizer treats a whole CJK run as one token, so the
         title/description/tags/body index columns store space-separated CJK
         bigrams while the ``*_raw`` columns keep the original text for display.
         Metadata carries a higher BM25 weight than body text.
+
+        When ``preflight_mode=True`` (automatic prompt-time recall), conversational
+        chitchat is silenced before querying SQLite, stopword bigrams are stripped,
+        and candidates must pass a corpus-scaled metadata/BM25 relevance gate so
+        low-signal prompts inject zero cards rather than polluting context.
         """
+        if preflight_mode:
+            return self._search_knowledge_fts_preflight(query, limit=limit)
+
         term_plan = _knowledge_query_terms(query)
         if not term_plan.match_terms and not term_plan.like_terms:
             return []
@@ -110,6 +125,97 @@ class KnowledgeRepoMixin:
             seen.add(path)
             body = str(item.pop("body", "") or "")
             item["snippet"] = _knowledge_snippet(body, term_plan.overlap_terms)
+            results.append(item)
+            if len(results) >= limit:
+                break
+        return results
+
+    def _search_knowledge_fts_preflight(self, query: str, *, limit: int = 4) -> list[dict[str, Any]]:
+        """High-precision preflight card recall with chitchat silence and relevance gate."""
+        signal_terms = extract_preflight_signal_terms(query)
+        if not signal_terms:
+            return []
+
+        query_terms = signal_terms[:16]
+        fts_query = " OR ".join('"' + term.replace('"', "") + '"' for term in query_terms)
+        rows: list[sqlite3.Row] = []
+        corpus_docs = 0
+        with self.connect() as conn:
+            try:
+                count_row = conn.execute("SELECT COUNT(*) FROM knowledge_fts").fetchone()
+                corpus_docs = int(count_row[0]) if count_row else 0
+                rows = conn.execute(
+                    """
+                    SELECT doc_path, title_raw AS title, description_raw AS description,
+                           body, tags_raw AS tags, project_id, page_type, status,
+                           bm25(knowledge_fts,
+                                0.0, 8.0, 5.0, 0.0, 1.0, 4.0,
+                                0.0, 0.0, 0.0, 0.0, 0.0, 0.0) AS score
+                    FROM knowledge_fts
+                    WHERE knowledge_fts MATCH ?
+                      AND doc_path NOT IN (
+                          SELECT doc_path FROM knowledge_card_metrics
+                          WHERE freshness_state IN ('archived', 'superseded')
+                      )
+                    ORDER BY score
+                    LIMIT ?
+                    """,
+                    (fts_query, max(limit * 6, 24)),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                rows = []
+
+        if not rows:
+            return []
+
+        required_overlap = 2 if len(query_terms) >= 3 else 1
+        log_n = math.log(max(corpus_docs, 2))
+        enforce_bm25 = corpus_docs >= 20
+        scored: list[tuple[bool, int, float, dict[str, Any]]] = []
+        for row in rows:
+            item = dict(row)
+            meta_haystack = "\n".join(
+                str(item.get(key) or "") for key in ("title", "description", "tags")
+            ).casefold()
+            full_haystack = f"{meta_haystack}\n{str(item.get('body') or '').casefold()}"
+            overlap = sum(1 for term in query_terms if term in full_haystack)
+            if overlap < required_overlap:
+                continue
+            meta_overlap = sum(1 for term in query_terms if term in meta_haystack)
+            overlap_ratio = overlap / max(len(query_terms), 1)
+            score = float(item.pop("score", 0.0) or 0.0)
+            has_ascii_hit = any(
+                term.isascii() and len(term) >= 3 and term in full_haystack
+                for term in query_terms
+            )
+            if meta_overlap >= 1:
+                if len(query_terms) >= 4 and overlap < 2 and not has_ascii_hit:
+                    continue
+                if enforce_bm25:
+                    cutoff = -0.75 * log_n if (has_ascii_hit or meta_overlap >= 2) else -1.5 * log_n
+                    if score > cutoff:
+                        continue
+            else:
+                if has_ascii_hit and len(query_terms) <= 2:
+                    if enforce_bm25 and score > -0.85 * log_n:
+                        continue
+                else:
+                    if overlap < min(3, len(query_terms)) or overlap_ratio < 0.35:
+                        continue
+                    if enforce_bm25 and score > -2.4 * log_n:
+                        continue
+            scored.append((meta_overlap > 0, overlap, score, item))
+
+        scored.sort(key=lambda entry: (entry[0], entry[1], -entry[2]), reverse=True)
+        results: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for _, __, ___, item in scored:
+            path = str(item.get("doc_path", ""))
+            if not path or path in seen:
+                continue
+            seen.add(path)
+            body = str(item.pop("body", "") or "")
+            item["snippet"] = _knowledge_snippet(body, query_terms)
             results.append(item)
             if len(results) >= limit:
                 break

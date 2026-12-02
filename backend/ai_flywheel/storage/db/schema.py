@@ -551,6 +551,84 @@ def _knowledge_query_terms(query: str) -> KnowledgeQueryTerms:
     )
 
 
+#: Short acknowledgements and conversational glue tokens that never justify injecting
+#: Wiki cards into a preflight prompt.
+PREFLIGHT_CHITCHAT_TOKENS: frozenset[str] = frozenset(
+    {
+        "好", "好的", "好滴", "好嘞", "行", "行的", "可以", "没问题", "收到", "明白", "了解",
+        "谢谢", "感谢", "多谢", "辛苦", "辛苦了", "嗯", "嗯嗯", "继续", "接着", "开始", "开始吧",
+        "执行", "执行吧", "同意", "授权", "批准", "确认", "通过", "取消", "算了", "不用", "不需要",
+        "等等", "稍等", "先这样", "先这样吧", "不用动了",
+        "ok", "okay", "yes", "yep", "yeah", "no", "nope", "thanks", "thank", "you", "thx",
+        "continue", "go", "ahead", "proceed", "lgtm", "done", "sure", "approved",
+    }
+)
+
+#: High-frequency conversational CJK bigrams that appear across almost every Wiki page
+#: and would otherwise inflate BM25 and overlap on casual follow-up prompts.
+PREFLIGHT_CJK_STOP_BIGRAMS: frozenset[str] = frozenset(
+    {
+        "帮我", "帮忙", "请帮", "看看", "看下", "一下", "一个", "这个", "那个", "这些", "那些",
+        "什么", "怎么", "如何", "为什么", "是否", "可以", "能够", "需要", "应该", "现在", "刚才",
+        "之前", "之后", "然后", "接着", "继续", "开始", "执行", "处理", "确认", "检查", "查看",
+        "问题", "结果", "情况", "内容", "东西", "地方", "部分", "步骤", "方案", "建议", "授权",
+        "好的", "谢谢", "收到", "明白", "知道", "没有", "不是", "已经", "还是", "或者", "以及",
+        "关于", "进行", "完成", "使用", "实现", "修改", "调整", "优化", "分析", "整理", "总结",
+        "告诉", "说明", "解释", "表达", "不用", "不要", "直接", "有点", "不太", "上文", "下文",
+        "上面", "下面", "那段", "这段", "一点", "辛苦", "我们", "你们", "他们", "自己", "这里",
+        "那里", "这样", "那样", "主要", "具体", "详细", "第一", "第二", "第三", "一步", "二步",
+        "三步", "自然", "今天", "明天", "昨天", "中文", "英文",
+    }
+)
+
+PREFLIGHT_ASCII_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "ok", "okay", "yes", "yep", "no", "nope", "hi", "hello", "hey", "thanks", "thank", "thx",
+        "please", "pls", "help", "check", "look", "see", "run", "do", "make", "fix", "add",
+        "update", "test", "the", "and", "for", "with", "this", "that", "from", "into", "about",
+        "continue", "proceed", "start", "next", "step", "done", "good", "great", "go", "ahead",
+        "sure", "lgtm", "you", "your",
+    }
+)
+
+_PREFLIGHT_GLUE_CJK_CHARS: frozenset[str] = frozenset(
+    "的我你他在是有不了这那看帮请把给和与对到为就都也很要会能可先再只还已让从按用做搞整查改说问回个些吗呢吧啊呀哦嗯动太懂点段成更样带"
+)
+_PREFLIGHT_SILENCE_STRIP_RE = re.compile(
+    r"[\s,，。！!？?、；;:：\.·\-—_()（）\[\]【】\"'“”‘’0-9]+"
+)
+_PREFLIGHT_CHITCHAT_COMPOUND_RE = re.compile(
+    "|".join(re.escape(tok) for tok in sorted(PREFLIGHT_CHITCHAT_TOKENS, key=len, reverse=True))
+)
+
+
+def extract_preflight_signal_terms(task: str) -> list[str]:
+    """Distinctive query terms for automatic preflight card recall, or ``[]`` to stay silent.
+
+    Short acknowledgements, numeric-only replies, and pure conversational glue prompts
+    return an empty list so preflight injects zero cards instead of polluting context.
+    """
+    normalized = _PREFLIGHT_SILENCE_STRIP_RE.sub(" ", (task or "").strip().casefold()).strip()
+    tokens = normalized.split()
+    if not tokens or all(
+        token in PREFLIGHT_CHITCHAT_TOKENS or not _PREFLIGHT_CHITCHAT_COMPOUND_RE.sub("", token)
+        for token in tokens
+    ):
+        return []
+    term_plan = _knowledge_query_terms(task)
+    signal: list[str] = []
+    for term in term_plan.match_terms:
+        if term in PREFLIGHT_CJK_STOP_BIGRAMS or term in PREFLIGHT_ASCII_STOPWORDS:
+            continue
+        if len(term) == 2 and all(ch in _PREFLIGHT_GLUE_CJK_CHARS for ch in term):
+            continue
+        signal.append(term)
+    has_tech_ascii = any(t.isascii() and len(t) >= 3 for t in signal)
+    if len(signal) < 2 and not has_tech_ascii:
+        return []
+    return signal
+
+
 def _knowledge_snippet(body: str, terms: list[str], width: int = 60) -> str:
     if not body:
         return ""

@@ -20,6 +20,7 @@ from ai_flywheel.models import (
     utc_now_iso,
 )
 from ai_flywheel.storage.db import FlywheelDB
+from ai_flywheel.storage.db.schema import extract_preflight_signal_terms
 from ai_flywheel.storage.fs_store import ImmutableFileStore, canonical_hash
 
 
@@ -121,7 +122,8 @@ class ActivationEngine:
         for rule in matched_rules:
             self.db.increment_rule_hit(rule.rule_id)
         suggested_skills = self.suggest_skills(req.task, matched_rules)
-        knowledge_hits = self.db.search_knowledge_fts(req.task, limit=4)
+        knowledge_silenced = not extract_preflight_signal_terms(req.task)
+        knowledge_hits = self.db.search_knowledge_fts(req.task, limit=4, preflight_mode=True)
         open_dissents = self.db.get_open_dissents_by_targets([r.rule_id for r in matched_rules])
         freshness_map = self.db.get_knowledge_freshness_map([str(h.get("doc_path", "")) for h in knowledge_hits])
 
@@ -184,6 +186,7 @@ class ActivationEngine:
             "matched_rule_ids": [r.rule_id for r in matched_rules],
             "suggested_skills": [s["name"] for s in suggested_skills],
             "knowledge_pointers": [h["doc_path"] for h in knowledge_hits],
+            "knowledge_retrieval_silenced": knowledge_silenced,
             "created_at": utc_now_iso(),
         }
         _, receipt_hash = self.fs_store.write_receipt("preflight", receipt_id, receipt_payload)
