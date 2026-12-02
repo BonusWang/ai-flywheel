@@ -63,7 +63,12 @@ from ai_flywheel.adapters.runners import clients as clients_mod
 from ai_flywheel.adapters.runners import prompts as prompts_mod
 from ai_flywheel.adapters.runners.clients import P02_STAGE, P03_STAGE
 from ai_flywheel.adapters.runners.normalizers import REVIEW_EVENT_KINDS, normalize_review_events
-from ai_flywheel.adapters.runners.prompts import P02_APPENDED_BRIEF_HEADER, P02_BRIEF_MARKER
+from ai_flywheel.adapters.runners.prompts import (
+    P02_APPENDED_BRIEF_HEADER,
+    P02_BRIEF_MARKER,
+    P02_EXISTING_OBSERVATIONS_LIMIT,
+    P02_EXISTING_OBSERVATION_TITLE_CHARS,
+)
 from ai_flywheel.config import ApiRunnerConfig, FlywheelConfig
 from ai_flywheel.core import orchestrator as orchestrator_mod
 from ai_flywheel.core.queue_service import render_structured_brief
@@ -1019,9 +1024,16 @@ def test_the_session_budget_is_a_configured_setting(tmp_path: Path, monkeypatch:
     seen: list[int | None] = []
     real = prompts_mod._build_p02_prompt
 
-    def spy(sessions, open_retros, existing_skills, phase, *, session_char_limit=None):
+    def spy(sessions, open_retros, existing_skills, phase, *, session_char_limit=None, existing_observations=None):
         seen.append(session_char_limit)
-        return real(sessions, open_retros, existing_skills, phase, session_char_limit=session_char_limit)
+        return real(
+            sessions,
+            open_retros,
+            existing_skills,
+            phase,
+            session_char_limit=session_char_limit,
+            existing_observations=existing_observations,
+        )
 
     monkeypatch.setattr(clients_mod, "_build_p02_prompt", spy)
     runner._call_chat_completion = _FakeModel(_review("s1"))
@@ -2041,3 +2053,185 @@ def test_p02_prompt_brief_redaction_matches_queue_privacy_rules():
     assert "98765432" not in rendered
     assert "绝密内容" not in rendered
     assert "正常事实" in rendered
+
+
+# ---------------------------------------------------------------- reusing an observing root cause key
+# (feat-p02-mistake-key-reuse)
+# P02 used to let the model invent a root_cause_key every batch, so the same root cause became a new
+# observation row every time (occurrence_count stayed 1) and the recurrence gate never fired. The
+# observing pool now travels into the prompt as a compact list, and a recurrence must reuse its key.
+# P02 stays read-only: P04 is still the only stage that persists the candidates.
+
+
+def _observation(
+    key: str,
+    *,
+    title: str = "连接池上限过小导致超时",
+    grade: str = "yellow_caught",
+    count: int = 1,
+) -> dict[str, Any]:
+    """One row of the mistake observation pool, with the fields the prompt must leave out."""
+    return {
+        "obs_id": f"obs-{key}",
+        "root_cause_key": key,
+        "title": title,
+        "severity_grade": grade,
+        "occurrence_count": count,
+        "phenomenon": "不应进入提示词的现场描述",
+        "truth": "不应进入提示词的正确做法",
+        "thinking_root_cause": "不应进入提示词的思维盲点",
+        "session_keys": ["codex:old"],
+        "status": "observing",
+    }
+
+
+def test_the_p02_prompt_is_byte_identical_without_existing_observations():
+    sessions = _sessions("s1", "s2")
+    skills = [{"name": "release-checklist", "description": "发版检查"}]
+    baseline = _build_p02_prompt(sessions, [], skills, "both")
+
+    assert _build_p02_prompt(sessions, [], skills, "both", existing_observations=None) == baseline
+    assert _build_p02_prompt(sessions, [], skills, "both", existing_observations=[]) == baseline
+    assert "EXISTING MISTAKE OBSERVATIONS" not in baseline
+    assert "existing_observations" not in baseline
+
+
+def test_the_p02_prompt_carries_a_bounded_compact_list_and_the_reuse_instruction():
+    observations = [
+        _observation(f"root-cause-{index}", title=f"第{index}类错题", count=index + 1)
+        for index in range(35)
+    ]
+    observations[0] = _observation(
+        "root-cause-0",
+        title="连接池上限过小导致超时，" + "长" * 80 + "；数据库密码：Hk9-Qp31x<private>秘密现场</private>",
+        grade="red_silent",
+        count=4,
+    )
+
+    prompt = _build_p02_prompt(_sessions("s1"), [], None, "daily", existing_observations=observations)
+
+    payload = json.loads(prompt.rsplit("\n\n", 1)[1])
+    entries = payload["existing_observations"]
+    assert len(entries) == P02_EXISTING_OBSERVATIONS_LIMIT == 30
+    assert [entry["root_cause_key"] for entry in entries] == [f"root-cause-{index}" for index in range(30)]
+    assert all(
+        set(entry) == {"root_cause_key", "title", "severity_grade", "occurrence_count"} for entry in entries
+    )
+    first = entries[0]
+    assert (first["severity_grade"], first["occurrence_count"]) == ("red_silent", 4)
+    assert len(first["title"]) <= P02_EXISTING_OBSERVATION_TITLE_CHARS == 60
+    # Privacy is the second net: neither a credential nor a <private> span reaches the prompt,
+    # and the field bodies of an observation never do.
+    assert "Hk9-Qp31x" not in prompt
+    assert "秘密现场" not in prompt
+    for leaked in ("不应进入提示词的现场描述", "不应进入提示词的正确做法", "不应进入提示词的思维盲点"):
+        assert leaked not in prompt
+    for needle in (
+        "EXISTING MISTAKE OBSERVATIONS",
+        "MUST reuse that entry's root_cause_key exactly as written",
+        "Only a genuinely new root cause gets a new short kebab-case key",
+    ):
+        assert needle in prompt, needle
+
+
+def test_a_reused_root_cause_key_accumulates_the_observation_after_p04(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """端到端：P02 复用既有 key，审批放行后 P04 把 occurrence_count 从 1 累加到 2，不新建行。"""
+    rt, _ = _runtime(tmp_path)
+    _register(rt)
+    existing, created = rt.db.upsert_mistake_observation(
+        root_cause_key="pool-limit-too-small",
+        title="连接池上限过小导致超时",
+        severity_grade="yellow_caught",
+        session_key="codex:older",
+    )
+    assert created is True and existing["occurrence_count"] == 1
+    archived, _ = rt.db.upsert_mistake_observation(
+        root_cause_key="already-archived",
+        title="早已归档的错题",
+        severity_grade="green_minor",
+        session_key="codex:ancient",
+    )
+    rt.db.update_mistake_observation_status(archived["obs_id"], "archived")
+
+    review = json.dumps(
+        {
+            "findings": [_finding("s1")],
+            "mistakes": [
+                {
+                    "root_cause_key": "pool-limit-too-small",
+                    "severity_grade": "yellow_caught",
+                    "title": "连接池上限再次导致超时",
+                    "phenomenon": "同类超时在另一会话复发",
+                    "truth": "先核对连接池上限",
+                    "thinking_root_cause": "沿用未经验证的默认上限",
+                    "caught_by": "self",
+                    "session_key": "codex:s1",
+                }
+            ],
+            "dissents": [],
+            "repeated_workflows": [],
+        },
+        ensure_ascii=False,
+    )
+    model = _RecordingModel(review)
+    monkeypatch.setattr(OpenAICompatibleRunner, "_call_chat_completion", model)
+
+    run = rt.orchestrator.start_run(
+        trigger="test", phase="daily", session_keys=["codex:s1"], auto_approve_override=True
+    )
+
+    assert run.status == RunStatus.PASS, run.error
+    (p02_prompt,) = model.prompts_of(_RecordingModel.P02_LINE)
+    offered = json.loads(p02_prompt.rsplit("\n\n", 1)[1])["existing_observations"]
+    # Only the observing pool is offered: the archived observation is not a key to reuse.
+    assert [entry["root_cause_key"] for entry in offered] == ["pool-limit-too-small"]
+    assert "MUST reuse" in p02_prompt
+    p02 = _node(run, "P02_REVIEW")
+    assert p02.payload["candidate_mistakes"][0]["root_cause_key"] == "pool-limit-too-small"
+    assert next(
+        check for check in p02.internal_checks if check["name"] == "错题观察池双轨准入与分歧保留"
+    )["detail"]["existing_observations"] == 1
+
+    observations = rt.db.list_mistake_observations()
+    assert len(observations) == 2  # the observing row and the archived one; no duplicate was created
+    merged = rt.db.get_mistake_observation_by_root_cause_key("pool-limit-too-small")
+    assert merged["occurrence_count"] == 2
+    assert merged["session_keys"] == ["codex:older", "codex:s1"]
+    assert _node(run, "P04_WRITE_VERIFY").status == NodeStatus.PASS
+    assert rt.db.get_session("codex:s1").status == SessionStatus.PROCESSED
+
+
+def test_a_runner_stub_without_the_new_keyword_still_reviews(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """旧版 runner 不认识 existing_observations：P02 照常跑通，不因新关键字失败。"""
+    rt, _ = _runtime(tmp_path)
+    _register(rt)
+    rt.db.upsert_mistake_observation(
+        root_cause_key="pool-limit-too-small",
+        title="连接池上限过小导致超时",
+        severity_grade="yellow_caught",
+        session_key="codex:older",
+    )
+
+    class _LegacyRunner:
+        """A runner written before the parameter existed."""
+
+        def review_sessions(self, sessions, open_retros, *, existing_skills=None, phase="daily") -> dict:
+            return {"findings": [], "mistakes": [], "dissents": [], "repeated_workflows": []}
+
+        def plan_writes_detailed(self, *args: Any, **kwargs: Any) -> PlanOutcome:
+            return PlanOutcome([], PlanDiagnostics(source=REVIEW_SOURCE_HEURISTIC))
+
+    monkeypatch.setattr(orchestrator_mod, "build_runner", lambda cfg, fs_store: _LegacyRunner())
+
+    run = rt.orchestrator.start_run(
+        trigger="test", phase="daily", session_keys=["codex:s1"], auto_approve_override=True
+    )
+
+    assert run.status == RunStatus.PASS, run.error
+    p02 = _node(run, "P02_REVIEW")
+    assert p02.status == NodeStatus.PASS
+    assert p02.payload["review_source"] == REVIEW_SOURCE_UNDECLARED

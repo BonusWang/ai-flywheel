@@ -435,8 +435,14 @@ class BaseWorkflowRunner(ABC):
         *,
         existing_skills: list[dict[str, Any]] | None = None,
         phase: str = "daily",
+        existing_observations: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """P02: Extract facts, incidents, candidate rules, and repeated workflow candidates for Skill routing."""
+        """P02: Extract facts, incidents, candidate rules, and repeated workflow candidates for Skill routing.
+
+        ``existing_observations`` is the observing mistake pool, when the caller read one: the
+        reviewer reuses an existing ``root_cause_key`` for a recurrence instead of inventing a
+        duplicate. ``None`` and an empty list both mean there is nothing to reuse.
+        """
 
     @abstractmethod
     def plan_writes(

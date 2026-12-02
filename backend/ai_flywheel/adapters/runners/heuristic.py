@@ -50,7 +50,10 @@ class DryRunHeuristicRunner(BaseWorkflowRunner):
         *,
         existing_skills: list[dict[str, Any]] | None = None,
         phase: str = "daily",
+        existing_observations: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
+        # The keyword reviewer reads no model and no pool: existing keys change nothing here.
+        del existing_observations
         findings: list[dict[str, Any]] = []
         repeated_workflows: list[dict[str, Any]] = []
         mistakes: list[dict[str, Any]] = []

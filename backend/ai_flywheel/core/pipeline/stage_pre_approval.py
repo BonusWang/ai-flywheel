@@ -6,6 +6,7 @@ until approved and executed by P04.
 """
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 from collections import Counter
@@ -71,6 +72,21 @@ def _facade_module() -> Any:
     from ai_flywheel.core import orchestrator as facade
 
     return facade
+
+
+def _accepts_keyword_argument(callable_obj: Any, name: str) -> bool:
+    """Whether ``callable_obj`` takes the keyword ``name``, explicitly or through ``**kwargs``.
+
+    The orchestrator also runs runner stubs written before a parameter existed: one that does
+    not take it is called exactly as it was, so a test double cannot break on a new keyword.
+    """
+    try:
+        parameters = inspect.signature(callable_obj).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
+    )
 
 
 def _empty_archive_sync_report() -> dict[str, Any]:
@@ -392,13 +408,18 @@ class PreApprovalStagesMixin:
         runner = _facade_module().build_runner(self.cfg, self.fs_store)
         open_retros = self.db.list_retro_items(status=RetroStatus.OPEN.value, limit=50)
         existing_skills = self.activation.probe_local_skills()
+        # The root causes already in the observing pool go to the reviewer, so a recurrence
+        # reuses its existing key instead of creating a duplicate. Reading the pool is
+        # read-only: P02 still writes nothing, and P04 stays the only stage that persists.
+        existing_observations = self.db.list_mistake_observations(status="observing", limit=30)
+        review_kwargs: dict[str, Any] = {
+            "existing_skills": existing_skills,
+            "phase": resolved_phase,
+        }
+        if _accepts_keyword_argument(runner.review_sessions, "existing_observations"):
+            review_kwargs["existing_observations"] = existing_observations
         try:
-            review_findings = runner.review_sessions(
-                admitted,
-                open_retros,
-                existing_skills=existing_skills,
-                phase=resolved_phase,
-            )
+            review_findings = runner.review_sessions(admitted, open_retros, **review_kwargs)
         except ReviewUnavailableError as exc:
             # The configured reviewer produced nothing usable: fail the run, never swap in another reviewer.
             self._trace_unavailable_review(run, exc)
@@ -463,6 +484,7 @@ class PreApprovalStagesMixin:
                         "mistakes": len(mistake_candidates),
                         "eligible_promotions": len(promotion_ready),
                         "dissents": len(dissent_candidates),
+                        "existing_observations": len(existing_observations),
                         "written": False,
                     },
                 },

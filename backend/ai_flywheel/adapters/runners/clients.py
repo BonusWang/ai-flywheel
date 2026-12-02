@@ -193,6 +193,7 @@ class _CachedModelRunner(BaseWorkflowRunner):
         *,
         existing_skills: list[dict[str, Any]] | None = None,
         phase: str = "daily",
+        existing_observations: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """P02 from the runner reply only: an unusable reply fails the node, it never falls back."""
         model = self._stage_model(P02_STAGE)
@@ -202,6 +203,7 @@ class _CachedModelRunner(BaseWorkflowRunner):
             existing_skills,
             phase,
             session_char_limit=self.cfg.runner.api.p02_session_char_limit,
+            existing_observations=existing_observations,
         )
         cache_file = self._cache_file(P02_STAGE, prompt)
         reply_trace: dict[str, Any] = {}

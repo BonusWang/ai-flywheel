@@ -27,6 +27,11 @@ P02_SESSION_HEAD_CHARS = 7800
 P02_SESSION_TAIL_CHARS = 7800
 P02_MIDDLE_OMITTED = "\n...[middle omitted]...\n"
 
+# The observing mistake observations the P02 prompt may carry, so a recurrence reuses the key
+# it already has: at most 30 entries, and no title longer than 60 characters.
+P02_EXISTING_OBSERVATIONS_LIMIT = 30
+P02_EXISTING_OBSERVATION_TITLE_CHARS = 60
+
 # The client's structured brief of a session: the heading the prompt carries it under, and
 # the header line of the block the queue writes after the dialogue of a queue item.
 P02_BRIEF_MARKER = "[structured_brief]"
@@ -93,6 +98,51 @@ def _render_structured_brief(brief: Any) -> str:
     return f"{P02_BRIEF_MARKER}\n{mask_credential_shapes(strip_private_tags(content))}"
 
 
+def _render_existing_observations(
+    observations: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """The compact observing-mistake list the P02 prompt may carry.
+
+    At most `P02_EXISTING_OBSERVATIONS_LIMIT` entries, each with the four fields a reviewer
+    needs to recognise a recurrence: the key to reuse, a short title, the grade and how
+    often it already happened. Field bodies, sessions and ids stay out. A title is put
+    through the same privacy helpers as the rest of the prompt and truncated; an entry
+    without a usable key is skipped, because there is no key to hand back.
+    """
+    entries: list[dict[str, Any]] = []
+    for observation in observations or []:
+        if not isinstance(observation, dict):
+            continue
+        key = str(observation.get("root_cause_key") or "").strip()
+        if not key:
+            continue
+        # A key that carries a credential or a private span cannot be both safe to send and
+        # exact to reuse: it is left out rather than masked into a key the reviewer cannot use.
+        safe_key = mask_credential_shapes(strip_private_tags(key)).strip()
+        if not safe_key or safe_key != key:
+            continue
+        title = mask_credential_shapes(strip_private_tags(str(observation.get("title") or "")))
+        title = " ".join(title.split())[:P02_EXISTING_OBSERVATION_TITLE_CHARS]
+        grade = str(observation.get("severity_grade") or "yellow_caught")
+        if grade not in {"red_silent", "yellow_caught", "green_minor"}:
+            grade = "yellow_caught"
+        try:
+            count = int(observation.get("occurrence_count"))
+        except (TypeError, ValueError):
+            count = 1
+        entries.append(
+            {
+                "root_cause_key": safe_key[:80],
+                "title": title,
+                "severity_grade": grade,
+                "occurrence_count": max(1, count),
+            }
+        )
+        if len(entries) >= P02_EXISTING_OBSERVATIONS_LIMIT:
+            break
+    return entries
+
+
 def _p02_session_entry(session: SessionRecord, text: str, limit: int) -> dict[str, str]:
     """One session of the P02 input: what identifies it, its structured brief, then its dialogue.
 
@@ -126,11 +176,15 @@ def _build_p02_prompt(
     phase: str,
     *,
     session_char_limit: int | None = None,
+    existing_observations: list[dict[str, Any]] | None = None,
 ) -> str:
     """The P02 prompt of a batch.
 
     ``session_char_limit`` is how much of one session's dialogue it may carry; a caller that
-    passes none gets `P02_SESSION_TEXT_LIMIT`.
+    passes none gets `P02_SESSION_TEXT_LIMIT`. ``existing_observations`` is the observing
+    mistake pool, when the caller read one: a non-empty list adds a compact block that asks
+    the reviewer to reuse an existing ``root_cause_key`` for a recurrence. A caller that
+    passes none, or an empty list, gets the prompt it had, byte for byte.
     """
     limit = P02_SESSION_TEXT_LIMIT if session_char_limit is None else max(1, int(session_char_limit))
     payload = [_p02_session_entry(s, t, limit) for s, t in sessions[:P02_MAX_SESSIONS]]
@@ -138,6 +192,17 @@ def _build_p02_prompt(
         {"name": sk.get("name", ""), "description": str(sk.get("description", ""))[:120]}
         for sk in (existing_skills or [])[:60]
     ]
+    observation_entries = _render_existing_observations(existing_observations)
+    existing_observations_note = (
+        "EXISTING MISTAKE OBSERVATIONS: \"existing_observations\" in the input lists the root causes already "
+        "in the observing mistake pool (root_cause_key, title, severity_grade, occurrence_count). Before you "
+        "report a mistake, compare its root cause with that list: when it is the same root cause, you MUST "
+        "reuse that entry's root_cause_key exactly as written (same spelling, same dashes), so the recurrence "
+        "accumulates on the existing observation instead of creating a duplicate. Only a genuinely new root "
+        "cause gets a new short kebab-case key.\n"
+        if observation_entries
+        else ""
+    )
     weekly_note = (
         "This is a FRIDAY WEEKLY REVIEW (phase=both): pay extra attention to cross-session recurring workflows, "
         "overlapping skills, and recurring issues that should be encapsulated into a reusable Skill or rule.\n"
@@ -179,6 +244,7 @@ def _build_p02_prompt(
         "unrelated deliveries. Record every incident as its own event, whatever else its session holds; record a "
         "delivery, a decision or a domain fact as an event when it stands apart from the session's other events. "
         "Leave the array empty ([]) when there is no such event.\n"
+        f"{existing_observations_note}"
         "Return STRICT JSON ONLY:\n"
         '{"findings":[{"session_key":"...","client":"...","project":"...","title":"简洁中文标题",'
         '"worthy":true,"category":"project|knowledge|workflow|temp_chat","skip_reason":"",'
@@ -202,6 +268,11 @@ def _build_p02_prompt(
                 "sessions": payload,
                 "open_retros": [r.summary for r in open_retros[:15]],
                 "existing_skills": skills_brief,
+                **(
+                    {"existing_observations": observation_entries}
+                    if observation_entries
+                    else {}
+                ),
             },
             ensure_ascii=False,
         )
