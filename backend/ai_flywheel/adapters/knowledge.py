@@ -946,13 +946,21 @@ class KnowledgeSinkAdapter:
 
     def sync_fts_index(self) -> int:
         docs, _skipped = self._search_documents()
-        fts_docs = [
-            d
-            for d in docs
-            if str(d.get("status") or "").strip().lower() not in {"archived", "superseded"}
-        ]
-        count = self.db.rebuild_knowledge_fts(fts_docs)
         existing_map = self.db.get_knowledge_freshness_map()
+
+        def _should_index_in_fts(doc: dict[str, Any]) -> bool:
+            doc_status = str(doc.get("status") or "").strip().lower()
+            if doc_status in {"archived", "superseded"}:
+                return False
+            prev = existing_map.get(doc["doc_path"])
+            if prev and prev.get("freshness_state") in {"archived", "superseded"}:
+                last_v = str(doc.get("last_verified") or "").strip()
+                if not (last_v and last_v > str(prev.get("last_verified_at") or "")):
+                    return False
+            return True
+
+        fts_docs = [d for d in docs if _should_index_in_fts(d)]
+        count = self.db.rebuild_knowledge_fts(fts_docs)
         synced_paths: set[str] = set()
 
         def _sync_freshness_entry(

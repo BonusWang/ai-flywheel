@@ -65,6 +65,7 @@ class FeishuClickListener:
         self._proc_lock = threading.Lock()
         self._state = "stopped"
         self._state_reason = "not started"
+        self._backoff_audit_kind: str | None = None
         self._consecutive = 0
         self._seen_event_ids: set[str] = set()
 
@@ -74,14 +75,28 @@ class FeishuClickListener:
     def state(self) -> dict:
         return {"state": self._state, "reason": self._state_reason, "ready": self._state == "ready"}
 
-    def _set_state(self, state: str, reason: str) -> None:
+    def _set_state(self, state: str, reason: str, *, backoff_kind: str | None = None) -> None:
         prev = self._state
         self._state = state
         self._state_reason = reason
         self._on_state(self.state)
-        if prev != state:
-            kind = "listener_state"
-            self._audit(kind, f"{prev} -> {state}: {reason}")
+        if prev == state:
+            return
+        if state in ("ready", "stopped"):
+            self._backoff_audit_kind = None
+            self._audit("listener_state", f"{prev} -> {state}: {reason}")
+            return
+        if state == "starting" and prev == "backoff":
+            # Retry probe while already in backoff: keep live state updated, avoid audit churn.
+            logger.debug("listener retry probe: %s -> %s: %s", prev, state, reason)
+            return
+        if state == "backoff":
+            effective_kind = backoff_kind or "backoff"
+            if self._backoff_audit_kind == effective_kind:
+                logger.debug("listener repeated backoff (%s): %s", effective_kind, reason)
+                return
+            self._backoff_audit_kind = effective_kind
+        self._audit("listener_state", f"{prev} -> {state}: {reason}")
 
     # ---------------- lifecycle ----------------
 
@@ -90,6 +105,7 @@ class FeishuClickListener:
             return
         self._stop.clear()
         self._wake.clear()
+        self._backoff_audit_kind = None
         self._consecutive = 0
         self._thread = threading.Thread(target=self._loop, name="flywheel-feishu-listener", daemon=True)
         self._thread.start()
@@ -160,7 +176,7 @@ class FeishuClickListener:
         try:
             proc = self._runner.popen(self._runner.consume_args())
         except Exception as exc:
-            self._set_state("backoff", f"cannot start consumer: {exc}")
+            self._set_state("backoff", f"cannot start consumer: {exc}", backoff_kind="spawn_error")
             self._wait_or_stop(self._transient_backoff)
             return
         with self._proc_lock:
@@ -240,7 +256,11 @@ class FeishuClickListener:
         else:
             self._consecutive = 0
             backoff = self._transient_backoff
-        self._set_state("backoff", f"{kind} failure (exit {proc.returncode}): {stderr_joined[-160:]}")
+        self._set_state(
+            "backoff",
+            f"{kind} failure (exit {proc.returncode}): {stderr_joined[-160:]}",
+            backoff_kind=kind,
+        )
         self._wait_or_stop(backoff)
 
     def _wait_for_reenable(self) -> bool:

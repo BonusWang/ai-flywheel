@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import date, timedelta
 from typing import Any
@@ -73,6 +74,10 @@ class KnowledgeRepoMixin:
                                     0.0, 0.0, 0.0, 0.0, 0.0, 0.0) AS score
                         FROM knowledge_fts
                         WHERE knowledge_fts MATCH ?
+                          AND doc_path NOT IN (
+                              SELECT doc_path FROM knowledge_card_metrics
+                              WHERE freshness_state IN ('archived', 'superseded')
+                          )
                         ORDER BY score
                         LIMIT ?
                         """,
@@ -127,7 +132,11 @@ class KnowledgeRepoMixin:
                 SELECT doc_path, title_raw AS title, description_raw AS description,
                        body, tags_raw AS tags, project_id, page_type, status, 0.0 AS score
                 FROM knowledge_fts
-                WHERE {' OR '.join(clauses)}
+                WHERE ({' OR '.join(clauses)})
+                  AND doc_path NOT IN (
+                      SELECT doc_path FROM knowledge_card_metrics
+                      WHERE freshness_state IN ('archived', 'superseded')
+                  )
                 LIMIT ?
                 """,
                 (*params, limit),
@@ -599,3 +608,4 @@ class KnowledgeRepoMixin:
             "stale_skill_count": stale_skill_count,
             "sample_sufficient": total_obs >= 5,
         }
+

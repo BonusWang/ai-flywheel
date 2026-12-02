@@ -6,6 +6,7 @@ from typing import Callable
 
 from ai_flywheel.core.activation import ActivationEngine
 from ai_flywheel.core.policies import PolicyEngine
+from ai_flywheel.core.retro_advisory import normalize_retro_summary
 from ai_flywheel.core.time_utils import shanghai_today_ymd
 from ai_flywheel.models import (
     CheckResult,
@@ -238,7 +239,7 @@ class ReceiptService:
                 "kind": req.kind.value,
                 "tool_name": req.tool_name,
                 "rule_id": req.rule_id,
-                "summary": req.summary[:120],
+                "summary": normalize_retro_summary(req.summary)[:120],
             }
         )[:24]
         item = RetroItem(

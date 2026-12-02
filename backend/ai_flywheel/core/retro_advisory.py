@@ -48,9 +48,13 @@ TEXT_EDIT_TOOLS_LOWER: frozenset[str] = frozenset(
 #: that naturally fire repeatedly in a turn and should not trip retry-loop alerts.
 BENIGN_TOOL_PATTERNS: tuple[str, ...] = (
     "update_plan",
+    "update_goal",
     "todo_write",
     "todowrite",
     "task_boundary",
+    "wait_agent",
+    "listagents",
+    "toolsearch",
     "list_sessions",
     "list_resources",
     "get_status",

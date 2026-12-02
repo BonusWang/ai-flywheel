@@ -999,26 +999,69 @@ def test_sync_fts_index_syncs_wiki_archived_status_and_protects_ledger(tmp_path:
 
     assert rel2 in fmap
     assert fmap[rel2]["freshness_state"] == "fresh"
+    assert any(hit["doc_path"] == rel2 for hit in rt.db.search_knowledge_fts("活跃实战笔记"))
 
-    # Manually archive doc2 in the flywheel SQLite ledger
+    # Manually archive doc2 in the flywheel SQLite ledger: immediately excluded from recall
     rt.db.update_knowledge_freshness_action(rel2, "archive", today_ymd="2026-01-15")
     fmap_archived = rt.db.get_knowledge_freshness_map()
     assert fmap_archived[rel2]["freshness_state"] == "archived"
+    assert all(hit["doc_path"] != rel2 for hit in rt.db.search_knowledge_fts("活跃实战笔记"))
 
-    # Re-sync without updating disk file: must stay archived, never overwritten to fresh
+    # Re-sync without updating disk file: stays archived and is purged from knowledge_fts
     rt.knowledge.sync_fts_index()
     fmap_after_resync = rt.db.get_knowledge_freshness_map()
     assert fmap_after_resync[rel2]["freshness_state"] == "archived"
+    assert all(hit["doc_path"] != rel2 for hit in rt.db.search_knowledge_fts("活跃实战笔记"))
+    with rt.db.connect() as conn:
+        fts_cnt = conn.execute(
+            "SELECT COUNT(*) FROM knowledge_fts WHERE doc_path = ?", (rel2,)
+        ).fetchone()[0]
+    assert fts_cnt == 0
 
     # Update doc2 on disk with strictly newer last_verified date
     updated_doc2_content = doc2_content.replace("last_verified: 2026-01-01", "last_verified: 2026-02-15")
     doc2.write_text(updated_doc2_content, encoding="utf-8")
 
-    # Re-sync: must re-activate as fresh with new date
+    # Re-sync: must re-activate as fresh with new date and re-enter FTS recall
     rt.knowledge.sync_fts_index()
     fmap_reactivated = rt.db.get_knowledge_freshness_map()
     assert fmap_reactivated[rel2]["freshness_state"] == "fresh"
     assert fmap_reactivated[rel2]["last_verified_at"] == "2026-02-15"
+    assert any(hit["doc_path"] == rel2 for hit in rt.db.search_knowledge_fts("活跃实战笔记"))
+
+
+def test_ledger_auto_archived_card_stops_surfacing_immediately_and_restores_cleanly(tmp_path: Path):
+    """Cards archived by Friday dream or portal immediately exit FTS recall and return on restore."""
+    import shutil
+
+    repo_root = Path(__file__).resolve().parent.parent
+    shutil.copytree(repo_root / "profile", tmp_path / "profile")
+    kb = tmp_path / "kb"
+    doc = kb / "lessons" / "2025-01-01-stale-timeout.md"
+    doc.parent.mkdir(parents=True, exist_ok=True)
+    doc.write_text(
+        "---\ntitle: 网关超时排查笔记\nfreshness_tier: volatile\nlast_verified: 2025-01-01\n---\n\n# 网关超时排查笔记\n详细排查超时定位步骤。\n",
+        encoding="utf-8",
+    )
+    cfg = FlywheelConfig(base_dir=tmp_path)
+    cfg.knowledge_sink.root = str(kb)
+    cfg.knowledge_sink.wiki_gate_enabled = False
+    rt = FlywheelRuntime(cfg)
+    rt.knowledge.sync_fts_index()
+
+    rel = "lessons/2025-01-01-stale-timeout.md"
+    assert any(h["doc_path"] == rel for h in rt.db.search_knowledge_fts("网关超时排查"))
+
+    # Simulate Friday dream auto-archiving an expired zero-help card (no sync_fts_index yet)
+    archived = rt.db.auto_archive_stale_zero_help_cards("2026-01-01", grace_days=30)
+    assert any(c["doc_path"] == rel for c in archived)
+    assert all(h["doc_path"] != rel for h in rt.db.search_knowledge_fts("网关超时排查"))
+    pf = rt.activation.preflight_activate(PreflightRequest(task="网关超时排查定位"))
+    assert all(h["doc_path"] != rel for h in pf.knowledge_hits)
+
+    # Restoring the card in the ledger immediately restores recall
+    rt.db.update_knowledge_freshness_action(rel, "restore", today_ymd="2026-01-02")
+    assert any(h["doc_path"] == rel for h in rt.db.search_knowledge_fts("网关超时排查"))
 
 
 # ---------------------------------------------------------------- project-domain pages at the write gate

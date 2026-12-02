@@ -637,3 +637,82 @@ def test_check_source_has_no_dead_branch():
         encoding="utf-8"
     )
     assert "if False" not in source
+
+
+def test_listener_deduplicates_repeated_backoff_audit_events_and_audits_recovery():
+    """Repeated backoff <-> starting retries must not flood audit_events, while kind changes and recovery still audit."""
+    from ai_flywheel.adapters.channels.feishu.listen import FeishuClickListener
+
+    class _ScriptedProc:
+        def __init__(self, *, stderr_lines=(), returncode=0, block=False):
+            self.pid = 4244
+            self.returncode = returncode
+            self.stdin = _DrainPipe()
+            self.stdout = _DrainPipe()
+            self.stderr = _DrainPipe(stderr_lines)
+            self._block = block
+            self._release = threading.Event()
+
+        def wait(self, timeout=None):
+            if self._block:
+                if self._release.wait(timeout=timeout):
+                    return 0
+                raise subprocess.TimeoutExpired(cmd="fake", timeout=timeout or 0)
+            return self.returncode
+
+        def kill(self):
+            self._release.set()
+
+    import subprocess
+
+    script = [
+        _ScriptedProc(stderr_lines=[b"another consumer is already running\n"], returncode=2),
+        _ScriptedProc(stderr_lines=[b"another consumer is already running\n"], returncode=2),
+        _ScriptedProc(stderr_lines=[b"another consumer is already running\n"], returncode=2),
+        _ScriptedProc(stderr_lines=[b"temporary network error\n"], returncode=1),
+        _ScriptedProc(stderr_lines=[b"[event] ready\n"], returncode=0, block=True),
+    ]
+
+    class _ScriptedRunner:
+        def __init__(self):
+            self.spawned = 0
+
+        def popen(self, args):
+            idx = min(self.spawned, len(script) - 1)
+            self.spawned += 1
+            return script[idx]
+
+        def consume_args(self):
+            return ["event", "consume", "card.action.trigger", "--as", "bot"]
+
+    audits: list[tuple[str, str]] = []
+    live_states: list[str] = []
+    listener = FeishuClickListener(
+        _ScriptedRunner(),
+        on_click=lambda e: None,
+        on_state=lambda s: live_states.append(s["state"]),
+        audit=lambda kind, detail: audits.append((kind, detail)),
+        should_run=lambda: True,
+        permanent_backoff=0.02,
+        transient_backoff=0.02,
+        ready_timeout=0.5,
+    )
+    listener.config_poll_seconds = 0.05
+    listener.start()
+    deadline = time.time() + 10
+    while time.time() < deadline and listener.state["state"] != "ready":
+        time.sleep(0.03)
+    try:
+        assert listener.state["state"] == "ready"
+        # Live state updates still saw every retry cycle, but audit log stayed clean:
+        # 1) stopped -> starting, 2) starting -> backoff (occupied, once for 3 tries),
+        # 3) starting -> backoff (transient, kind changed), 4) starting -> ready
+        assert live_states.count("backoff") == 4
+        assert len(audits) == 4, audits
+        assert audits[0][1].startswith("stopped -> starting")
+        assert "occupied failure" in audits[1][1]
+        assert "transient failure" in audits[2][1]
+        assert audits[3][1].startswith("starting -> ready")
+    finally:
+        script[-1]._release.set()
+        listener.stop()

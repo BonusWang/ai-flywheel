@@ -185,3 +185,47 @@ def test_site_retro_endpoint_attaches_profile_advisory(tmp_path: Path):
         assert adv["verdict"] == "review"
         assert adv["attempt"] == 3
         assert "根因" in adv["matched_preference"]
+
+
+def test_retry_loop_attempts_in_same_turn_deduplicate_to_single_retro_item(tmp_path: Path):
+    """Attempts 3, 4, 5 of the same Bash command in one turn still warn the client, but create only 1 retro row."""
+    rt = _runtime(tmp_path)
+    warnings_seen = 0
+    for _ in range(5):
+        res = rt.hooks.handle(
+            "codex",
+            {
+                "hook_event_name": "PreToolUse",
+                "session_id": "s-dedupe",
+                "turn_id": "t-dedupe",
+                "tool_name": "Bash",
+                "tool_input": {"command": "pytest tests/test_missing.py"},
+            },
+        )
+        if "hookSpecificOutput" in res:
+            warnings_seen += 1
+    assert warnings_seen == 3  # attempts 3, 4, 5 all warn the agent
+    items = rt.db.list_retro_items()
+    assert len(items) == 1
+    assert items[0].kind == SignalKind.RETRY_LOOP
+    assert items[0].tool_name == "Bash"
+
+
+def test_benign_orchestration_tools_exempt_from_retry_loop(tmp_path: Path):
+    """Goal-tracking, agent-wait, and tool-discovery tools must not trip retry_loop alerts."""
+    rt = _runtime(tmp_path)
+    for tool_name in ("update_goal", "multi_agent_v1wait_agent", "ListAgents", "ToolSearch"):
+        assert is_benign_tool(tool_name)
+        for _ in range(4):
+            res = rt.hooks.handle(
+                "codex",
+                {
+                    "hook_event_name": "PreToolUse",
+                    "session_id": "s-benign",
+                    "turn_id": f"t-{tool_name}",
+                    "tool_name": tool_name,
+                    "tool_input": {"id": "same"},
+                },
+            )
+            assert "hookSpecificOutput" not in res
+    assert rt.db.list_retro_items() == []
