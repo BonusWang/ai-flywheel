@@ -63,7 +63,7 @@ REVIEW_SOURCE_HEURISTIC = PLAN_SOURCE_HEURISTIC
 REVIEW_SOURCE_UNDECLARED = "undeclared"
 
 # The P02 prompt carries the first sessions only. The same bound decides whether an empty review is usable.
-P02_MAX_SESSIONS = 6
+P02_MAX_SESSIONS = 12
 
 # Why a model / CLI review could not be used. Codes only: the reply itself never enters diagnostics.
 REVIEW_EMPTY_REPLY = "EMPTY_REPLY"

@@ -230,3 +230,67 @@ def test_direct_search_remains_backward_compatible_and_small_corpus_preflight_wo
     # Direct search (preflight_mode=False) preserves legacy lenient recall on generic words
     direct_hits = rt.db.search_knowledge_fts("互斥锁", limit=4)
     assert [h["doc_path"] for h in direct_hits] == ["lessons/cache-stampede.md"]
+
+
+def test_preflight_session_dedupe_prevents_repeated_card_spam(tmp_path: Path):
+    """Within the same session, cards already pushed on turn 1 are not repeated on turn 2."""
+    rt = _runtime_with_synthetic_wiki(tmp_path)
+
+    first = rt.activation.preflight_activate(
+        PreflightRequest(
+            task="排查飞书审批卡片监听器退避重试与状态同步",
+            client="claude-code",
+            session_id="sess-repeat-1",
+            turn_id="t1",
+        )
+    )
+    first_paths = {h["doc_path"] for h in first.knowledge_hits}
+    assert "lessons/feishu-listener-backoff.md" in first_paths
+
+    second = rt.activation.preflight_activate(
+        PreflightRequest(
+            task="继续排查飞书审批卡片监听器退避重试",
+            client="claude-code",
+            session_id="sess-repeat-1",
+            turn_id="t2",
+        )
+    )
+    second_paths = {h["doc_path"] for h in second.knowledge_hits}
+    assert first_paths.isdisjoint(second_paths)
+
+
+def test_preflight_suppresses_fatigued_zero_help_source_cards_and_infers_hook_project(tmp_path: Path):
+    """High-exposure zero-help raw source pages are dampened; UserPromptSubmit infers project from cwd."""
+    rt = _runtime_with_synthetic_wiki(tmp_path)
+    # Add a raw `source` page carrying broad generic tech tokens (python / codex / hook)
+    raw_doc = Path(rt.cfg.knowledge_sink.root) / "lessons" / "raw-source-dump.md"
+    raw_doc.write_text(
+        "---\ntitle: 原始资料摘录\ndescription: 包含 python 与 codex 的长篇会议记录\ntype: source\ntags:\n  - python\n  - codex\n---\n\n"
+        "# 原始资料摘录\n" + ("关于 python 脚本和 codex 工具的一些普通讨论内容。\n" * 40),
+        encoding="utf-8",
+    )
+    rt.knowledge.sync_fts_index()
+    # Mark it fatigued: 25 surfaces, 0 helped, 0 cited
+    for _ in range(25):
+        rt.db.record_knowledge_surfaces(["lessons/raw-source-dump.md"], "2026-12-01T00:00:00+00:00")
+
+    hits = rt.db.search_knowledge_fts("帮我看下这个 python 脚本怎么用 codex 调试", limit=4, preflight_mode=True)
+    assert all(h["doc_path"] != "lessons/raw-source-dump.md" for h in hits)
+
+    # Hook infers project name from cwd when payload omits explicit project
+    hook_res = rt.hooks.handle(
+        "claude-code",
+        {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "sess-cwd-proj",
+            "turn_id": "t1",
+            "prompt": "修改 SQLite 迁移脚本和 schema 不变量测试",
+            "cwd": r"C:\work\demo-orders",
+        },
+    )
+    assert hook_res.get("continue") is True
+    with rt.db.connect() as conn:
+        row = conn.execute(
+            "SELECT project FROM preflight_receipts WHERE session_id = 'sess-cwd-proj' ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+    assert row is not None and row["project"] == "demo-orders"

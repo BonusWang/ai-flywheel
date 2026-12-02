@@ -2400,3 +2400,118 @@ def test_p03_drops_credential_in_metadata_and_never_calls_cache_persist_or_cache
     # Direct unit guard: `_cache_plan_reply` short-circuits when diagnostics already refused a secret.
     assert _cache_plan_reply(_spy_persist, tmp_path / "x.json", {"planned_writes": []}, outcome) is False
     assert persist_calls == []
+
+
+def test_p03_skill_cadence_defers_daily_create_and_enforces_per_run_skill_cap(tmp_path: Path):
+    """启用 skill_create_weekly_only 与 max_skill_writes_per_run=1 时，日常批延迟新建并限制单批 Skill 数。"""
+    skills_root = tmp_path / "skills"
+    for name in ("deploy-guard", "sql-checker"):
+        sdir = skills_root / name
+        sdir.mkdir(parents=True)
+        (sdir / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: 示例技能用于校验增量追加逻辑\n---\n\n# {name}\n\n## 既有步骤\n\n1. 先核对当前环境。\n",
+            encoding="utf-8",
+        )
+
+    raw_items = [
+        {
+            **_skill("brand-new-triage", action="create", with_summary=True),
+            "title": "新建排障技能",
+            "source_session_keys": ["codex:s1"],
+        },
+        {
+            "target_kind": "skill_improvement",
+            "action": "update",
+            "title": "增强部署检查技能",
+            "summary": "追加增量章节",
+            "relative_path": "deploy-guard/SKILL.md",
+            "source_session_keys": ["codex:s1"],
+            "skill_route": {"hit": True, "action": "update", "target_skill": "deploy-guard", "reason": "增强既有检查项"},
+            "content_preview": "## 发布前镜像核验\n\n- 核对镜像 digest 与配置分支一致。\n",
+            "requires_approval": True,
+            "approval_reason": "更新既有 Skill",
+        },
+        {
+            "target_kind": "skill_improvement",
+            "action": "update",
+            "title": "增强 SQL 校验技能",
+            "summary": "超出单批上限应记入 deferred",
+            "relative_path": "sql-checker/SKILL.md",
+            "source_session_keys": ["codex:s1"],
+            "skill_route": {"hit": True, "action": "update", "target_skill": "sql-checker", "reason": "增强 SQL 检查"},
+            "content_preview": "## 索引覆盖校验\n\n- 核对分片键与执行计划。\n",
+            "requires_approval": True,
+            "approval_reason": "更新既有 Skill",
+        },
+    ]
+
+    daily = _plan_from_items(
+        raw_items,
+        source=PLAN_SOURCE_MODEL,
+        max_write_set=8,
+        default_doc_prefix="lessons/",
+        skills_root=skills_root,
+        phase="daily",
+        max_skill_writes_per_run=1,
+        skill_create_weekly_only=True,
+    )
+    assert len(daily.planned_writes) == 1
+    assert daily.planned_writes[0].relative_path == "deploy-guard/SKILL.md"
+    deferred_reasons = {item["title"]: item["reason"] for item in daily.diagnostics.deferred_skill_candidates}
+    assert deferred_reasons == {
+        "新建排障技能": "SKILL_CREATE_WEEKLY_ONLY",
+        "增强 SQL 校验技能": "SKILL_WRITE_CAP_REACHED",
+    }
+
+    # Weekly review permits action="create" while still honoring max_skill_writes_per_run=1.
+    weekly = _plan_from_items(
+        raw_items,
+        source=PLAN_SOURCE_MODEL,
+        max_write_set=8,
+        default_doc_prefix="lessons/",
+        skills_root=skills_root,
+        phase="weekly",
+        max_skill_writes_per_run=1,
+        skill_create_weekly_only=True,
+    )
+    assert len(weekly.planned_writes) == 1
+    assert weekly.planned_writes[0].action == "create"
+    assert len(weekly.diagnostics.deferred_skill_candidates) == 2
+
+
+def test_p03_prompt_carries_more_than_60_skill_names_and_rule_root_cause_key():
+    """P03 提示词保留超过 60 个已有 Skill 名称（上限 120），并向模型透出已有规则的 root_cause_key。"""
+    from ai_flywheel.models import RuleRecord
+
+    skills = [{"name": f"skill-{i:03d}", "description": f"技能 {i}"} for i in range(70)]
+    rules = [
+        RuleRecord(
+            rule_id="rule-1",
+            title="禁止跳过验收",
+            domain="engineering",
+            root_cause_key="skip-post-deploy-check",
+        ),
+        RuleRecord(
+            rule_id="rule-2",
+            title="旧规则无 key",
+            domain="engineering",
+        ),
+    ]
+    prompt = _build_p03_prompt(
+        NO_FINDINGS,
+        rules,
+        skills,
+        8,
+        "lessons/",
+        "daily",
+        max_skill_writes_per_run=1,
+        skill_create_weekly_only=True,
+    )
+    payload = json.loads(prompt.rsplit("\n\n", 1)[1])
+    assert len(payload["existing_skill_names"]) == 70
+    assert "skill-069" in payload["existing_skill_names"]
+    assert payload["existing_rules"][0]["root_cause_key"] == "skip-post-deploy-check"
+    assert "root_cause_key" not in payload["existing_rules"][1]
+    assert "DAILY SKILL CADENCE" in prompt
+    assert "SKILL WRITE CAP" in prompt
+

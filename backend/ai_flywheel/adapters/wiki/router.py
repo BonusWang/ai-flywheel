@@ -110,11 +110,15 @@ def _declared_route(raw: Any) -> dict[str, str]:
     """The planner's routing declaration, whitespace-normalised but otherwise untouched."""
     if not isinstance(raw, dict):
         return {}
-    return {
+    out = {
         "page_type": _clean_identifier(raw.get("page_type")).lower(),
         "project": _clean_identifier(raw.get("project")),
         "reason": " ".join(str(raw.get("reason") or "").split())[:120],
     }
+    knowledge_kind = _clean_identifier(raw.get("knowledge_kind")).lower()
+    if knowledge_kind:
+        out["knowledge_kind"] = knowledge_kind
+    return out
 
 
 def _workspace_segments(workspaces: list[str]) -> list[str]:
@@ -521,18 +525,29 @@ def _issue_text(issues: list[Any]) -> str:
     return "；".join(f"{issue.get('code')}: {issue.get('message')}" for issue in issues[:5])
 
 
-def _domain_template(domain: dict[str, Any], content: str) -> tuple[dict[str, Any] | None, str]:
+def _domain_template(
+    domain: dict[str, Any], content: str, *, declared_kind: str = ""
+) -> tuple[dict[str, Any] | None, str]:
     """The domain's page template a create follows, or a problem that says why not.
 
     A domain may hold several templates (an algorithm page and a caliber page under one
-    page type); the draft's ``knowledge_kind`` says which. Without one, a single-template
-    domain is unambiguous and a several-template domain is not: nothing is guessed.
+    page type); ``wiki_route.knowledge_kind`` or the draft's frontmatter ``knowledge_kind``
+    says which. When both are present and disagree, the contradiction is refused rather than
+    guessed. Without one, a single-template domain is unambiguous and a several-template
+    domain is not: nothing is guessed.
     """
     templates = domain["templates"]
     by_kind = {template["knowledge_kind"]: template for template in templates if template.get("knowledge_kind")}
     if not by_kind:
         return (templates[0], "") if templates else (None, f"领域 {domain['domain']} 没有可用模板")
-    kind = _frontmatter_field(content, "knowledge_kind")
+    route_kind = (declared_kind or "").strip().lower()
+    fm_kind = _frontmatter_field(content, "knowledge_kind").strip().lower()
+    if route_kind and fm_kind and route_kind != fm_kind:
+        return (
+            None,
+            f"wiki_route.knowledge_kind「{route_kind}」与草稿 frontmatter knowledge_kind「{fm_kind}」不一致",
+        )
+    kind = route_kind or fm_kind
     if kind in by_kind:
         return by_kind[kind], ""
     if not kind and len(by_kind) == 1:
@@ -892,9 +907,11 @@ def _evaluate_deposit_route(
             code="declaration_invalid",
             detail=f"声明的页面类型「{page_type}」与草稿页面的类型「{draft_type}」不一致",
         )
-    template, problem = _domain_template(domain, content)
+    declared_kind = declared.get("knowledge_kind", "")
+    template, problem = _domain_template(domain, content, declared_kind=declared_kind)
     if template is None:
-        return verdict(False, code="declaration_invalid", detail=problem)
+        missing_kind = not (declared_kind or _frontmatter_field(content, "knowledge_kind")) and "须声明 knowledge_kind" in problem
+        return verdict(False, code="template_kind_missing" if missing_kind else "declaration_invalid", detail=problem)
     page, problems = build_domain_page(
         title=title,
         summary=summary,

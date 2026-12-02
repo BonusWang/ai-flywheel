@@ -121,7 +121,14 @@ class ThinHookProcessor:
         prompt = str(payload.get("prompt") or payload.get("user_prompt") or "").strip()
         if not prompt:
             return {"continue": True}
-        project = str(payload.get("project") or "generic")
+        project = str(payload.get("project") or "").strip()
+        if not project or project == "generic":
+            raw_cwd = str(payload.get("cwd") or payload.get("workspace") or "").strip()
+            if raw_cwd:
+                segments = [seg for seg in raw_cwd.replace("\\", "/").split("/") if seg and not seg.endswith(":")]
+                project = segments[-1] if segments else "generic"
+            else:
+                project = "generic"
         session_key = f"{client}:{session_id}" if session_id else ""
         # Claude Code queues on SessionEnd: typing again means the conversation is
         # still alive, so any not-yet-consumed item is withdrawn here.
@@ -253,7 +260,14 @@ class ThinHookProcessor:
         workspace = str(payload.get("cwd") or payload.get("workspace") or "")
         title = str(payload.get("title") or "")
         summary = payload.get("summary")
-        project = str(payload.get("project") or "generic")
+        project = str(payload.get("project") or "").strip()
+        if not project or project == "generic":
+            raw_cwd = str(payload.get("cwd") or payload.get("workspace") or "").strip()
+            if raw_cwd:
+                segments = [seg for seg in raw_cwd.replace("\\", "/").split("/") if seg and not seg.endswith(":")]
+                project = segments[-1] if segments else "generic"
+            else:
+                project = "generic"
         session_key = f"{client}:{session_id}"
         # A lifecycle hook arrives late: it must not re-open a session the flywheel already
         # settled, nor wipe the triage metadata that decided its fate.

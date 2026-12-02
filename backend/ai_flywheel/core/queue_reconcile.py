@@ -449,6 +449,7 @@ class QueueReconcileMixin:
                         source_path=str(path),
                         parent_session_key=parent_skey,
                         is_subagent=bool(meta.get("is_subagent")),
+                        pre_parsed_meta=meta,
                     )
                 except Exception as exc:  # one bad file never stops the pass
                     report["errors"].append(

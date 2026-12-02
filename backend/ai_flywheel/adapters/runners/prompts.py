@@ -436,7 +436,10 @@ def _p03_deposit_text(
         "dropped before anyone sees it (SECRET_LEAK_BLOCKED). Name where the credential is kept instead.\n"
         "4. architecture_flows and business_calibers follow the same rule for the pages of their domain.\n"
         'EVERY domain "knowledge_doc" carries "wiki_route"={"page_type": <one page_types value of that domain>, '
-        '"project": <one project, copied exactly>, "reason": "..."}; "relative_path" = that domain\'s target_path with '
+        '"project": <one project, copied exactly>, "reason": "..."}; when that domain declares MULTIPLE templates '
+        '(more than one "knowledge_kind" in routing_candidates.deposit_routing), action="create" MUST also include '
+        '"knowledge_kind": <one template\'s exact knowledge_kind value> inside "wiki_route" (never guess). '
+        '"relative_path" = that domain\'s target_path with '
         '{project} (use the candidate\'s exact "project" directory name, not "project_id") and {page} filled in; '
         '"action"="create|update"; and a "content_preview" that REPLACES the shape of '
         'rule 1. For action="update" it is ONLY the increment: no frontmatter, no "# " title and nothing the page '
@@ -485,6 +488,8 @@ def _build_p03_prompt(
     existing_skill_sections: dict[str, list[str]] | None = None,
     max_domain_writes: int | None = None,
     total_write_set: int | None = None,
+    max_skill_writes_per_run: int = 0,
+    skill_create_weekly_only: bool = False,
 ) -> str:
     """The P03 prompt of a batch.
 
@@ -493,8 +498,16 @@ def _build_p03_prompt(
     apart from the others, and ``total_write_set`` the bound on the plan as a whole;
     without them a Wiki that declares domain pages keeps the single cap it had.
     """
-    existing_summary = [{"rule_id": r.rule_id, "title": r.title, "status": r.status.value} for r in existing_rules]
-    skill_names = [sk.get("name", "") for sk in (existing_skills or [])[:60] if sk.get("name")]
+    existing_summary = [
+        {
+            "rule_id": r.rule_id,
+            "title": r.title,
+            "status": r.status.value,
+            **({"root_cause_key": r.root_cause_key} if r.root_cause_key else {}),
+        }
+        for r in existing_rules
+    ]
+    skill_names = [sk.get("name", "") for sk in (existing_skills or [])[:120] if sk.get("name")]
     # The prompt's cap is the batch's own cap: a configured max_writes_per_run must not be
     # silently narrowed to a hard-coded number, or the high-write threshold never fires.
     capped_items = max(1, max_write_set)
@@ -556,6 +569,23 @@ def _build_p03_prompt(
         if skill_sections
         else ""
     )
+    skill_cadence_parts: list[str] = []
+    if skill_create_weekly_only and phase == "daily":
+        skill_cadence_parts.append(
+            'DAILY SKILL CADENCE: on daily batches, do NOT propose skill_improvement with action="create" '
+            '(leave new Skill creation for weekly review; only propose high-value action="update" on an existing Skill).'
+        )
+    if max_skill_writes_per_run > 0:
+        skill_cadence_parts.append(
+            f"SKILL WRITE CAP: output at most {max_skill_writes_per_run} skill_improvement item(s) in this batch."
+        )
+    if review_findings.get("eligible_promotions"):
+        skill_cadence_parts.append(
+            "RULE PROMOTION PRIORITY: eligible_promotions is non-empty — prioritize promoting qualified "
+            "root causes into flywheel_rule items (checking existing_rules.root_cause_key to avoid duplicates) "
+            "before spending slots on speculative skill_improvement proposals."
+        )
+    skill_cadence_note = ("\n".join(skill_cadence_parts) + "\n") if skill_cadence_parts else ""
     if domain_pages_offered and max_domain_writes is not None and total_write_set is not None:
         # Domain pages are counted apart: the prompt names their cap and the bound on the whole.
         caps_sentence = (
@@ -586,6 +616,7 @@ def _build_p03_prompt(
         "(实战经验卡) stays within 80 lines and a lite card (轻记卡) within 20 lines; a project-domain page carries "
         "only the difference the session verified (已证差量), never a restatement of what the page already holds.\n"
         f"{skill_sections_note}"
+        f"{skill_cadence_note}"
         f"{hand_distilled_note}"
         "Allowed target_kind values:\n"
         f'1. "knowledge_doc": relative_path under "{default_doc_prefix}{today}-slug.md", action="create|update", '

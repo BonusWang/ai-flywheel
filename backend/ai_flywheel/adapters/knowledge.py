@@ -4,6 +4,7 @@ import hashlib
 import os
 import tempfile
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -27,6 +28,7 @@ from ai_flywheel.adapters.wiki import (
     preserves_existing,
     split_frontmatter,
 )
+from ai_flywheel.adapters.wiki.validator import WikiGateResult
 from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.privacy import refuse_credential_shapes, sanitize_and_check_secrets
 from ai_flywheel.core.time_utils import compute_valid_until, shanghai_today_ymd
@@ -58,6 +60,23 @@ class _PageChangedUnderMerge(Exception):
     Internal to the write path: caught by the merge loop, which merges again on the page
     that is there now. Nothing has been written when it is raised.
     """
+
+
+@dataclass
+class DeferredWriteRollback:
+    """Captured preimage state for one document write whose D2 postflight is deferred to batch end."""
+
+    rel: str
+    target: Path
+    preimage_bytes: bytes | None
+    index_target: Path | None
+    index_preimage: bytes | None
+    wiki_index_target: Path | None
+    wiki_index_preimage: bytes | None
+    postflight_paths: list[str]
+    gate_result: WikiGateResult
+    registration_receipt: dict[str, Any] | None
+    wiki_index_receipt: dict[str, Any] | None
 
 
 def _page_write_lock(target: Path) -> Any:
@@ -380,6 +399,7 @@ class KnowledgeSinkAdapter:
         sync_practice_index: bool = False,
         approved_side_effects: list[dict[str, object]] | None = None,
         merge_increment: bool = False,
+        defer_postflight: list[DeferredWriteRollback] | None = None,
     ) -> dict[str, Any]:
         """Controlled atomic write with privacy/secrets gate, pre-write schema gate, and post-write verification.
 
@@ -415,6 +435,7 @@ class KnowledgeSinkAdapter:
                     sync_fts=sync_fts,
                     sync_practice_index=sync_practice_index,
                     approved_side_effects=approved_side_effects,
+                    defer_postflight=defer_postflight,
                 )
         return self._commit_document(
             target=target,
@@ -424,6 +445,7 @@ class KnowledgeSinkAdapter:
             sync_fts=sync_fts,
             sync_practice_index=sync_practice_index,
             approved_side_effects=approved_side_effects,
+            defer_postflight=defer_postflight,
         )
 
     @staticmethod
@@ -445,6 +467,7 @@ class KnowledgeSinkAdapter:
         sync_fts: bool,
         sync_practice_index: bool,
         approved_side_effects: list[dict[str, object]] | None,
+        defer_postflight: list[DeferredWriteRollback] | None = None,
     ) -> dict[str, Any]:
         """Merge ``increment`` into the page at ``target`` and replace the page. The page lock is held.
 
@@ -476,6 +499,7 @@ class KnowledgeSinkAdapter:
                     sync_practice_index=sync_practice_index,
                     approved_side_effects=approved_side_effects,
                     expected_preimage_sha256=base[1],
+                    defer_postflight=defer_postflight,
                 )
             except _PageChangedUnderMerge:
                 continue
@@ -499,6 +523,7 @@ class KnowledgeSinkAdapter:
         sync_practice_index: bool,
         approved_side_effects: list[dict[str, object]] | None,
         expected_preimage_sha256: str | None = None,
+        defer_postflight: list[DeferredWriteRollback] | None = None,
     ) -> dict[str, Any]:
         """Write a prepared document: any index side-effect transaction, then the document itself."""
         registration = (
@@ -533,6 +558,7 @@ class KnowledgeSinkAdapter:
                         registration=locked_practice,
                         wiki_index_registration=refreshed,
                         expected_preimage_sha256=expected_preimage_sha256,
+                        defer_postflight=defer_postflight,
                     )
             return self._write_document_transaction(
                 target=target,
@@ -543,6 +569,7 @@ class KnowledgeSinkAdapter:
                 registration=locked_practice,
                 wiki_index_registration=None,
                 expected_preimage_sha256=expected_preimage_sha256,
+                defer_postflight=defer_postflight,
             )
 
         if registration is not None:
@@ -611,6 +638,7 @@ class KnowledgeSinkAdapter:
         registration: PracticeIndexRegistration | None,
         wiki_index_registration: WikiIndexRegistration | None = None,
         expected_preimage_sha256: str | None = None,
+        defer_postflight: list[DeferredWriteRollback] | None = None,
     ) -> dict[str, Any]:
         """Write one document and verify it. Raises `_PageChangedUnderMerge` before anything
         is written when ``expected_preimage_sha256`` is given and the page is no longer the
@@ -644,8 +672,10 @@ class KnowledgeSinkAdapter:
         # Differential postflight (opt-in): capture the contract's issue list before the
         # first byte is written, so the post-write hook can tell standing debt from the
         # damage this write did. No baseline → the hook keeps its strict whole-wiki verdict.
+        # When `defer_postflight` is provided, the batch orchestrator captured the single
+        # pre-batch baseline once before the loop.
         d2_baseline = ""
-        if gate_result.applicable:
+        if gate_result.applicable and defer_postflight is None:
             preflight = self.wiki_gate.run_preflight()
             if preflight.get("status") == "captured":
                 d2_baseline = str(preflight.get("evidence") or "")
@@ -765,7 +795,7 @@ class KnowledgeSinkAdapter:
         if gate_result.applicable:
             try:
                 self.wiki_gate.run_topic_lint(gate_result, rel)
-                if gate_result.ok:
+                if gate_result.ok and defer_postflight is None:
                     if d2_baseline:
                         self.wiki_gate.run_postflight(gate_result, postflight_paths, baseline=d2_baseline)
                     else:
@@ -815,15 +845,34 @@ class KnowledgeSinkAdapter:
                     },
                 )
                 raise WikiGateError(_format_gate_failure(rel, gate_result, rollback_info))
-            self.wiki_gate.write_artifact(
-                gate_result,
-                rel,
-                {
-                    "stage": "post_write",
-                    "practice_index": registration.receipt() if registration else None,
-                    "wiki_index": wiki_index_registration.receipt() if wiki_index_registration else None,
-                },
-            )
+            if defer_postflight is not None:
+                defer_postflight.append(
+                    DeferredWriteRollback(
+                        rel=rel,
+                        target=target,
+                        preimage_bytes=preimage_bytes,
+                        index_target=index_target if index_written else None,
+                        index_preimage=index_preimage if index_written else None,
+                        wiki_index_target=wiki_index_target if wiki_index_written else None,
+                        wiki_index_preimage=wiki_index_preimage if wiki_index_written else None,
+                        postflight_paths=list(postflight_paths),
+                        gate_result=gate_result,
+                        registration_receipt=registration.receipt() if registration else None,
+                        wiki_index_receipt=(
+                            wiki_index_registration.receipt() if wiki_index_registration else None
+                        ),
+                    )
+                )
+            else:
+                self.wiki_gate.write_artifact(
+                    gate_result,
+                    rel,
+                    {
+                        "stage": "post_write",
+                        "practice_index": registration.receipt() if registration else None,
+                        "wiki_index": wiki_index_registration.receipt() if wiki_index_registration else None,
+                    },
+                )
 
         if sync_fts:
             self.sync_fts_index()
@@ -856,6 +905,102 @@ class KnowledgeSinkAdapter:
             "wiki_gate": gate_result.to_dict() if gate_result.applicable else None,
             "practice_index": registration.receipt() if registration else None,
             "wiki_index": wiki_index_registration.receipt() if wiki_index_registration else None,
+        }
+
+    def rollback_deferred_writes(
+        self,
+        deferred: list[DeferredWriteRollback],
+        *,
+        sync_fts: bool = False,
+    ) -> dict[str, Any]:
+        """Roll back all deferred batch writes and their index updates in reverse order."""
+        if not deferred:
+            return {"entries": [], "resync": None}
+        all_paths = list(dict.fromkeys(p for entry in deferred for p in entry.postflight_paths))
+        entries_info: list[dict[str, Any]] = []
+        for entry in reversed(deferred):
+            rec: dict[str, Any] = {
+                "relative_path": entry.rel,
+                "document": self._rollback(entry.target, entry.preimage_bytes),
+            }
+            if entry.wiki_index_target is not None:
+                rec["wiki_index"] = self._rollback(entry.wiki_index_target, entry.wiki_index_preimage)
+            if entry.index_target is not None:
+                rec["practice_index"] = self._rollback(entry.index_target, entry.index_preimage)
+            entries_info.append(rec)
+        resync_info: dict[str, Any]
+        try:
+            resync_info = self.wiki_gate.resync_after_rollback(all_paths)
+        except Exception as exc:
+            resync_info = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+        result: dict[str, Any] = {"entries": entries_info, "resync": resync_info}
+        if sync_fts:
+            try:
+                self.sync_fts_index()
+            except Exception as exc:
+                result["fts_resync"] = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+        return result
+
+    def finalize_batch_postflight(
+        self,
+        deferred: list[DeferredWriteRollback],
+        *,
+        baseline: str = "",
+        sync_fts: bool = False,
+    ) -> dict[str, Any]:
+        """Run one combined D2 postflight over all deferred batch writes; roll back all on failure."""
+        if not deferred:
+            return {"ok": True, "paths": [], "wiki_gate": None}
+        all_paths = list(dict.fromkeys(p for entry in deferred for p in entry.postflight_paths))
+        batch_gate = WikiGateResult(
+            applicable=True,
+            schema_version=deferred[0].gate_result.schema_version,
+        )
+        try:
+            if baseline:
+                self.wiki_gate.run_postflight(batch_gate, all_paths, baseline=baseline)
+            else:
+                self.wiki_gate.run_postflight(batch_gate, all_paths)
+        except Exception as exc:
+            batch_gate.error(
+                "D2_FAILED",
+                f"batch post-write verification raised {type(exc).__name__}: {exc}",
+            )
+        if not batch_gate.ok:
+            rollback_info = self.rollback_deferred_writes(deferred, sync_fts=sync_fts)
+            self.wiki_gate.write_artifact(
+                batch_gate,
+                all_paths[0],
+                {
+                    "stage": "batch_post_write",
+                    "batch_paths": all_paths,
+                    "rollback": rollback_info,
+                },
+            )
+            raise WikiGateError(_format_gate_failure(", ".join(all_paths), batch_gate, rollback_info))
+        for entry in deferred:
+            entry.gate_result.postflight = batch_gate.postflight
+            for warn in batch_gate.warnings:
+                if warn not in entry.gate_result.warnings:
+                    entry.gate_result.warnings.append(warn)
+            for chk in batch_gate.checks:
+                if chk not in entry.gate_result.checks:
+                    entry.gate_result.checks.append(chk)
+            self.wiki_gate.write_artifact(
+                entry.gate_result,
+                entry.rel,
+                {
+                    "stage": "post_write",
+                    "batch_postflight": True,
+                    "batch_paths": all_paths,
+                    "practice_index": entry.registration_receipt,
+                    "wiki_index": entry.wiki_index_receipt,
+                },
+            )
+        return {
+            "ok": True,
+            "paths": all_paths,
+            "wiki_gate": batch_gate.to_dict(),
         }
 
     def _safe_resolve_wiki_index(self, relative_path: str) -> Path:

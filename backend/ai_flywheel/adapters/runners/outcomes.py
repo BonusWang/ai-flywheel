@@ -190,6 +190,9 @@ def _plan_from_items(
     max_domain_writes: int | None = None,
     total_write_set: int | None = None,
     model: str = "",
+    phase: str = "daily",
+    max_skill_writes_per_run: int = 0,
+    skill_create_weekly_only: bool = False,
 ) -> PlanOutcome:
     """Normalize every item a model or CLI returned. Raises `PlanUnavailableError` when none of them is usable.
 
@@ -219,6 +222,7 @@ def _plan_from_items(
     if split_quotas:
         diagnostics.write_caps = {"other": max(0, int(max_write_set)), "domain": domain_cap, "total": total_cap}
     kept_domain = 0
+    kept_skills = 0
     reading_order = sorted(
         range(len(raw_items)), key=lambda index: _is_domain_page_item(raw_items[index], domain_page_types)
     )
@@ -255,6 +259,41 @@ def _plan_from_items(
                 reasons,
             )
             continue
+        if pw.target_kind == "skill_improvement":
+            if skill_create_weekly_only and phase == "daily" and pw.action == "create":
+                diagnostics.deferred_skill_candidates.append(
+                    {
+                        "index": index,
+                        "title": pw.title,
+                        "action": pw.action,
+                        "relative_path": pw.relative_path,
+                        "reason": "SKILL_CREATE_WEEKLY_ONLY",
+                    }
+                )
+                logger.info(
+                    "P03 skill item deferred to weekly review: index=%s title=%s",
+                    index,
+                    pw.title,
+                )
+                continue
+            if max_skill_writes_per_run > 0 and kept_skills >= max_skill_writes_per_run:
+                diagnostics.deferred_skill_candidates.append(
+                    {
+                        "index": index,
+                        "title": pw.title,
+                        "action": pw.action,
+                        "relative_path": pw.relative_path,
+                        "reason": "SKILL_WRITE_CAP_REACHED",
+                    }
+                )
+                logger.info(
+                    "P03 skill item deferred by per-run cap (%s): index=%s title=%s",
+                    max_skill_writes_per_run,
+                    index,
+                    pw.title,
+                )
+                continue
+            kept_skills += 1
         planned.append(pw)
         kept_domain += 1 if domain_item else 0
         diagnostics.relabeled_skill_actions.extend(notes)
@@ -265,7 +304,7 @@ def _plan_from_items(
     if diagnostics.completed_fields:
         logger.info("P03 plan: completed missing fields %s", diagnostics.completed_fields)
 
-    if raw_items and not planned:
+    if raw_items and not planned and not diagnostics.deferred_skill_candidates:
         raise PlanUnavailableError(_unavailable_plan_message(diagnostics), diagnostics)
     # The plan is usable: the caller persists the reply right after, so the cache file exists.
     diagnostics.cache_file = cache_file
@@ -297,6 +336,9 @@ def _plan_from_runner_output(
     max_domain_writes: int | None = None,
     total_write_set: int | None = None,
     model: str = "",
+    phase: str = "daily",
+    max_skill_writes_per_run: int = 0,
+    skill_create_weekly_only: bool = False,
 ) -> PlanOutcome:
     """Turn a parsed model/CLI reply into a plan. Never substitutes the heuristic planner."""
     if not (isinstance(parsed, dict) and isinstance(parsed.get("planned_writes"), list)):
@@ -326,6 +368,9 @@ def _plan_from_runner_output(
         max_domain_writes=max_domain_writes,
         total_write_set=total_write_set,
         model=model,
+        phase=phase,
+        max_skill_writes_per_run=max_skill_writes_per_run,
+        skill_create_weekly_only=skill_create_weekly_only,
     )
 
 

@@ -123,7 +123,19 @@ class ActivationEngine:
             self.db.increment_rule_hit(rule.rule_id)
         suggested_skills = self.suggest_skills(req.task, matched_rules)
         knowledge_silenced = not extract_preflight_signal_terms(req.task)
-        knowledge_hits = self.db.search_knowledge_fts(req.task, limit=4, preflight_mode=True)
+        session_key = f"{req.client}:{req.session_id}" if req.session_id else ""
+        already_surfaced = (
+            set(self.db.list_session_preflight_knowledge_pointers(session_key))
+            if session_key
+            else set()
+        )
+        knowledge_hits = self.db.search_knowledge_fts(
+            req.task,
+            limit=4,
+            preflight_mode=True,
+            exclude_paths=already_surfaced,
+            project=req.project,
+        )
         open_dissents = self.db.get_open_dissents_by_targets([r.rule_id for r in matched_rules])
         freshness_map = self.db.get_knowledge_freshness_map([str(h.get("doc_path", "")) for h in knowledge_hits])
 

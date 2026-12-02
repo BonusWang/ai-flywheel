@@ -315,12 +315,12 @@ def test_p01_caps_the_admitted_sessions_at_the_review_limit(
     rt.cfg.runner.api.base_url = "http://127.0.0.1:9999/v1"
     rt.cfg.runner.api.model = "mock-model"
     rt.cfg.workflow.max_sessions_per_run = 20
-    for i in range(10):
+    for i in range(14):
         _register(rt, f"s{i}")
 
     from ai_flywheel.adapters.runners import OpenAICompatibleRunner
 
-    monkeypatch.setattr(OpenAICompatibleRunner, "_call_chat_completion", _fake_model(_review_for(10)))
+    monkeypatch.setattr(OpenAICompatibleRunner, "_call_chat_completion", _fake_model(_review_for(14)))
 
     run = rt.orchestrator.start_run(trigger="test", phase="daily", auto_approve_override=True)
 
@@ -332,7 +332,7 @@ def test_p01_caps_the_admitted_sessions_at_the_review_limit(
         for s in rt.db.list_pending_sessions_prioritized(limit=50)
         if s.session_key.startswith("codex:s")
     ]
-    assert len(pending) == 10 - P02_MAX_SESSIONS
+    assert len(pending) == 14 - P02_MAX_SESSIONS
 
 
 def test_the_p02_prompt_keeps_the_head_and_the_tail_of_a_long_session():

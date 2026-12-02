@@ -591,6 +591,19 @@ PREFLIGHT_ASCII_STOPWORDS: frozenset[str] = frozenset(
     }
 )
 
+#: Common broad engineering ASCII words that stay searchable as query terms but do NOT
+#: qualify for single-ASCII-hit BM25 threshold relaxation (prevents 13KB raw pages from
+#: matching every prompt that mentions python/codex/claude/git/hook).
+PREFLIGHT_GENERIC_TECH_ASCII: frozenset[str] = frozenset(
+    {
+        "python", "codex", "claude", "code", "hook", "hooks", "git", "json", "sql",
+        "api", "mcp", "yaml", "http", "cli", "bash", "tests", "file", "files", "data",
+        "log", "logs", "error", "bug", "debug", "config", "build", "script", "scripts",
+        "server", "client", "agent", "agents", "model", "prompt", "task", "session",
+        "tool", "tools",
+    }
+)
+
 _PREFLIGHT_GLUE_CJK_CHARS: frozenset[str] = frozenset(
     "的我你他在是有不了这那看帮请把给和与对到为就都也很要会能可先再只还已让从按用做搞整查改说问回个些吗呢吧啊呀哦嗯动太懂点段成更样带"
 )

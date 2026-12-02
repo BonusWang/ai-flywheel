@@ -714,6 +714,7 @@ class DistillQueueService(QueueReconcileMixin, QueueHandDistilledMixin):
         parent_session_key: str = "",
         is_subagent: bool = False,
         now_ts: float | None = None,
+        pre_parsed_meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """An archived conversation: opt-out veto, delta check, triage, then queue.
 
@@ -731,8 +732,11 @@ class DistillQueueService(QueueReconcileMixin, QueueHandDistilledMixin):
         sid = (session_id or "").strip()
         t_path = Path(transcript_path) if transcript_path else (Path(source_path) if source_path else None)
         meta: dict[str, Any] = {}
-        if t_path and t_path.exists() and t_path.suffix.lower() == ".jsonl":
+        if pre_parsed_meta is not None:
+            meta = dict(pre_parsed_meta)
+        elif t_path and t_path.exists() and t_path.suffix.lower() == ".jsonl":
             meta = extract_jsonl_metadata(t_path, client=client_name)
+        if meta:
             canonical_id = meta.get("canonical_session_id")
             if canonical_id:
                 sid = canonical_id
@@ -802,6 +806,42 @@ class DistillQueueService(QueueReconcileMixin, QueueHandDistilledMixin):
         is_subagent: bool,
     ) -> dict[str, Any]:
         existing = self.db.get_session(skey)
+        existing_meta = dict(existing.metadata) if existing is not None and isinstance(existing.metadata, dict) else {}
+        file_stat: tuple[str, int, int] | None = None
+        stat_path_str = transcript_path or source_path or ""
+        if stat_path_str and content is None and summary is None and not tags:
+            try:
+                st = Path(stat_path_str).stat()
+                file_stat = (str(Path(stat_path_str)), int(st.st_mtime_ns), int(st.st_size))
+            except OSError:
+                file_stat = None
+
+        # Zero-write / zero-full-read fastpath: when the underlying archive file's
+        # (path, mtime_ns, size) is unchanged and the recorded content snapshot is
+        # already represented in the queue history, return immediately without
+        # mutating SQLite or reading up to 500KB of transcript text.
+        if (
+            existing is not None
+            and file_stat is not None
+            and not existing.opt_out
+            and existing.latest_content_hash
+            and not has_explicit_opt_out("", tags=existing.tags, metadata=existing_meta)
+            and not (
+                project
+                and project.strip().lower() not in {"", "generic"}
+                and existing.project != project
+            )
+            and existing_meta.get("archive_source_path") == file_stat[0]
+            and existing_meta.get("archive_mtime_ns") == file_stat[1]
+            and existing_meta.get("archive_size") == file_stat[2]
+            and self._is_unchanged(
+                existing,
+                content_hash=existing.latest_content_hash,
+                total_turns=existing.latest_turn_count,
+            )
+        ):
+            return {"action": "unchanged", "reason_code": "", "items": []}
+
         resolved_title = derive_readable_title(
             client_name,
             sid,
@@ -810,7 +850,6 @@ class DistillQueueService(QueueReconcileMixin, QueueHandDistilledMixin):
             text=meta.get("first_user_message", "") or (content or ""),
             workspace=workspace or (existing.workspace if existing else ""),
         )
-        existing_meta = dict(existing.metadata) if existing is not None and isinstance(existing.metadata, dict) else {}
         merged_meta = {**existing_meta}
         if "discovered_by" not in merged_meta:
             merged_meta["discovered_by"] = "on_archive"
@@ -822,6 +861,10 @@ class DistillQueueService(QueueReconcileMixin, QueueHandDistilledMixin):
             merged_meta["subagent_nickname"] = meta["subagent_nickname"]
         if meta.get("subagent_role"):
             merged_meta["subagent_role"] = meta["subagent_role"]
+        if file_stat is not None:
+            merged_meta["archive_source_path"] = file_stat[0]
+            merged_meta["archive_mtime_ns"] = file_stat[1]
+            merged_meta["archive_size"] = file_stat[2]
         # A hand-distilled declaration outlives the metadata it was first mirrored into:
         # a later registration replaces that metadata wholesale, the queue history does not.
         declared = self._hand_distilled_declaration(skey, existing)
@@ -875,6 +918,10 @@ class DistillQueueService(QueueReconcileMixin, QueueHandDistilledMixin):
 
         # Gate 2: no new content and no new turns -> do not manufacture inventory.
         if self._is_unchanged(session, content_hash=content_hash, total_turns=total_turns):
+            if session.latest_content_hash != content_hash or session.latest_turn_count != total_turns:
+                self.db.update_session_watermark(
+                    skey, latest_content_hash=content_hash, latest_turn_count=total_turns
+                )
             return {"action": "unchanged", "reason_code": "", "items": []}
 
         # Gate 2b: the client hand-distilled this session and took it out. A passive

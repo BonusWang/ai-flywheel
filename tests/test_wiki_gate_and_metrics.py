@@ -2041,3 +2041,291 @@ def test_a_wiki_that_declares_no_deposit_routing_has_no_domain_rule(tmp_path: Pa
     result = gate.validate_document(ORDERS_REL, ORDERS_PAGE)
 
     assert not [issue for issue in result.issues if issue["code"].startswith("DOMAIN_")]
+
+
+def test_p04_batch_postflight_runs_once_for_multiple_docs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """P04 多文档写入在 batch_postflight=True 时只执行 1 次 preflight 和 1 次合批 postflight。"""
+    from ai_flywheel.adapters.runners.contracts import PLAN_SOURCE_MODEL, PlanDiagnostics, PlanOutcome
+    from ai_flywheel.core import orchestrator as orch_facade
+    from ai_flywheel.models import PlannedWrite, RegisterSessionRequest
+
+    rt = _make_runtime(tmp_path)
+    rt.cfg.knowledge_sink.postflight_baseline = True
+    rt.cfg.knowledge_sink.batch_postflight = True
+    rt.cfg.workflow.approval_mode = "auto"
+    rt.cfg.safety_valves.auto_approve_writes = True
+
+    _add_project(rt.knowledge.root, ALPHA_DIR, "alpha-orders")
+    practice_dir = rt.knowledge.root / PROJECTS / ALPHA_DIR / "实战笔记"
+    index_path = practice_dir / "笔记索引.md"
+
+    existing_rel = f"{PROJECTS}/{ALPHA_DIR}/实战笔记/2026-11-20-历史经验.md"
+    existing_before = _practice_note(existing_rel, "历史经验", "旧结论").replace("project_id: demo", "project_id: alpha-orders")
+    (rt.knowledge.root / existing_rel).write_text(existing_before, encoding="utf-8")
+    existing_after = _practice_note(existing_rel, "历史经验", "补充新结论与回归验证").replace("project_id: demo", "project_id: alpha-orders")
+
+    note1_rel = f"{PROJECTS}/{ALPHA_DIR}/实战笔记/2026-11-26-合批验一.md"
+    note2_rel = f"{PROJECTS}/{ALPHA_DIR}/实战笔记/2026-11-26-合批验二.md"
+    note1_md = _practice_note(note1_rel, "合批验一", "验证多文档合批 D2 后置验收第一篇").replace("project_id: demo", "project_id: alpha-orders").replace("demo-2026-11-23-cache", "alpha-2026-11-26-1")
+    note2_md = _practice_note(note2_rel, "合批验二", "验证多文档合批 D2 后置验收第二篇").replace("project_id: demo", "project_id: alpha-orders").replace("demo-2026-11-23-cache", "alpha-2026-11-26-2")
+
+    reg1 = rt.knowledge.wiki_gate.plan_practice_index_registration(note1_rel, note1_md)
+    reg2 = rt.knowledge.wiki_gate.plan_practice_index_registration(note2_rel, note2_md)
+    reg_existing = rt.knowledge.wiki_gate.plan_practice_index_registration(existing_rel, existing_after)
+    assert reg1 is not None and reg2 is not None and reg_existing is not None
+
+    preflight_calls: list[int] = []
+    postflight_calls: list[tuple[list[str], str]] = []
+
+    def _fake_preflight():
+        preflight_calls.append(1)
+        return {"status": "captured", "evidence": str(tmp_path / "baseline.json")}
+
+    def _fake_postflight(result, paths, *, baseline=""):
+        postflight_calls.append((list(paths), baseline))
+        result.checks.append("d2_batch_ok")
+        result.postflight = {"status": "passed", "paths": list(paths), "baseline": baseline}
+
+    monkeypatch.setattr(rt.knowledge.wiki_gate, "run_preflight", _fake_preflight)
+    monkeypatch.setattr(rt.knowledge.wiki_gate, "run_postflight", _fake_postflight)
+
+    rt.register_session(
+        RegisterSessionRequest(
+            client="codex",
+            session_id="batch-d2-pass-1",
+            title="合批 D2 验收测试",
+            project="alpha-orders",
+            workspace=f"/work/{ALPHA_DIR}",
+            content="用户：整理 alpha-orders 历史经验与两篇新实战笔记。\n助手：已完成验证与总结。",
+        )
+    )
+    planned = [
+        PlannedWrite(
+            target_kind="knowledge_doc",
+            action="create",
+            title="合批验一",
+            summary="第一篇",
+            relative_path=note1_rel,
+            content_preview=note1_md,
+            source_session_keys=["codex:batch-d2-pass-1"],
+            wiki_route={
+                "page_type": "project-practice-note",
+                "project": ALPHA_DIR,
+                "reason": "alpha 实战笔记第一篇",
+            },
+            side_effects=[reg1.side_effect()],
+        ),
+        PlannedWrite(
+            target_kind="knowledge_doc",
+            action="create",
+            title="合批验二",
+            summary="第二篇",
+            relative_path=note2_rel,
+            content_preview=note2_md,
+            source_session_keys=["codex:batch-d2-pass-1"],
+            wiki_route={
+                "page_type": "project-practice-note",
+                "project": ALPHA_DIR,
+                "reason": "alpha 实战笔记第二篇",
+            },
+            side_effects=[reg2.side_effect()],
+        ),
+        PlannedWrite(
+            target_kind="knowledge_doc",
+            action="update",
+            title="历史经验更新",
+            summary="增量更新",
+            relative_path=existing_rel,
+            content_preview=existing_after,
+            source_session_keys=["codex:batch-d2-pass-1"],
+            wiki_route={
+                "page_type": "project-practice-note",
+                "project": ALPHA_DIR,
+                "reason": "更新既有实战笔记",
+            },
+            side_effects=[reg_existing.side_effect()],
+        ),
+    ]
+
+    class _StubRunner:
+        def review_sessions(self, admitted, open_retros, **kwargs):
+            return {
+                "review_source": "model",
+                "sessions_reviewed": len(admitted),
+                "findings": [{"session_key": "codex:batch-d2-pass-1", "worthy": True, "summary": "ok"}],
+                "mistakes": [],
+                "dissents": [],
+                "repeated_workflows": [],
+            }
+
+        def plan_writes_detailed(self, *args, **kwargs):
+            return PlanOutcome(
+                planned_writes=planned,
+                diagnostics=PlanDiagnostics(source=PLAN_SOURCE_MODEL, returned_count=3, kept_count=3),
+            )
+
+    monkeypatch.setattr(orch_facade, "build_runner", lambda cfg, store: _StubRunner())
+
+    run = rt.orchestrator.start_run(trigger="manual", session_keys=["codex:batch-d2-pass-1"])
+    assert run.status.value == "PASS", run.error
+    assert len(preflight_calls) == 1
+    assert len(postflight_calls) == 1
+    combined_paths, used_baseline = postflight_calls[0]
+    assert used_baseline == str(tmp_path / "baseline.json")
+    assert note1_rel in combined_paths
+    assert note2_rel in combined_paths
+    assert existing_rel in combined_paths
+    assert reg1.target_relative_path in combined_paths
+    for rel in (note1_rel, note2_rel, existing_rel):
+        raw = (rt.knowledge.root / rel).read_bytes()
+        assert b"\r\n" not in raw
+    index_text = index_path.read_text(encoding="utf-8")
+    assert note1_rel.removesuffix(".md") in index_text
+    assert note2_rel.removesuffix(".md") in index_text
+
+
+def test_p04_batch_postflight_failure_rolls_back_all_docs_and_shared_index_in_reverse(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """合批 D2 postflight 失败时，必须按逆序完整回滚本批所有文档与被连续修改两次的共享索引。"""
+    from ai_flywheel.adapters.runners.contracts import PLAN_SOURCE_MODEL, PlanDiagnostics, PlanOutcome
+    from ai_flywheel.core import orchestrator as orch_facade
+    from ai_flywheel.models import PlannedWrite, RegisterSessionRequest
+
+    rt = _make_runtime(tmp_path)
+    rt.cfg.knowledge_sink.postflight_baseline = True
+    rt.cfg.knowledge_sink.batch_postflight = True
+    rt.cfg.workflow.approval_mode = "auto"
+    rt.cfg.safety_valves.auto_approve_writes = True
+
+    _add_project(rt.knowledge.root, ALPHA_DIR, "alpha-orders")
+    practice_dir = rt.knowledge.root / PROJECTS / ALPHA_DIR / "实战笔记"
+    index_path = practice_dir / "笔记索引.md"
+    index_preimage = index_path.read_bytes()
+
+    existing_rel = f"{PROJECTS}/{ALPHA_DIR}/实战笔记/2026-11-20-历史回滚页.md"
+    existing_path = rt.knowledge.root / existing_rel
+    existing_before = _practice_note(existing_rel, "历史回滚页", "原始版本").replace("project_id: demo", "project_id: alpha-orders")
+    existing_preimage = existing_before.replace("\n", "\r\n").encode("utf-8")
+    existing_path.write_bytes(existing_preimage)
+    existing_after = _practice_note(existing_rel, "历史回滚页", "失败后该修改必须回滚").replace("project_id: demo", "project_id: alpha-orders")
+
+    note1_rel = f"{PROJECTS}/{ALPHA_DIR}/实战笔记/2026-11-26-回滚甲.md"
+    note2_rel = f"{PROJECTS}/{ALPHA_DIR}/实战笔记/2026-11-26-回滚乙.md"
+    note1_md = _practice_note(note1_rel, "回滚甲", "合批回滚演练第一篇").replace("project_id: demo", "project_id: alpha-orders").replace("demo-2026-11-23-cache", "alpha-2026-11-26-r1")
+    note2_md = _practice_note(note2_rel, "回滚乙", "合批回滚演练第二篇").replace("project_id: demo", "project_id: alpha-orders").replace("demo-2026-11-23-cache", "alpha-2026-11-26-r2")
+    reg1 = rt.knowledge.wiki_gate.plan_practice_index_registration(note1_rel, note1_md)
+    reg2 = rt.knowledge.wiki_gate.plan_practice_index_registration(note2_rel, note2_md)
+    reg_existing = rt.knowledge.wiki_gate.plan_practice_index_registration(existing_rel, existing_after)
+    assert reg1 is not None and reg2 is not None and reg_existing is not None
+
+    resync_calls: list[list[str]] = []
+    monkeypatch.setattr(
+        rt.knowledge.wiki_gate,
+        "run_preflight",
+        lambda: {"status": "captured", "evidence": str(tmp_path / "pre.json")},
+    )
+
+    def _failing_postflight(result, paths, *, baseline=""):
+        result.error("D2_BLOCKED", "simulated batch postflight block")
+
+    def _capture_resync(paths):
+        resync_calls.append(list(paths))
+        return {"status": "ok"}
+
+    monkeypatch.setattr(rt.knowledge.wiki_gate, "run_postflight", _failing_postflight)
+    monkeypatch.setattr(rt.knowledge.wiki_gate, "resync_after_rollback", _capture_resync)
+
+    rt.register_session(
+        RegisterSessionRequest(
+            client="codex",
+            session_id="batch-d2-fail-1",
+            title="合批 D2 回滚测试",
+            project="alpha-orders",
+            workspace=f"/work/{ALPHA_DIR}",
+            content="用户：验证合批 D2 失败时全批逆序回滚。\n助手：准备 3 篇写入并触发 postflight 失败。",
+        )
+    )
+    planned = [
+        PlannedWrite(
+            target_kind="knowledge_doc",
+            action="update",
+            title="历史回滚页更新",
+            summary="增量更新",
+            relative_path=existing_rel,
+            content_preview=existing_after,
+            source_session_keys=["codex:batch-d2-fail-1"],
+            wiki_route={
+                "page_type": "project-practice-note",
+                "project": ALPHA_DIR,
+                "reason": "更新既有实战笔记",
+            },
+            side_effects=[reg_existing.side_effect()],
+        ),
+        PlannedWrite(
+            target_kind="knowledge_doc",
+            action="create",
+            title="回滚甲",
+            summary="第一篇",
+            relative_path=note1_rel,
+            content_preview=note1_md,
+            source_session_keys=["codex:batch-d2-fail-1"],
+            wiki_route={
+                "page_type": "project-practice-note",
+                "project": ALPHA_DIR,
+                "reason": "alpha 实战笔记回滚甲",
+            },
+            side_effects=[reg1.side_effect()],
+        ),
+        PlannedWrite(
+            target_kind="knowledge_doc",
+            action="create",
+            title="回滚乙",
+            summary="第二篇",
+            relative_path=note2_rel,
+            content_preview=note2_md,
+            source_session_keys=["codex:batch-d2-fail-1"],
+            wiki_route={
+                "page_type": "project-practice-note",
+                "project": ALPHA_DIR,
+                "reason": "alpha 实战笔记回滚乙",
+            },
+            side_effects=[reg2.side_effect()],
+        ),
+    ]
+
+    class _StubRunner:
+        def review_sessions(self, admitted, open_retros, **kwargs):
+            return {
+                "review_source": "model",
+                "sessions_reviewed": len(admitted),
+                "findings": [{"session_key": "codex:batch-d2-fail-1", "worthy": True, "summary": "ok"}],
+                "mistakes": [],
+                "dissents": [],
+                "repeated_workflows": [],
+            }
+
+        def plan_writes_detailed(self, *args, **kwargs):
+            return PlanOutcome(
+                planned_writes=planned,
+                diagnostics=PlanDiagnostics(source=PLAN_SOURCE_MODEL, returned_count=3, kept_count=3),
+            )
+
+    monkeypatch.setattr(orch_facade, "build_runner", lambda cfg, store: _StubRunner())
+
+    run = rt.orchestrator.start_run(trigger="manual", session_keys=["codex:batch-d2-fail-1"])
+    assert run.status.value == "FAILED", run.error
+    assert not (rt.knowledge.root / note1_rel).exists()
+    assert not (rt.knowledge.root / note2_rel).exists()
+    assert existing_path.read_bytes() == existing_preimage
+    assert index_path.read_bytes() == index_preimage
+    assert len(resync_calls) == 1
+    assert existing_rel in resync_calls[0]
+    assert note1_rel in resync_calls[0]
+    assert note2_rel in resync_calls[0]
+    assert reg1.target_relative_path in resync_calls[0]
+

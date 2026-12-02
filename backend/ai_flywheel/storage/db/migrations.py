@@ -49,6 +49,8 @@ class MigrationsMixin:
             self._ensure_queue_hierarchy_columns(conn)
             # Repair legacy Skill failure counts inflated by partial/unverified outcomes.
             self._reconcile_partial_skill_failures(conn)
+            # Reconcile observing mistakes whose root_cause_key already matches an active rule.
+            self._reconcile_ghost_observing_mistakes(conn)
             # The builtin dictionary is planted on every start, not only when the
             # migration first runs: a new builtin item reaches an existing database.
             self._seed_builtin_dicts(conn)
@@ -461,3 +463,48 @@ class MigrationsMixin:
             WHERE channel = 'feishu_text' AND status = 'failed' AND first_try_at IS NULL
             """
         )
+
+    def _reconcile_ghost_observing_mistakes(self, conn: sqlite3.Connection) -> None:
+        """Mark observing mistakes whose root_cause_key already matches an active rule as promoted.
+
+        Idempotent data reconciliation (no DDL changes): repairs historical rows where a
+        rule was registered with the same ``root_cause_key`` without linking back to the
+        originating ``mistake_observations`` row, so they stop occupying observing slots
+        and re-entering ``eligible_promotions``.
+        """
+        if "root_cause_key" not in self._table_columns(conn, "rules"):
+            return
+        if "root_cause_key" not in self._table_columns(conn, "mistake_observations"):
+            return
+        rows = conn.execute(
+            """
+            SELECT mo.obs_id, r.rule_id
+            FROM mistake_observations mo
+            JOIN rules r
+              ON r.root_cause_key = mo.root_cause_key
+            WHERE mo.status = 'observing'
+              AND mo.root_cause_key IS NOT NULL
+              AND mo.root_cause_key != ''
+              AND r.status != 'retired'
+            ORDER BY r.updated_at DESC
+            """
+        ).fetchall()
+        if not rows:
+            return
+        now = self._now_iso()
+        seen: set[str] = set()
+        for row in rows:
+            obs_id = str(row["obs_id"])
+            if obs_id in seen:
+                continue
+            seen.add(obs_id)
+            conn.execute(
+                """
+                UPDATE mistake_observations
+                SET status = 'promoted',
+                    promoted_rule_id = COALESCE(NULLIF(promoted_rule_id, ''), ?),
+                    updated_at = ?
+                WHERE obs_id = ? AND status = 'observing'
+                """,
+                (str(row["rule_id"]), now, obs_id),
+            )

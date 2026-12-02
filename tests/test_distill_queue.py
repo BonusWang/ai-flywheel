@@ -3297,3 +3297,103 @@ def test_queue_service_serializes_concurrent_enqueues_for_same_session(tmp_path:
     revisions = [item.revision for item in all_items]
     assert len(revisions) == len(set(revisions))
     assert queued[0].revision == max(revisions)
+
+
+def test_sqlite_connection_uses_synchronous_normal(tmp_path: Path):
+    """WAL 下每条连接都启用 PRAGMA synchronous=NORMAL，避免短事务高频全盘 fsync。"""
+    rt = _runtime(tmp_path)
+    with rt.db.connect() as conn:
+        sync_level = conn.execute("PRAGMA synchronous;").fetchone()[0]
+    assert int(sync_level) == 1  # NORMAL
+
+
+def test_archive_fastpath_skips_full_read_and_write_when_unchanged(
+    tmp_path: Path, monkeypatch
+):
+    """未变更归档文件在第二次对账时走 (path, mtime_ns, size) 快路径，不写库也不读全文；改写或撤回后自动失效。"""
+    rt = _runtime(tmp_path)
+    archive = tmp_path / "archived_sessions"
+    archive.mkdir()
+    rt.cfg.sessions.codex_archive_sources = [
+        ScanSourceConfig(client="codex", path=str(archive))
+    ]
+    sid = "01a21700-4444-77f2-8f1f-e1d4194254ec"
+    f1 = archive / f"rollout-2026-11-26T10-00-00-{sid}.jsonl"
+    base_lines = [
+        json.dumps({"type": "session_meta", "payload": {"id": sid, "cwd": "/repo/demo"}}),
+        json.dumps({"role": "user", "content": "排查批处理吞吐下降并分析 SQLite 写入锁竞争问题。"}),
+        json.dumps({"role": "assistant", "content": "确认 WAL 下 synchronous 默认 FULL，调整为 NORMAL 并加归档快路径。"}),
+    ]
+    f1.write_text("\n".join(base_lines) + "\n", encoding="utf-8")
+
+    first = rt.queue.reconcile_codex_archives()
+    assert first["enqueued"] == 1
+
+    upsert_calls = 0
+    read_text_calls = 0
+    orig_upsert = rt.db.upsert_session
+    orig_session_text = rt.queue._session_text
+
+    def _counting_upsert(*args, **kwargs):
+        nonlocal upsert_calls
+        upsert_calls += 1
+        return orig_upsert(*args, **kwargs)
+
+    def _counting_text(*args, **kwargs):
+        nonlocal read_text_calls
+        read_text_calls += 1
+        return orig_session_text(*args, **kwargs)
+
+    monkeypatch.setattr(rt.db, "upsert_session", _counting_upsert)
+    monkeypatch.setattr(rt.queue, "_session_text", _counting_text)
+
+    second = rt.queue.reconcile_codex_archives()
+    assert second["unchanged"] == 1
+    assert second["enqueued"] == 0
+    assert upsert_calls == 0
+    assert read_text_calls == 0
+
+    # Withdraw must invalidate fastpath even when file bytes on disk did not change.
+    rt.queue.on_withdraw(f"codex:{sid}", reason_code="CODEX_UNARCHIVED", actor="test")
+    third = rt.queue.reconcile_codex_archives()
+    assert third["enqueued"] == 1
+    assert read_text_calls == 1
+
+    # Appending a new turn changes size/mtime_ns and invalidates fastpath.
+    f1.write_text(
+        "\n".join(
+            [
+                *base_lines,
+                json.dumps({"role": "user", "content": "补充验证第二轮追加消息能否重新入队。"}),
+                json.dumps({"role": "assistant", "content": "验证通过，追加后确实生成新 revision。"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    fourth = rt.queue.reconcile_codex_archives()
+    assert fourth["enqueued"] == 1
+    assert read_text_calls == 2
+
+
+def test_p00_prepare_reports_true_queued_total_above_fifty(tmp_path: Path):
+    """P00 摘要与 payload 报告真实 queued 总数，不被 limit=50 截断。"""
+    rt = _runtime(tmp_path)
+    for idx in range(55):
+        rt.queue.on_explicit_enqueue(
+            client="codex",
+            session_id=f"backlog-{idx:03d}",
+            title=f"积压测试 {idx}",
+            project="demo",
+            content=(
+                f"用户：排查第 {idx} 个构建流水线异常并补充单测验证。\n"
+                f"助手：已完成第 {idx} 个故障的根因定位与回归测试。"
+            ),
+            actor="test",
+        )
+    run = rt.orchestrator.start_run(trigger="manual")
+    p00 = next(node for node in run.nodes if node.node_id == "P00_PREPARE")
+    assert p00.payload["queued_total"] == 55
+    assert p00.payload["candidate_count"] >= 55
+    assert "待审查 55 条" in p00.summary
+

@@ -19,6 +19,7 @@ from ai_flywheel.adapters.runners import (
     PlanUnavailableError,
     ReviewUnavailableError,
 )
+from ai_flywheel.adapters.runners.prompts import P02_EXISTING_OBSERVATIONS_LIMIT
 from ai_flywheel.adapters.wiki import (
     ROUTE_DECLARED,
     ROUTE_EVIDENCE,
@@ -29,12 +30,14 @@ from ai_flywheel.core.pipeline.constants import (
     REVIEW_SOURCE_LABELS,
 )
 from ai_flywheel.core.pipeline.helpers import (
+    _active_rule_root_cause_keys,
     apply_route_decision,
     candidate_dissents,
     candidate_mistakes,
     domain_signal_names,
     eligible_promotions,
     route_knowledge_doc,
+    select_relevant_observations,
     unrouted_reason_breakdown,
 )
 from ai_flywheel.core.queue_service import (
@@ -116,15 +119,34 @@ class PreApprovalStagesMixin:
     ) -> list[SessionRecord]:
         t0 = self._enter_stage(run, tracker, "P00_PREPARE", simulate_fail_node, "Simulated P00 failure")
         policies = self.policies.list_policies()
-        scan_report = self.sessions.reconcile_scan_sources()
-        # Codex is strict-archive only: the archive directories are reconciled
-        # here, before the batch decides what to admit.
-        archive_sync = (
-            self.queue.reconcile_codex_archives()
-            if self.cfg.sessions.codex_archive_sources
-            else _empty_archive_sync_report()
-        )
         explicit_batch = bool(session_keys or queue_ids)
+        explicit_targets_present = False
+        if queue_ids:
+            explicit_targets_present = True
+        elif session_keys:
+            explicit_targets_present = all(
+                self.db.get_session(str(sk)) is not None for sk in session_keys
+            )
+        if explicit_batch and explicit_targets_present:
+            scan_report = {
+                "sources": [],
+                "scanned": 0,
+                "newly_registered": 0,
+                "updated": 0,
+                "skipped_unchanged": 0,
+                "skipped_active": 0,
+                "errors": [],
+            }
+            archive_sync = _empty_archive_sync_report()
+        else:
+            scan_report = self.sessions.reconcile_scan_sources()
+            # Codex is strict-archive only: the archive directories are reconciled
+            # here, before the batch decides what to admit.
+            archive_sync = (
+                self.queue.reconcile_codex_archives()
+                if self.cfg.sessions.codex_archive_sources
+                else _empty_archive_sync_report()
+            )
         open_retro_keys = {
             r.session_key for r in self.db.list_retro_items(status=RetroStatus.OPEN.value, limit=200)
         }
@@ -162,6 +184,16 @@ class PreApprovalStagesMixin:
             # The priority order lives in SQL, so a P0_CORE session beyond the recency
             # window is never starved by a flood of P1_GENERAL sessions.
             selected_sessions = self.db.list_pending_sessions_prioritized(limit=50)
+        queue_summary = self.db.summarize_queue(
+            max_sessions_per_run=self.cfg.workflow.max_sessions_per_run
+        )
+        queued_total = int(queue_summary.get("by_status", {}).get("queued", 0))
+        if session_keys:
+            candidate_count = len(selected_sessions)
+        elif queue_ids:
+            candidate_count = len(queue_ids)
+        else:
+            candidate_count = max(len(selected_sessions), queued_total)
         self._finish_node(
             run,
             "P00_PREPARE",
@@ -169,7 +201,7 @@ class PreApprovalStagesMixin:
             summary=(
                 f"策略核验通过（{len(policies)} 项），扫盘新登记 {scan_report['newly_registered']} 条，"
                 f"归档对账入队 {archive_sync.get('enqueued', 0)} 条，桥接入队 {bridged_to_queue} 条，"
-                f"初筛跳过 {triage_report['skipped']} 条临时/噪音会话，待审查 {len(selected_sessions)} 条"
+                f"初筛跳过 {triage_report['skipped']} 条临时/噪音会话，待审查 {candidate_count} 条"
             ),
             internal_checks=[
                 {"name": "飞轮内置策略完整性校验", "status": "PASS"},
@@ -183,10 +215,9 @@ class PreApprovalStagesMixin:
                 "triage_report": triage_report,
                 "archive_sync": archive_sync,
                 "bridged_to_queue": bridged_to_queue,
-                "queue_summary": self.db.summarize_queue(
-                    max_sessions_per_run=self.cfg.workflow.max_sessions_per_run
-                ),
-                "candidate_count": len(selected_sessions),
+                "queue_summary": queue_summary,
+                "queued_total": queued_total,
+                "candidate_count": candidate_count,
             },
         )
 
@@ -411,7 +442,13 @@ class PreApprovalStagesMixin:
         # The root causes already in the observing pool go to the reviewer, so a recurrence
         # reuses its existing key instead of creating a duplicate. Reading the pool is
         # read-only: P02 still writes nothing, and P04 stays the only stage that persists.
-        existing_observations = self.db.list_mistake_observations(status="observing", limit=30)
+        all_observing = self.db.list_mistake_observations(status="observing", limit=300)
+        existing_observations = select_relevant_observations(
+            all_observing,
+            admitted,
+            existing_rule_keys=_active_rule_root_cause_keys(self.db),
+            limit=P02_EXISTING_OBSERVATIONS_LIMIT,
+        )
         review_kwargs: dict[str, Any] = {
             "existing_skills": existing_skills,
             "phase": resolved_phase,

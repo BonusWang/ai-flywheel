@@ -266,6 +266,8 @@ class _CachedModelRunner(BaseWorkflowRunner):
             existing_skill_sections=_existing_skill_sections(review_findings, self.cfg.primary_skills_dir),
             max_domain_writes=max_domain_writes,
             total_write_set=total_write_set,
+            max_skill_writes_per_run=self.cfg.workflow.max_skill_writes_per_run,
+            skill_create_weekly_only=self.cfg.workflow.skill_create_weekly_only,
         )
         cache_file = self._cache_file(P03_STAGE, prompt)
         repair_hint: str | None = None
@@ -295,6 +297,9 @@ class _CachedModelRunner(BaseWorkflowRunner):
             "domain_page_types": domain_page_types,
             "max_domain_writes": max_domain_writes,
             "total_write_set": total_write_set,
+            "phase": phase,
+            "max_skill_writes_per_run": self.cfg.workflow.max_skill_writes_per_run,
+            "skill_create_weekly_only": self.cfg.workflow.skill_create_weekly_only,
         }
         if model is not None:
             plan_kwargs["model"] = model

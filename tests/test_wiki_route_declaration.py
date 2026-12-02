@@ -1998,7 +1998,9 @@ def test_run_keeps_the_experience_cards_slot_when_domain_pages_fill_the_batch(
     # The domain page that did fit was merged.
     assert (rt.knowledge.root / ORDERS_REL).read_bytes() != ORDERS_PAGE.encode("utf-8")
     assert not (rt.knowledge.root / PAYMENTS_REL).exists()
-    assert len(_d2_calls(tmp_path)) == 2  # the card with its index, then the table page
+    d2_calls = _d2_calls(tmp_path)
+    assert len(d2_calls) == 1  # batch_postflight=True verifies card, its index, and the table page in one D2 call
+    assert set(d2_calls[0]["checked"]) >= {run.planned_writes[0].relative_path, ORDERS_REL}
 
 
 def test_approving_only_the_routine_items_leaves_the_configuration_page_as_it_was(
@@ -2733,8 +2735,31 @@ def test_a_domain_with_several_templates_needs_the_knowledge_kind(tmp_path: Path
     declared = {"page_type": "project-architecture", "project": "alpha", "reason": "会话查证了服务依赖"}
 
     ambiguous = _domain_route(rt, service_rel, draft, wiki_route=declared, title="order-service")
-    assert (ambiguous.routed, ambiguous.reason_code) == (False, "declaration_invalid")
+    assert (ambiguous.routed, ambiguous.reason_code) == (False, "template_kind_missing")
     assert "有多个模板" in ambiguous.detail and "knowledge_kind" in ambiguous.detail
+
+    # Preferred contract: frontmatter-free body with knowledge_kind declared in wiki_route
+    via_route = _domain_route(
+        rt,
+        service_rel,
+        draft,
+        wiki_route={**declared, "knowledge_kind": "service"},
+        title="order-service",
+    )
+    assert (via_route.routed, via_route.domain, via_route.page_type) == (True, "系统架构", "project-architecture")
+    assert "knowledge_kind: service" in via_route.page and "## 坑与边界\n\n无" in via_route.page
+    assert gate.validate_document(service_rel, via_route.page).ok
+
+    # Contradiction between wiki_route.knowledge_kind and frontmatter knowledge_kind is refused
+    conflict = _domain_route(
+        rt,
+        service_rel,
+        "---\nknowledge_kind: deployment\n---\n\n" + draft,
+        wiki_route={**declared, "knowledge_kind": "service"},
+        title="order-service",
+    )
+    assert (conflict.routed, conflict.reason_code) == (False, "declaration_invalid")
+    assert "不一致" in conflict.detail
 
     chosen = _domain_route(rt, service_rel, "---\nknowledge_kind: service\n---\n\n" + draft, wiki_route=declared, title="order-service")
     assert (chosen.routed, chosen.domain, chosen.page_type) == (True, "系统架构", "project-architecture")
@@ -4135,10 +4160,7 @@ def test_incident_cards_atomically_register_in_wiki_root_index_and_pass_write_se
     finished = rt.orchestrator.approve_and_resume(run.run_id)
     assert finished.status == RunStatus.PASS, finished.error
     assert sorted(_ledger_files(rt)) == sorted([rel_1, rel_2])
-    assert seen_postflight_sets == [
-        [rel_1, "index-索引.md"],
-        [rel_2, "index-索引.md"],
-    ]
+    assert seen_postflight_sets == [[rel_1, "index-索引.md", rel_2]]
 
     updated_index = index_path.read_text(encoding="utf-8")
     lines = updated_index.splitlines()

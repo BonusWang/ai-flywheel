@@ -120,6 +120,11 @@ knowledge_sink:
   # Requires a hook that understands `--phase pre`; a hook that does not keeps the
   # exact legacy contract while this stays false.
   postflight_baseline: false   # or FLYWHEEL_POSTFLIGHT_BASELINE
+  # Batch D2 postflight (default on): when P04 writes several documents in one batch,
+  # run preflight once before the batch and postflight once over the combined write-set
+  # instead of 2*N per-document subprocesses. On failure, every document and index file
+  # in the batch is rolled back in reverse order from its preimage bytes.
+  batch_postflight: true
   # Name of the environment variable the D2 script reads as its work root.
   # Empty means the neutral default (FLYWHEEL_WORK_ROOT); set the name your
   # script expects here (or via FLYWHEEL_D2_WORK_ROOT_ENV).
@@ -169,6 +174,13 @@ workflow:
   #   paths in all. `high_write_count_threshold` counts the final items of the plan.
   max_writes_per_run: 8
   max_domain_writes_per_run: 8
+  # Optional Skill write cadence & cap (defaults keep legacy unlimited behavior):
+  #   max_skill_writes_per_run  - 0 = unlimited; setting 1 caps Skill proposals per batch
+  #                               and records extras in deferred_skill_candidates.
+  #   skill_create_weekly_only  - true defers action="create" Skill proposals on daily runs
+  #                               to the Friday weekly review while still allowing updates.
+  max_skill_writes_per_run: 0
+  skill_create_weekly_only: false
   # Default safe mode: pause after P03 for Diff/rule preview approval in Web UI
   auto_approve_writes: false
   max_sessions_per_run: 10
@@ -209,9 +221,11 @@ runner:
     # its head and its tail around one explicit omission marker.
     p02_session_char_limit: 16000
     # Per-stage model layering. A stage uses its own model and reasoning effort when
-    # they are set and `model` / `reasoning_effort` otherwise. The pair a stage really
-    # runs with is part of the api_cache key, so moving a stage to another model
-    # never reuses the reply the old one produced.
+    # they are set and `model` / `reasoning_effort` otherwise. Setting `plan_reasoning_effort`
+    # (e.g. "low") on reasoning-capable endpoints avoids spending 70%+ of P03 completion tokens
+    # on unbounded thinking during structured routing/planning. The pair a stage really runs
+    # with is part of the api_cache key, so moving a stage to another model or effort never
+    # reuses the reply the old one produced.
     review_model: ""
     review_reasoning_effort: ""
     plan_model: ""

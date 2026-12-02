@@ -10,10 +10,27 @@ from typing import Any
 
 from ai_flywheel.core.time_utils import compute_valid_until, shanghai_today_ymd
 from ai_flywheel.storage.db.schema import (
+    PREFLIGHT_GENERIC_TECH_ASCII,
     _knowledge_query_terms,
     _knowledge_snippet,
     extract_preflight_signal_terms,
 )
+
+#: Raw/index page types that require stronger metadata evidence before auto-injecting into preflight.
+_PREFLIGHT_LOW_ACTION_PAGE_TYPES: frozenset[str] = frozenset(
+    {
+        "source",
+        "session-crystallization",
+        "project-hub",
+        "project-practice-index",
+        "project-config-index",
+    }
+)
+
+
+def _ascii_word_present(term: str, haystack: str) -> bool:
+    """Whole-word boundary match for ASCII tokens so 3-char words never hit mid-word substrings."""
+    return re.search(rf"(?<![a-z0-9_]){re.escape(term)}(?![a-z0-9_])", haystack) is not None
 
 
 class KnowledgeRepoMixin:
@@ -53,7 +70,13 @@ class KnowledgeRepoMixin:
         return len(docs)
 
     def search_knowledge_fts(
-        self, query: str, limit: int = 5, *, preflight_mode: bool = False
+        self,
+        query: str,
+        limit: int = 5,
+        *,
+        preflight_mode: bool = False,
+        exclude_paths: set[str] | None = None,
+        project: str = "generic",
     ) -> list[dict[str, Any]]:
         """Chinese-capable search over formal Wiki cards.
 
@@ -64,11 +87,17 @@ class KnowledgeRepoMixin:
 
         When ``preflight_mode=True`` (automatic prompt-time recall), conversational
         chitchat is silenced before querying SQLite, stopword bigrams are stripped,
-        and candidates must pass a corpus-scaled metadata/BM25 relevance gate so
-        low-signal prompts inject zero cards rather than polluting context.
+        and candidates must pass a corpus-scaled metadata/BM25 relevance gate
+        (with per-session dedupe, low-action page tightening, and zero-help fatigue
+        dampening) so low-signal prompts inject zero cards rather than polluting context.
         """
         if preflight_mode:
-            return self._search_knowledge_fts_preflight(query, limit=limit)
+            return self._search_knowledge_fts_preflight(
+                query,
+                limit=limit,
+                exclude_paths=exclude_paths,
+                project=project,
+            )
 
         term_plan = _knowledge_query_terms(query)
         if not term_plan.match_terms and not term_plan.like_terms:
@@ -130,15 +159,24 @@ class KnowledgeRepoMixin:
                 break
         return results
 
-    def _search_knowledge_fts_preflight(self, query: str, *, limit: int = 4) -> list[dict[str, Any]]:
-        """High-precision preflight card recall with chitchat silence and relevance gate."""
+    def _search_knowledge_fts_preflight(
+        self,
+        query: str,
+        *,
+        limit: int = 4,
+        exclude_paths: set[str] | None = None,
+        project: str = "generic",
+    ) -> list[dict[str, Any]]:
+        """High-precision preflight card recall with silence, dedupe, page-type, and fatigue gates."""
         signal_terms = extract_preflight_signal_terms(query)
         if not signal_terms:
             return []
 
+        excluded = {str(p).strip() for p in (exclude_paths or set()) if str(p).strip()}
         query_terms = signal_terms[:16]
         fts_query = " OR ".join('"' + term.replace('"', "") + '"' for term in query_terms)
         rows: list[sqlite3.Row] = []
+        metrics_by_path: dict[str, tuple[int, int, int]] = {}
         corpus_docs = 0
         with self.connect() as conn:
             try:
@@ -160,8 +198,25 @@ class KnowledgeRepoMixin:
                     ORDER BY score
                     LIMIT ?
                     """,
-                    (fts_query, max(limit * 6, 24)),
+                    (fts_query, max(limit * 8, 32)),
                 ).fetchall()
+                if rows:
+                    doc_paths = [str(r["doc_path"]) for r in rows]
+                    placeholders = ",".join("?" for _ in doc_paths)
+                    mrows = conn.execute(
+                        f"""
+                        SELECT doc_path, surface_count, cited_count, helped_count
+                        FROM knowledge_card_metrics
+                        WHERE doc_path IN ({placeholders})
+                        """,
+                        doc_paths,
+                    ).fetchall()
+                    for mr in mrows:
+                        metrics_by_path[str(mr["doc_path"])] = (
+                            int(mr["surface_count"] or 0),
+                            int(mr["cited_count"] or 0),
+                            int(mr["helped_count"] or 0),
+                        )
             except sqlite3.OperationalError:
                 rows = []
 
@@ -171,32 +226,71 @@ class KnowledgeRepoMixin:
         required_overlap = 2 if len(query_terms) >= 3 else 1
         log_n = math.log(max(corpus_docs, 2))
         enforce_bm25 = corpus_docs >= 20
-        scored: list[tuple[bool, int, float, dict[str, Any]]] = []
+        proj_lower = (project or "generic").strip().lower()
+        scored: list[tuple[bool, bool, int, float, dict[str, Any]]] = []
         for row in rows:
             item = dict(row)
+            path = str(item.get("doc_path", ""))
+            if not path or path in excluded:
+                continue
             meta_haystack = "\n".join(
                 str(item.get(key) or "") for key in ("title", "description", "tags")
             ).casefold()
             full_haystack = f"{meta_haystack}\n{str(item.get('body') or '').casefold()}"
-            overlap = sum(1 for term in query_terms if term in full_haystack)
+            overlap = sum(
+                1
+                for term in query_terms
+                if (_ascii_word_present(term, full_haystack) if term.isascii() else term in full_haystack)
+            )
             if overlap < required_overlap:
                 continue
-            meta_overlap = sum(1 for term in query_terms if term in meta_haystack)
+            meta_overlap = sum(
+                1
+                for term in query_terms
+                if (_ascii_word_present(term, meta_haystack) if term.isascii() else term in meta_haystack)
+            )
+            distinctive_meta_overlap = sum(
+                1
+                for term in query_terms
+                if term not in PREFLIGHT_GENERIC_TECH_ASCII
+                and (_ascii_word_present(term, meta_haystack) if term.isascii() else term in meta_haystack)
+            )
             overlap_ratio = overlap / max(len(query_terms), 1)
             score = float(item.pop("score", 0.0) or 0.0)
-            has_ascii_hit = any(
-                term.isascii() and len(term) >= 3 and term in full_haystack
+            has_distinctive_ascii = any(
+                term.isascii()
+                and len(term) >= 3
+                and term not in PREFLIGHT_GENERIC_TECH_ASCII
+                and _ascii_word_present(term, full_haystack)
                 for term in query_terms
             )
+            page_type = str(item.get("page_type") or "").strip().lower()
+            is_low_action = page_type in _PREFLIGHT_LOW_ACTION_PAGE_TYPES
+            surfaces, cited, helped = metrics_by_path.get(path, (0, 0, 0))
+            is_fatigued = enforce_bm25 and surfaces >= 15 and helped == 0 and cited == 0
+
+            # High-exposure zero-help cards & raw source/index pages must clear a stricter bar
+            # backed by distinctive (non-generic) metadata terms.
+            if is_low_action and enforce_bm25:
+                if distinctive_meta_overlap < 2 or score > -1.6 * log_n:
+                    continue
+            if is_fatigued:
+                if distinctive_meta_overlap < 2 or score > -2.0 * log_n:
+                    continue
+
             if meta_overlap >= 1:
-                if len(query_terms) >= 4 and overlap < 2 and not has_ascii_hit:
+                if len(query_terms) >= 4 and overlap < 2 and not has_distinctive_ascii:
                     continue
                 if enforce_bm25:
-                    cutoff = -0.75 * log_n if (has_ascii_hit or meta_overlap >= 2) else -1.5 * log_n
+                    cutoff = (
+                        -0.75 * log_n
+                        if (has_distinctive_ascii or meta_overlap >= 2)
+                        else -1.5 * log_n
+                    )
                     if score > cutoff:
                         continue
             else:
-                if has_ascii_hit and len(query_terms) <= 2:
+                if has_distinctive_ascii and len(query_terms) <= 2:
                     if enforce_bm25 and score > -0.85 * log_n:
                         continue
                 else:
@@ -204,12 +298,15 @@ class KnowledgeRepoMixin:
                         continue
                     if enforce_bm25 and score > -2.4 * log_n:
                         continue
-            scored.append((meta_overlap > 0, overlap, score, item))
 
-        scored.sort(key=lambda entry: (entry[0], entry[1], -entry[2]), reverse=True)
+            item_proj = str(item.get("project_id") or "").strip().lower()
+            proj_match = bool(proj_lower and proj_lower != "generic" and item_proj and (proj_lower == item_proj or proj_lower in item_proj or item_proj in proj_lower))
+            scored.append((proj_match, meta_overlap > 0, overlap, score, item))
+
+        scored.sort(key=lambda entry: (entry[0], entry[1], entry[2], -entry[3]), reverse=True)
         results: list[dict[str, Any]] = []
         seen: set[str] = set()
-        for _, __, ___, item in scored:
+        for _, __, ___, ____, item in scored:
             path = str(item.get("doc_path", ""))
             if not path or path in seen:
                 continue

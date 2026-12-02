@@ -270,6 +270,9 @@ class PostApprovalStagesMixin:
         approved_physical_paths = self._validate_p04_knowledge_scope(approved_items)
         persisted_observations: list[dict[str, Any]] = []
         index_error: Exception | None = None
+        deferred_writes: list[Any] = []
+        deferred_receipts: list[dict[str, Any]] = []
+        deferred_rolled_back = False
         try:
             # P04 is the first node allowed to change the mistake pool and the dissent
             # records: the batch was approved, so the candidates P02 found become durable.
@@ -297,6 +300,18 @@ class PostApprovalStagesMixin:
                     evidence_pointer=str(candidate.get("evidence_pointer") or ""),
                     session_key=str(candidate.get("session_key") or ""),
                 )
+            planned_doc_count = sum(1 for item in approved_items if item.target_kind == "knowledge_doc")
+            use_batch_postflight = bool(
+                self.cfg.knowledge_sink.batch_postflight
+                and self.knowledge.wiki_gate.applicable
+                and planned_doc_count > 1
+            )
+            batch_d2_baseline = ""
+            if use_batch_postflight:
+                preflight = self.knowledge.wiki_gate.run_preflight()
+                if preflight.get("status") == "captured":
+                    batch_d2_baseline = str(preflight.get("evidence") or "")
+
             for item in approved_items:
                 self._ensure_lock(run)  # synchronous checkpoint before each write
                 # The declaration is read once more, right before this item is written.
@@ -376,6 +391,7 @@ class PostApprovalStagesMixin:
                         sync_fts=False,  # the batch rebuilds the search index once, at the end
                         sync_practice_index=self.knowledge.wiki_gate.applicable,
                         approved_side_effects=item.side_effects,
+                        defer_postflight=deferred_writes if use_batch_postflight else None,
                         **merge_write,
                     )
                     if res.get("skipped"):
@@ -405,6 +421,8 @@ class PostApprovalStagesMixin:
                         ):
                             written_index_paths.append(str(index_receipt["target_path"]))
                     write_receipts.append(res)
+                    if use_batch_postflight:
+                        deferred_receipts.append(res)
                 elif item.target_kind == "flywheel_rule":
                     normalized_payload = normalize_rule_payload(item)
                     obs_id = normalized_payload.pop("obs_id", None)
@@ -447,7 +465,39 @@ class PostApprovalStagesMixin:
                     raise ValueError(
                         f"未知的写入目标类型，无法执行写入：{item.target_kind}"
                     )
+            if use_batch_postflight and deferred_writes:
+                self._ensure_lock(run)
+                try:
+                    self.knowledge.finalize_batch_postflight(
+                        deferred_writes,
+                        baseline=batch_d2_baseline,
+                        sync_fts=False,
+                    )
+                except Exception:
+                    deferred_rolled_back = True
+                    rolled_paths = {
+                        p for entry in deferred_writes for p in entry.postflight_paths
+                    }
+                    written_paths[:] = [p for p in written_paths if p not in rolled_paths]
+                    written_index_paths[:] = [
+                        p for p in written_index_paths if p not in rolled_paths
+                    ]
+                    deferred_writes.clear()
+                    raise
+                for entry, receipt in zip(deferred_writes, deferred_receipts):
+                    receipt["wiki_gate"] = entry.gate_result.to_dict()
+                deferred_writes.clear()
         except Exception as exc:
+            if deferred_writes and not deferred_rolled_back:
+                self.knowledge.rollback_deferred_writes(deferred_writes, sync_fts=False)
+                rolled_paths = {
+                    p for entry in deferred_writes for p in entry.postflight_paths
+                }
+                written_paths[:] = [p for p in written_paths if p not in rolled_paths]
+                written_index_paths[:] = [
+                    p for p in written_index_paths if p not in rolled_paths
+                ]
+                deferred_writes.clear()
             # A half-done batch must leave its receipts behind: the next run needs to know
             # which documents were already written before the failure.
             self._record_partial_writes(

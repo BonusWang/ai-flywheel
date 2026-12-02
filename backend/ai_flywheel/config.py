@@ -129,6 +129,12 @@ class KnowledgeSinkConfig(BaseModel):
     # on a written file; standing debt elsewhere is reported, not fatal. Off by default:
     # a hook that does not know `--phase pre` keeps the exact legacy contract.
     postflight_baseline: bool = False
+    # Batch D2 postflight (default on): when P04 writes multiple knowledge documents in
+    # one batch on a schema-governed Wiki, run D2 preflight once before the loop and
+    # postflight once over the combined write-set after the loop, instead of 2*N per-doc
+    # subprocesses. Any batch postflight failure rolls back every document and index
+    # written in the batch using its captured preimage bytes (reverse order) and resyncs.
+    batch_postflight: bool = True
     # Name of the environment variable the D2 script reads as its work root. Empty means
     # the neutral default (FLYWHEEL_WORK_ROOT); a deployment whose script expects a
     # legacy name sets it here (or via the FLYWHEEL_D2_WORK_ROOT_ENV variable).
@@ -174,6 +180,12 @@ class WorkflowConfig(BaseModel):
     # batch as a whole still ends at `knowledge_sink.max_write_set` physical
     # paths, and the high-write approval threshold counts the final items.
     max_domain_writes_per_run: int = Field(default=8, ge=0, le=32)
+    # Per-run cap on skill_improvement items (0 = unlimited). Excess valid Skill proposals
+    # are recorded in PlanDiagnostics.deferred_skill_candidates rather than dropped as errors.
+    max_skill_writes_per_run: int = Field(default=0, ge=0, le=16)
+    # When true, daily batches (phase == "daily") defer new Skill creation (action == "create")
+    # to the weekly review while still permitting incremental Skill updates (action == "update").
+    skill_create_weekly_only: bool = False
     auto_approve_writes: bool = False
     max_sessions_per_run: int = 10
     max_chars_per_run: int = 180000

@@ -221,7 +221,8 @@ def test_baseline_runner_selection_prompt_inputs_and_review_limits(tmp_path: Pat
     assert isinstance(build_runner(unconfigured, ImmutableFileStore(tmp_path / "receipts")), DryRunHeuristicRunner)
 
     # Every body is 20000 characters: over the review's budget for one session, so each is excerpted.
-    sessions = [(record, f"正文{i}" * 10000) for i, (record, _) in enumerate(_sessions("s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"))]
+    all_keys = tuple(f"s{i}" for i in range(1, 15))
+    sessions = [(record, f"正文{i}" * 10000) for i, (record, _) in enumerate(_sessions(*all_keys))]
     prompt = _build_p02_prompt(sessions, [], [{"name": "release-checklist", "description": "发版检查"}], "both")
 
     assert "FRIDAY WEEKLY REVIEW" in prompt
@@ -232,14 +233,14 @@ def test_baseline_runner_selection_prompt_inputs_and_review_limits(tmp_path: Pat
     assert payload["phase"] == "both"
     assert payload["existing_skills"] == [{"name": "release-checklist", "description": "发版检查"}]
     # the prompt carries the first sessions only, each as a head+tail excerpt inside the budget
-    assert len(payload["sessions"]) == P02_MAX_SESSIONS == 6
+    assert len(payload["sessions"]) == P02_MAX_SESSIONS == 12
     assert P02_SESSION_TEXT_LIMIT == 16000
     assert {len(item["text"]) for item in payload["sessions"]} == {
         P02_SESSION_HEAD_CHARS + len(P02_MIDDLE_OMITTED) + P02_SESSION_TAIL_CHARS
     }
     bodies = {
         record.session_key: f"正文{i}" * 10000
-        for i, (record, _) in enumerate(_sessions("s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"))
+        for i, (record, _) in enumerate(_sessions(*all_keys))
     }
     for item in payload["sessions"]:
         body = bodies[item["session_key"]]
@@ -2235,3 +2236,110 @@ def test_a_runner_stub_without_the_new_keyword_still_reviews(
     p02 = _node(run, "P02_REVIEW")
     assert p02.status == NodeStatus.PASS
     assert p02.payload["review_source"] == REVIEW_SOURCE_UNDECLARED
+
+
+def test_triage_blocks_tiny_open_retro_stubs_below_floor():
+    """带 open retro 的极短碎片（<150 字符）不得绕过初筛挤占 P1_SIGNAL 名额，>=150 字符仍可准入。"""
+    from ai_flywheel.config import SessionTriageConfig
+    from ai_flywheel.core.triage import triage_session
+    from ai_flywheel.models import SessionRecord
+
+    cfg = SessionTriageConfig(min_chars=600)
+    sess = SessionRecord(
+        session_key="codex:tiny-retro-stub",
+        client="codex",
+        session_id="tiny-retro-stub",
+        title="短碎片",
+        project="demo",
+        workspace="/work/demo-app",
+    )
+    tiny_text = "User: 帮我看下\nAssistant: 好的"
+    res_tiny = triage_session(sess, tiny_text, cfg, has_open_retro=True)
+    assert res_tiny["admit"] is False
+    assert "too_short_or_empty" in res_tiny["reason"]
+
+    substantive_retro = (
+        "User: 刚才在网关灰度发布中遇到连接池耗尽，请记一条复盘线索，后续排查超时阈值、连接池最大空闲连接与上游重试策略。\n"
+        "Assistant: 已确认是下游超时配置过短叠加重试风暴导致的雪崩，已定位到代理层默认 2s 超时与业务层 3 次重试冲突，"
+        "后续需在配置评审前统一核对全链路超时矩阵、连接池上限与熔断开关。"
+    )
+    assert 150 <= len(substantive_retro) < 600
+    res_ok = triage_session(sess, substantive_retro, cfg, has_open_retro=True)
+    assert res_ok["admit"] is True
+
+
+def test_ghost_observing_mistake_is_reconciled_and_excluded_from_eligible_promotions(tmp_path: Path):
+    """已有非 retired 规则覆盖的 observing 错题：启动迁移自动标记 promoted，且不进入 eligible_promotions。"""
+    from ai_flywheel.core.pipeline.helpers import eligible_promotions
+    from ai_flywheel.models import CreateRuleRequest
+    from ai_flywheel.storage.db import FlywheelDB
+
+    rt, _ = _runtime(tmp_path)
+    obs, _ = rt.db.upsert_mistake_observation(
+        root_cause_key="ghost-rule-key",
+        title="已被规则覆盖但遗留为 observing 的错题",
+        severity_grade="red_silent",
+        session_key="codex:hist-1",
+    )
+    rule = rt.activation.register_rule(
+        CreateRuleRequest(
+            title="禁止跳过前置验证",
+            description="已生效规则",
+            trigger_keywords=["ghost"],
+            enforcement_level="block",
+        ),
+        root_cause_key="ghost-rule-key",
+    )
+    # Before DB restart, eligible_promotions already filters out ghost-rule-key.
+    assert all(item["root_cause_key"] != "ghost-rule-key" for item in eligible_promotions(rt.db, []))
+
+    # Re-opening FlywheelDB triggers idempotent startup reconciliation.
+    reopened = FlywheelDB(rt.db.db_path)
+    reconciled = reopened.get_mistake_observation_by_root_cause_key("ghost-rule-key")
+    assert reconciled is not None
+    assert reconciled["obs_id"] == obs["obs_id"]
+    assert reconciled["status"] == "promoted"
+    assert reconciled["promoted_rule_id"] == rule.rule_id
+
+
+def test_select_relevant_observations_surfaces_batch_matching_key_beyond_limit_30():
+    """超过 30 条 observing 错题时，按当前批次相关性排序可召回排在第 55 位的同类错题。"""
+    from ai_flywheel.core.pipeline.helpers import select_relevant_observations
+    from ai_flywheel.models import SessionRecord
+
+    pool = [
+        {
+            "obs_id": f"obs-{i:03d}",
+            "root_cause_key": f"unrelated-noise-{i:03d}",
+            "title": f"无关历史错题 {i}",
+            "severity_grade": "red_silent" if i < 12 else "yellow_caught",
+            "occurrence_count": 2 if i < 12 else 1,
+            "phenomenon": "其他模块旧问题",
+            "thinking_root_cause": "常规疏漏",
+        }
+        for i in range(60)
+    ]
+    pool[55] = {
+        "obs_id": "obs-055",
+        "root_cause_key": "k8s-rollout-env-drift",
+        "title": "灰度发布集群环境变量漂移未核对",
+        "severity_grade": "yellow_caught",
+        "occurrence_count": 1,
+        "phenomenon": "灰度集群 ConfigMap 与镜像标签不一致",
+        "thinking_root_cause": "发布前未核对目标命名空间 ConfigMap",
+    }
+    sess = SessionRecord(
+        session_key="codex:batch-match",
+        client="codex",
+        session_id="batch-match",
+        title="排查灰度集群 ConfigMap 环境变量漂移",
+        project="demo",
+        workspace="/work/demo",
+    )
+    selected = select_relevant_observations(
+        pool,
+        [(sess, "排查灰度集群 ConfigMap 与镜像标签不一致导致的环境变量漂移")],
+        limit=30,
+    )
+    assert len(selected) == 30
+    assert any(obs["root_cause_key"] == "k8s-rollout-env-drift" for obs in selected)

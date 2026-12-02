@@ -108,19 +108,131 @@ def qualifies_for_promotion(severity_grade: str, occurrence_count: int) -> bool:
     return severity_grade == "yellow_caught" and occurrence_count >= 3
 
 
+def _active_rule_root_cause_keys(db: FlywheelDB) -> set[str]:
+    """Return normalized root_cause_keys already backed by a non-retired rule."""
+    return {
+        str(rule.root_cause_key).strip()
+        for rule in db.list_rules()
+        if rule.root_cause_key and rule.status.value != "retired"
+    }
+
+
+def _observation_tokens(text: str) -> set[str]:
+    """Extract lowercase ASCII tokens (len>=3) and CJK 2-grams for lightweight matching."""
+    lower = (text or "").lower()
+    tokens: set[str] = {
+        tok
+        for tok in re.findall(r"[a-z0-9][a-z0-9_-]{2,}", lower)
+        if len(tok) >= 3
+    }
+    for run in re.findall(r"[\u4e00-\u9fff]{2,}", lower):
+        if len(run) <= 2:
+            tokens.add(run)
+        else:
+            for idx in range(len(run) - 1):
+                tokens.add(run[idx : idx + 2])
+    return tokens
+
+
+def select_relevant_observations(
+    observations: list[dict[str, Any]],
+    admitted: list[tuple[SessionRecord, str]],
+    *,
+    existing_rule_keys: set[str] | None = None,
+    limit: int = 30,
+    priority_reserve: int = 8,
+) -> list[dict[str, Any]]:
+    """Rank observing mistakes for P02 key reuse: batch relevance first, plus high-priority reserve.
+
+    Keeps the total list within ``limit`` (the prompt's compact 30-item cap) while avoiding
+    blind DB-order truncation of a large observing pool:
+    1. Excludes any observation whose ``root_cause_key`` is already covered by an active rule.
+    2. Computes token overlap between the admitted sessions and each observation's key/title/
+       phenomenon/root-cause fields (read-only; only the 4 compact fields enter the prompt later).
+    3. Reserves up to ``priority_reserve`` slots for highest-severity/recurring observations
+       (``red_silent`` or ``occurrence_count >= 2``) ordered by batch relevance then priority,
+       and fills the remaining slots strictly by batch relevance then recency/count.
+    """
+    if not observations or limit <= 0:
+        return []
+    blocked_keys = existing_rule_keys or set()
+    pool = [
+        obs
+        for obs in observations
+        if str(obs.get("root_cause_key") or "").strip()
+        and str(obs.get("root_cause_key") or "").strip() not in blocked_keys
+    ]
+    if len(pool) <= limit:
+        return pool
+
+    batch_chunks: list[str] = []
+    for sess, text in admitted:
+        batch_chunks.append(sess.title or "")
+        batch_chunks.append(sess.project or "")
+        batch_chunks.append(sess.workspace or "")
+        batch_chunks.append((text or "")[:4000])
+    batch_tokens = _observation_tokens("\n".join(batch_chunks))
+
+    scored: list[tuple[int, int, int, int, dict[str, Any]]] = []
+    for idx, obs in enumerate(pool):
+        obs_text = " ".join(
+            [
+                str(obs.get("root_cause_key") or "").replace("-", " "),
+                str(obs.get("title") or ""),
+                str(obs.get("phenomenon") or "")[:200],
+                str(obs.get("thinking_root_cause") or "")[:200],
+            ]
+        )
+        overlap = len(batch_tokens & _observation_tokens(obs_text)) if batch_tokens else 0
+        grade = str(obs.get("severity_grade") or "yellow_caught")
+        sev_rank = SEVERITY_RANK.get(grade, 1)
+        occ = max(1, int(obs.get("occurrence_count") or 1))
+        scored.append((overlap, sev_rank, occ, -idx, obs))
+
+    selected: list[dict[str, Any]] = []
+    selected_keys: set[str] = set()
+
+    # Reserve top slots for high-priority (red_silent / recurring) observations,
+    # preferring ones relevant to the current batch.
+    high_priority = [
+        row for row in scored if row[1] >= 3 or row[2] >= 2
+    ]
+    high_priority.sort(key=lambda r: (r[0] > 0, r[0], r[1], r[2], r[3]), reverse=True)
+    for row in high_priority[: max(0, min(priority_reserve, limit))]:
+        key = str(row[4].get("root_cause_key") or "")
+        if key not in selected_keys:
+            selected.append(row[4])
+            selected_keys.add(key)
+
+    # Fill the remaining slots strictly by batch token overlap, then severity/occurrence/recency.
+    remaining = [
+        row for row in scored if str(row[4].get("root_cause_key") or "") not in selected_keys
+    ]
+    remaining.sort(key=lambda r: (r[0], r[1], r[2], r[3]), reverse=True)
+    for row in remaining:
+        if len(selected) >= limit:
+            break
+        key = str(row[4].get("root_cause_key") or "")
+        selected.append(row[4])
+        selected_keys.add(key)
+    return selected
+
+
 def eligible_promotions(db: FlywheelDB, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The mistakes that may become rules this batch — computed without writing anything.
 
     Two sources: the observations already in the pool that qualify, and the mistakes this
     review found whose *projected* occurrence count qualifies them (the count they would
-    reach once P04 persists them).
+    reach once P04 persists them). Any ``root_cause_key`` already backed by a non-retired
+    rule is excluded so ghost observing rows never re-enter promotion.
     """
     eligible: list[dict[str, Any]] = []
     seen: set[str] = set()
+    active_rule_keys = _active_rule_root_cause_keys(db)
 
     for obs in db.list_mistake_observations(status="observing", limit=200):
         key = str(obs.get("root_cause_key") or "")
-        if not key or key in seen:
+        if not key or key in seen or key in active_rule_keys:
             continue
         if not qualifies_for_promotion(
             str(obs.get("severity_grade") or ""), int(obs.get("occurrence_count") or 1)
@@ -131,7 +243,7 @@ def eligible_promotions(db: FlywheelDB, candidates: list[dict[str, Any]]) -> lis
 
     for candidate in candidates:
         key = candidate["root_cause_key"]
-        if key in seen:
+        if key in seen or key in active_rule_keys:
             continue
         existing = db.get_mistake_observation_by_root_cause_key(key)
         if existing and str(existing.get("status")) != "observing":

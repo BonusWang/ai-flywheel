@@ -342,14 +342,51 @@ class SessionAdapter:
         admitted = 0
         skipped = 0
         reason_counts: dict[str, int] = {}
+        triage_cfg_sig = (
+            f"{triage_cfg.min_chars}:{triage_cfg.gray_workspace_min_chars}:"
+            f"{triage_cfg.min_turns}:{len(triage_cfg.exclude_filename_prefixes)}:"
+            f"{len(triage_cfg.exclude_content_prefixes)}:{len(triage_cfg.controlled_write_markers)}"
+        )
 
         for sess in pending:
+            meta = dict(sess.metadata) if isinstance(sess.metadata, dict) else {}
+            has_open_retro = sess.session_key in retro_keys
+            triage_file_stamp: tuple[int, int] | None = None
+            if not sess.content and sess.transcript_path:
+                try:
+                    st = Path(sess.transcript_path).stat()
+                    triage_file_stamp = (int(st.st_mtime_ns), int(st.st_size))
+                except OSError:
+                    triage_file_stamp = None
+            triage_content_len = len(sess.content) if sess.content else None
+
+            # Skip re-reading and re-triaging an already-admitted session whose
+            # transcript/content, retro flag, and triage config signature are unchanged.
+            if (
+                meta.get("triage_status") == "admitted"
+                and meta.get("triage_cfg_sig") == triage_cfg_sig
+                and meta.get("triage_has_open_retro") is has_open_retro
+                and (
+                    (
+                        triage_file_stamp is not None
+                        and meta.get("triage_mtime_ns") == triage_file_stamp[0]
+                        and meta.get("triage_size") == triage_file_stamp[1]
+                    )
+                    or (
+                        triage_content_len is not None
+                        and meta.get("triage_content_len") == triage_content_len
+                    )
+                )
+            ):
+                admitted += 1
+                continue
+
             text = self.load_session_text(sess, max_chars=_TRIAGE_EXCERPT_CHARS)
             res = triage_fn(
                 sess,
                 text,
                 triage_cfg,
-                has_open_retro=(sess.session_key in retro_keys),
+                has_open_retro=has_open_retro,
             )
             if res.get("reason") == "controlled_write_dispatch" and len(text) >= _TRIAGE_EXCERPT_CHARS:
                 # The excerpt may end before a later question. Whether anything follows
@@ -359,14 +396,13 @@ class SessionAdapter:
                     sess,
                     self.load_session_text(sess, max_chars=_FULL_TRANSCRIPT_CHARS),
                     triage_cfg,
-                    has_open_retro=(sess.session_key in retro_keys),
+                    has_open_retro=has_open_retro,
                 )
             discovered_ws = res.get("workspace") or ""
             changed = False
             if discovered_ws and not sess.workspace:
                 sess.workspace = discovered_ws
                 changed = True
-            meta = dict(sess.metadata) if isinstance(sess.metadata, dict) else {}
             if not res["admit"]:
                 sess.status = SessionStatus.ARCHIVED
                 meta["triage_status"] = "skipped"
@@ -378,10 +414,34 @@ class SessionAdapter:
                 reason_counts[bucket] = reason_counts.get(bucket, 0) + 1
             else:
                 admitted += 1
-                if meta.get("triage_tier") != res["tier"] or changed:
+                stamp_changed = (
+                    meta.get("triage_status") != "admitted"
+                    or meta.get("triage_tier") != res["tier"]
+                    or meta.get("triage_cfg_sig") != triage_cfg_sig
+                    or meta.get("triage_has_open_retro") is not has_open_retro
+                    or (
+                        triage_file_stamp is not None
+                        and (
+                            meta.get("triage_mtime_ns") != triage_file_stamp[0]
+                            or meta.get("triage_size") != triage_file_stamp[1]
+                        )
+                    )
+                    or (
+                        triage_content_len is not None
+                        and meta.get("triage_content_len") != triage_content_len
+                    )
+                )
+                if stamp_changed or changed:
                     meta["triage_status"] = "admitted"
                     meta["triage_tier"] = res["tier"]
                     meta["triage_reason"] = res["reason"]
+                    meta["triage_cfg_sig"] = triage_cfg_sig
+                    meta["triage_has_open_retro"] = has_open_retro
+                    if triage_file_stamp is not None:
+                        meta["triage_mtime_ns"] = triage_file_stamp[0]
+                        meta["triage_size"] = triage_file_stamp[1]
+                    if triage_content_len is not None:
+                        meta["triage_content_len"] = triage_content_len
                     sess.metadata = meta
                     self.db.upsert_session(sess)
 

@@ -441,9 +441,13 @@ def triage_session(
             "workspace": workspace,
         }
 
-    # 7. Check min_chars for regular sessions
-    if char_len < cfg.min_chars and not has_open_retro:
-        reason = f"too_short_or_empty ({char_len}<{cfg.min_chars})"
+    # 7. Check min_chars for regular sessions.
+    # An open retro still lowers the threshold below min_chars, but never below a
+    # hard stub floor so tiny <150-char fragments cannot hijack P1_SIGNAL slots.
+    retro_min_chars = min(150, cfg.min_chars)
+    if char_len < retro_min_chars or (char_len < cfg.min_chars and not has_open_retro):
+        threshold = retro_min_chars if has_open_retro else cfg.min_chars
+        reason = f"too_short_or_empty ({char_len}<{threshold})"
         return {
             "admit": False,
             "tier": "skipped",
