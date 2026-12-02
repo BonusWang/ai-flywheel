@@ -15,9 +15,12 @@ re-triage sweeps live in :mod:`ai_flywheel.core.queue_reconcile`;
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
+import threading
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -118,6 +121,19 @@ class DistillQueueService(QueueReconcileMixin, QueueHandDistilledMixin):
         self.db = db
         self.sessions = sessions
         self.broker = broker
+        self._session_locks_guard = threading.Lock()
+        self._session_locks: dict[str, threading.RLock] = {}
+
+    @contextlib.contextmanager
+    def _session_lock(self, session_key: str) -> Iterator[None]:
+        """Serialize queue mutations for the same session_key across worker threads."""
+        with self._session_locks_guard:
+            lock = self._session_locks.get(session_key)
+            if lock is None:
+                lock = threading.RLock()
+                self._session_locks[session_key] = lock
+        with lock:
+            yield
 
     # ---------------- shared helpers ----------------
 
@@ -265,9 +281,17 @@ class DistillQueueService(QueueReconcileMixin, QueueHandDistilledMixin):
             saved.append(stored)
         return saved
 
-    def _supersede_queued_items(self, session_key: str, *, actor: str) -> list[DistillQueueItem]:
+    def _supersede_queued_items(
+        self,
+        session_key: str,
+        *,
+        actor: str,
+        before_revision: int | None = None,
+    ) -> list[DistillQueueItem]:
         superseded: list[DistillQueueItem] = []
         for item in self.db.list_session_queue_items(session_key, statuses=[QueueStatus.QUEUED]):
+            if before_revision is not None and item.revision >= before_revision:
+                continue
             updated = self._transition(
                 item,
                 QueueStatus.EXCLUDED,
@@ -489,6 +513,58 @@ class DistillQueueService(QueueReconcileMixin, QueueHandDistilledMixin):
         so the session is queued for its rules, mistakes and dissents only.
         """
         if session is not None:
+            lock_key = session.session_key
+        else:
+            client_name = (client or "generic").strip() or "generic"
+            sid = (session_id or "").strip()
+            if not sid:
+                return []
+            lock_key = f"{client_name}:{sid}"
+        with self._session_lock(lock_key):
+            return self._on_explicit_enqueue_locked(
+                session,
+                client=client,
+                session_id=session_id,
+                title=title,
+                project=project,
+                workspace=workspace,
+                transcript_path=transcript_path,
+                summary=summary,
+                content=content,
+                tags=tags,
+                focus_note=focus_note,
+                channel=channel,
+                actor=actor,
+                force=force,
+                priority=priority,
+                structured_brief=structured_brief,
+                distill_mode=distill_mode,
+                hand_distilled_paths=hand_distilled_paths,
+            )
+
+    def _on_explicit_enqueue_locked(
+        self,
+        session: SessionRecord | None = None,
+        *,
+        client: str = "",
+        session_id: str = "",
+        title: str = "",
+        project: str = "generic",
+        workspace: str = "",
+        transcript_path: str | None = None,
+        summary: str | None = None,
+        content: str | None = None,
+        tags: list[str] | None = None,
+        focus_note: str = "",
+        channel: IngressChannel = IngressChannel.MCP_EXPLICIT,
+        actor: str = "mcp",
+        force: bool = True,
+        priority: str = "P0_CORE",
+        structured_brief: dict[str, Any] | None = None,
+        distill_mode: str = "",
+        hand_distilled_paths: list[str] | None = None,
+    ) -> list[DistillQueueItem]:
+        if session is not None:
             record = session.model_copy(deep=True)
         else:
             client_name = (client or "generic").strip() or "generic"
@@ -576,8 +652,10 @@ class DistillQueueService(QueueReconcileMixin, QueueHandDistilledMixin):
                 )
             return active
 
-        superseded = self._supersede_queued_items(stored.session_key, actor=actor)
         revision = self.db.get_latest_queue_revision(stored.session_key) + 1
+        superseded = self._supersede_queued_items(
+            stored.session_key, actor=actor, before_revision=revision
+        )
         prepared = prepare_queue_chunks(text, from_turn=0, max_item_chars=self.max_item_chars)
         governance = mode == DISTILL_MODE_GOVERNANCE_ONLY
         items = self._build_chunk_items(
@@ -683,6 +761,46 @@ class DistillQueueService(QueueReconcileMixin, QueueHandDistilledMixin):
             return {"action": "skipped", "reason_code": QUIET_WINDOW_ACTIVE, "items": []}
 
         skey = f"{client_name}:{sid}"
+        with self._session_lock(skey):
+            return self._on_archive_locked(
+                skey=skey,
+                client_name=client_name,
+                sid=sid,
+                meta=meta,
+                title=title,
+                project=project,
+                workspace=workspace,
+                transcript_path=transcript_path,
+                summary=summary,
+                content=content,
+                tags=tags,
+                channel=channel,
+                actor=actor,
+                source_path=source_path,
+                parent_session_key=parent_session_key,
+                is_subagent=is_subagent,
+            )
+
+    def _on_archive_locked(
+        self,
+        *,
+        skey: str,
+        client_name: str,
+        sid: str,
+        meta: dict[str, Any],
+        title: str,
+        project: str,
+        workspace: str,
+        transcript_path: str | None,
+        summary: str | None,
+        content: str | None,
+        tags: list[str] | None,
+        channel: IngressChannel,
+        actor: str,
+        source_path: str | None,
+        parent_session_key: str,
+        is_subagent: bool,
+    ) -> dict[str, Any]:
         existing = self.db.get_session(skey)
         resolved_title = derive_readable_title(
             client_name,
@@ -792,8 +910,8 @@ class DistillQueueService(QueueReconcileMixin, QueueHandDistilledMixin):
                 self.cfg.sessions.triage,
                 has_open_retro=open_retro,
             )
-        superseded = self._supersede_queued_items(skey, actor=actor)
         revision = self.db.get_latest_queue_revision(skey) + 1
+        superseded = self._supersede_queued_items(skey, actor=actor, before_revision=revision)
         if not triage["admit"]:
             reason_code = triage.get("reason_code") or map_triage_reason_code(
                 triage.get("reason", "")
@@ -895,16 +1013,53 @@ class DistillQueueService(QueueReconcileMixin, QueueHandDistilledMixin):
         items = self.db.list_session_queue_items(session.session_key)
         if not items:
             return False
+        has_live_active = False
         for item in items:
-            if item.status in {QueueStatus.QUEUED, QueueStatus.PROCESSING} and self._item_represents(
-                item, content_hash
-            ):
-                return True
+            if item.status in {QueueStatus.QUEUED, QueueStatus.PROCESSING}:
+                if (
+                    item.source_path
+                    and item.ingress_channel is IngressChannel.CODEX_ARCHIVE
+                    and not Path(item.source_path).exists()
+                ):
+                    return False
+                has_live_active = True
+                if self._item_represents(item, content_hash):
+                    return True
         newest_revision = items[0].revision
         newest = [item for item in items if item.revision == newest_revision]
-        if not newest or any(not self._item_represents(item, content_hash) for item in newest):
-            return False
-        return total_turns <= max(item.consumed_to_turn for item in newest)
+        newest_is_withdrawn = bool(newest) and all(
+            item.status is QueueStatus.WITHDRAWN for item in newest
+        )
+        if (
+            newest
+            and not newest_is_withdrawn
+            and all(self._item_represents(item, content_hash) for item in newest)
+        ):
+            if total_turns <= max(item.consumed_to_turn for item in newest):
+                return True
+        # Historical non-withdrawn snapshots already recorded under this session_key
+        # prevent ping-pong when sibling archive files share one canonical_session_id,
+        # without suppressing re-enqueue when a superseding active file disappears or
+        # an unarchived session is re-archived unchanged.
+        by_revision: dict[int, list[DistillQueueItem]] = {}
+        for item in items:
+            if item.revision == newest_revision or item.status is QueueStatus.WITHDRAWN:
+                continue
+            if (
+                item.status is QueueStatus.EXCLUDED
+                and item.exclude_reason_code == "SUPERSEDED"
+                and not has_live_active
+            ):
+                continue
+            by_revision.setdefault(item.revision, []).append(item)
+        for rev_items in by_revision.values():
+            if (
+                len(rev_items) == rev_items[0].chunk_total
+                and all(self._item_represents(item, content_hash) for item in rev_items)
+                and total_turns <= max(item.consumed_to_turn for item in rev_items)
+            ):
+                return True
+        return False
 
     def _exclude_for_opt_out(
         self,
@@ -980,18 +1135,19 @@ class DistillQueueService(QueueReconcileMixin, QueueHandDistilledMixin):
         key = (session_key or "").strip()
         if not key:
             return []
-        withdrawn: list[DistillQueueItem] = []
-        for item in self.db.list_session_queue_items(key, statuses=[QueueStatus.QUEUED]):
-            updated = self._transition(
-                item,
-                QueueStatus.WITHDRAWN,
-                reason_code=reason_code,
-                actor=actor,
-                summary=detail or "queue item withdrawn",
-            )
-            if updated is not None:
-                withdrawn.append(updated)
-        return withdrawn
+        with self._session_lock(key):
+            withdrawn: list[DistillQueueItem] = []
+            for item in self.db.list_session_queue_items(key, statuses=[QueueStatus.QUEUED]):
+                updated = self._transition(
+                    item,
+                    QueueStatus.WITHDRAWN,
+                    reason_code=reason_code,
+                    actor=actor,
+                    summary=detail or "queue item withdrawn",
+                )
+                if updated is not None:
+                    withdrawn.append(updated)
+            return withdrawn
 
     # ---------------- ingress 4: opt-out ----------------
 

@@ -3050,3 +3050,250 @@ async def test_the_mcp_surface_and_the_dictionary_know_the_new_intents(tmp_path:
 
     labels = {item.code: item.label_zh for item in rt.db.list_dicts(dict_type="exclude_reason")}
     assert labels["HAND_DISTILLED_SKIP"] == "客户端已手工沉淀"
+
+
+def test_codex_archive_reconcile_deduplicates_sibling_files_without_ping_pong(tmp_path: Path):
+    """同一 canonical_session_id 存在多个分叉归档文件时，只取最完整副本，多轮对账零 ping-pong。"""
+    rt = _runtime(tmp_path)
+    archive = tmp_path / "archived_sessions"
+    archive.mkdir()
+    rt.cfg.sessions.codex_archive_sources = [
+        ScanSourceConfig(client="codex", path=str(archive))
+    ]
+
+    shared_id = "01a212ed-8f8f-7ce3-9de5-be7753b4722e"
+    branch_id = "01a212ed-e863-7b23-aab2-2a155101b0e0"
+    short_file = archive / f"rollout-2026-11-25T21-38-08-{shared_id}.jsonl"
+    long_file = archive / f"rollout-2026-11-25T21-38-31-{shared_id}_{branch_id}.jsonl"
+
+    meta_line = json.dumps({"type": "session_meta", "payload": {"id": shared_id, "cwd": "/repo/demo"}})
+    short_file.write_text(
+        "\n".join([meta_line, json.dumps({"role": "user", "content": "ok"})]) + "\n",
+        encoding="utf-8",
+    )
+    long_file.write_text(
+        "\n".join(
+            [
+                meta_line,
+                json.dumps({"role": "user", "content": "排查超时根因，需要定位阻塞连接池与写锁。"}),
+                json.dumps({"role": "assistant", "content": "已完成根因定位与修复，并通过回归验证。"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    first = rt.queue.reconcile_codex_archives()
+    assert first["scanned"] == 2
+    assert first["enqueued"] + first["excluded"] == 1
+    assert first["unchanged"] == 1
+    items_after_first = rt.db.list_session_queue_items(f"codex:{shared_id}")
+    assert len(items_after_first) == 1
+    assert items_after_first[0].source_path == str(long_file)
+
+    # Repeated passes must stay completely unchanged (no revision ping-pong).
+    for _ in range(3):
+        rep = rt.queue.reconcile_codex_archives()
+        assert rep["scanned"] == 2
+        assert rep["enqueued"] == 0
+        assert rep["excluded"] == 0
+        assert rep["unchanged"] == 2
+    assert len(rt.db.list_session_queue_items(f"codex:{shared_id}")) == 1
+
+    # Direct on_archive ping-pong defense: even if two distinct snapshots arrive alternately
+    # outside reconcile_codex_archives, once both hashes exist in history, repeated alternating
+    # calls converge and stop adding new revisions (no infinite ping-pong).
+    res_short = rt.queue.on_archive(
+        "codex",
+        shared_id,
+        transcript_path=str(short_file),
+        source_path=str(short_file),
+        channel=IngressChannel.CODEX_ARCHIVE,
+        actor="archive_sync",
+    )
+    assert res_short["action"] in {"excluded", "enqueued"}
+    # Long file may re-enqueue once to restore the active item superseded by short_file,
+    # after which both short_file and long_file converge to `unchanged` permanently.
+    rt.queue.on_archive(
+        "codex",
+        shared_id,
+        transcript_path=str(long_file),
+        source_path=str(long_file),
+        channel=IngressChannel.CODEX_ARCHIVE,
+        actor="archive_sync",
+    )
+    settled_count = len(rt.db.list_session_queue_items(f"codex:{shared_id}"))
+    for _ in range(3):
+        assert (
+            rt.queue.on_archive(
+                "codex",
+                shared_id,
+                transcript_path=str(short_file),
+                source_path=str(short_file),
+                channel=IngressChannel.CODEX_ARCHIVE,
+                actor="archive_sync",
+            )["action"]
+            == "unchanged"
+        )
+        assert (
+            rt.queue.on_archive(
+                "codex",
+                shared_id,
+                transcript_path=str(long_file),
+                source_path=str(long_file),
+                channel=IngressChannel.CODEX_ARCHIVE,
+                actor="archive_sync",
+            )["action"]
+            == "unchanged"
+        )
+    assert len(rt.db.list_session_queue_items(f"codex:{shared_id}")) == settled_count
+
+
+def test_codex_archive_re_enqueues_surviving_sibling_when_superseding_file_disappears(
+    tmp_path: Path,
+):
+    """P0 回归：A 入队 -> B 更大覆盖 A（A=SUPERSEDED）-> 删 B 留 A -> 下一轮撤回 B 并重新入队 A。"""
+    rt = _runtime(tmp_path)
+    archive = tmp_path / "archived_sessions"
+    archive.mkdir()
+    rt.cfg.sessions.codex_archive_sources = [
+        ScanSourceConfig(client="codex", path=str(archive))
+    ]
+
+    shared_id = "01a21331-bf25-7902-94de-0ceb43678211"
+    branch_id = "01a21332-4bc0-7bc2-9d18-d1c3aadd0b93"
+    file_a = archive / f"rollout-2026-11-25T22-52-38-{shared_id}.jsonl"
+    file_b = archive / f"rollout-2026-11-25T22-53-13-{shared_id}_{branch_id}.jsonl"
+    meta_line = json.dumps({"type": "session_meta", "payload": {"id": shared_id, "cwd": "/repo/demo"}})
+
+    # 1. Only file A exists -> enqueued as rev 1
+    file_a.write_text(
+        "\n".join(
+            [
+                meta_line,
+                json.dumps({"role": "user", "content": "排查部署时数据库连接池超时报错的根因。"}),
+                json.dumps({"role": "assistant", "content": "已核对连接池配置上限，完成修复并验证通过。"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    r1 = rt.queue.reconcile_codex_archives()
+    assert r1["enqueued"] == 1
+    q1 = rt.db.list_session_queue_items(f"codex:{shared_id}", statuses=[QueueStatus.QUEUED])
+    assert len(q1) == 1 and q1[0].source_path == str(file_a)
+
+    # 2. Larger sibling B arrives -> enqueued as rev 2, rev 1 becomes SUPERSEDED
+    file_b.write_text(
+        "\n".join(
+            [
+                meta_line,
+                json.dumps({"role": "user", "content": "排查部署时数据库连接池超时报错的根因。"}),
+                json.dumps({"role": "assistant", "content": "已核对连接池配置上限，完成修复并验证通过。"}),
+                json.dumps({"role": "user", "content": "补充检查网关超时配置是否同步调整。"}),
+                json.dumps({"role": "assistant", "content": "网关与连接池超时对齐，最终全链路验收通过。"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    r2 = rt.queue.reconcile_codex_archives()
+    assert r2["enqueued"] == 1
+    q2 = rt.db.list_session_queue_items(f"codex:{shared_id}", statuses=[QueueStatus.QUEUED])
+    assert len(q2) == 1 and q2[0].source_path == str(file_b)
+
+    # 3. Superseding file B disappears while A remains -> B withdrawn and A re-enqueued
+    file_b.unlink()
+    r3 = rt.queue.reconcile_codex_archives()
+    assert r3["withdrawn"] == 1
+    assert r3["enqueued"] == 1
+    q3 = rt.db.list_session_queue_items(f"codex:{shared_id}", statuses=[QueueStatus.QUEUED])
+    assert len(q3) == 1
+    assert q3[0].source_path == str(file_a)
+    assert q3[0].revision == 3
+
+
+def test_codex_archive_re_enqueues_unchanged_file_after_unarchive_and_identical_hash_sibling(
+    tmp_path: Path,
+):
+    """P1 回归：文件移出撤回后原样移回须重新入队；同哈希 A/B 删 A 留 B 须撤回 A 并以 B 入队。"""
+    rt = _runtime(tmp_path)
+    active = tmp_path / "active_sessions"
+    archive = tmp_path / "archived_sessions"
+    active.mkdir()
+    archive.mkdir()
+    rt.cfg.sessions.codex_archive_sources = [
+        ScanSourceConfig(client="codex", path=str(archive))
+    ]
+
+    sid = "01a21700-3c13-77f2-8f1f-e1d4194254ec"
+    meta_line = json.dumps({"type": "session_meta", "payload": {"id": sid, "cwd": "/repo/demo"}})
+    content = (
+        "\n".join(
+            [
+                meta_line,
+                json.dumps({"role": "user", "content": "排查网关超时报错，定位代理连接池阻塞原因。"}),
+                json.dumps({"role": "assistant", "content": "调整上限并补回归测试，部署验证通过。"}),
+            ]
+        )
+        + "\n"
+    )
+
+    # Part A: archive -> unarchive (WITHDRAWN) -> re-archive identical content -> re-enqueued
+    f1 = archive / f"rollout-2026-11-25T20-00-00-{sid}.jsonl"
+    f1.write_text(content, encoding="utf-8")
+    assert rt.queue.reconcile_codex_archives()["enqueued"] == 1
+    shutil.move(str(f1), str(active / f1.name))
+    assert rt.queue.reconcile_codex_archives()["withdrawn"] == 1
+    assert rt.db.list_session_queue_items(f"codex:{sid}", statuses=[QueueStatus.QUEUED]) == []
+
+    shutil.move(str(active / f1.name), str(f1))
+    re_rep = rt.queue.reconcile_codex_archives()
+    assert re_rep["enqueued"] == 1
+    queued = rt.db.list_session_queue_items(f"codex:{sid}", statuses=[QueueStatus.QUEUED])
+    assert len(queued) == 1 and queued[0].source_path == str(f1)
+
+    # Part B: identical-hash sibling f2 added, then active f1 deleted -> f2 takes over cleanly
+    f2 = archive / f"rollout-2026-11-25T20-01-00-{sid}_01a21700-aaaa-77f2-8f1f-e1d4194254ec.jsonl"
+    f2.write_text(content, encoding="utf-8")
+    f1.unlink()
+    takeover = rt.queue.reconcile_codex_archives()
+    assert takeover["withdrawn"] == 1
+    assert takeover["enqueued"] == 1
+    queued_after = rt.db.list_session_queue_items(f"codex:{sid}", statuses=[QueueStatus.QUEUED])
+    assert len(queued_after) == 1 and queued_after[0].source_path == str(f2)
+
+
+def test_queue_service_serializes_concurrent_enqueues_for_same_session(tmp_path: Path):
+    """P1 回归：同一 session_key 并发入队/归档不得触发 IntegrityError 或丢失唯一活跃 QUEUED 版本。"""
+    import concurrent.futures
+
+    rt = _runtime(tmp_path)
+    errors: list[Exception] = []
+
+    def _worker(idx: int) -> None:
+        try:
+            rt.queue.on_explicit_enqueue(
+                client="codex",
+                session_id="race-session-1",
+                title="并发测试",
+                project="demo",
+                content=(
+                    f"用户：排查第 {idx} 次并发入队报错，定位锁竞争。\n"
+                    f"助手：已完成第 {idx} 轮修复并验证通过。"
+                ),
+                actor=f"worker-{idx}",
+            )
+        except Exception as exc:  # pragma: no cover - asserted empty below
+            errors.append(exc)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+        list(ex.map(_worker, range(12)))
+
+    assert errors == []
+    queued = rt.db.list_session_queue_items("codex:race-session-1", statuses=[QueueStatus.QUEUED])
+    assert len(queued) == 1
+    all_items = rt.db.list_session_queue_items("codex:race-session-1")
+    revisions = [item.revision for item in all_items]
+    assert len(revisions) == len(set(revisions))
+    assert queued[0].revision == max(revisions)

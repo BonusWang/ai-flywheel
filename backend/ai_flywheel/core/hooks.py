@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+import time
 from typing import TYPE_CHECKING, Any
 
 from ai_flywheel.core.retro_advisory import is_benign_tool, is_text_edit_tool
@@ -42,15 +44,51 @@ READONLY_CMD_PREFIXES = (
 )
 
 
+RETRY_COUNTER_TTL_SECONDS = 3600.0
+RETRY_COUNTER_MAX_ENTRIES = 4096
+
+
 class ThinHookProcessor:
-    """Stateless fail-open hook receiver for Codex and Claude Code thin forwarders.
+    """Fail-open hook receiver for Codex and Claude Code thin forwarders.
 
     All methodology, retry-breaker, and registration logic stays inside ai-flywheel;
-    client hooks remain 5-line forwarders with zero business rules.
+    client hooks remain minimal HTTP forwarders with zero business rules.
+    PreToolUse retry counters are kept in a bounded process-local TTL cache to avoid
+    SQLite write-lock contention on the hot path.
     """
 
     def __init__(self, runtime: FlywheelRuntime) -> None:
         self.runtime = runtime
+        self._retry_lock = threading.Lock()
+        self._retry_counters: dict[str, tuple[int, float]] = {}
+
+    def _prune_retry_counters_locked(self, now: float) -> None:
+        cutoff = now - RETRY_COUNTER_TTL_SECONDS
+        expired = [k for k, (_, ts) in self._retry_counters.items() if ts < cutoff]
+        for k in expired:
+            self._retry_counters.pop(k, None)
+        while len(self._retry_counters) >= RETRY_COUNTER_MAX_ENTRIES:
+            oldest_key = min(self._retry_counters, key=lambda k: self._retry_counters[k][1])
+            self._retry_counters.pop(oldest_key, None)
+
+    def _bump_retry_counter(self, counter_key: str) -> int:
+        now = time.monotonic()
+        with self._retry_lock:
+            existing = self._retry_counters.get(counter_key)
+            if existing is not None and (now - existing[1]) <= RETRY_COUNTER_TTL_SECONDS:
+                count = existing[0] + 1
+            else:
+                if len(self._retry_counters) >= RETRY_COUNTER_MAX_ENTRIES:
+                    self._prune_retry_counters_locked(now)
+                count = 1
+            self._retry_counters[counter_key] = (count, now)
+            return count
+
+    def retry_counter_size(self) -> int:
+        now = time.monotonic()
+        cutoff = now - RETRY_COUNTER_TTL_SECONDS
+        with self._retry_lock:
+            return sum(1 for _, ts in self._retry_counters.values() if ts >= cutoff)
 
     def handle(self, client: str, payload: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -176,7 +214,7 @@ class ThinHookProcessor:
             alert_at = int(breaker.get("alert_at_attempt", 3))
             fp = canonical_hash({"tool": tool_name, "input": input_str[:500]})[:16]
             counter_key = f"{client}:{session_id}:{turn_id}:{tool_name}:{fp}"
-            count = self.runtime.db.bump_retry_counter(counter_key)
+            count = self._bump_retry_counter(counter_key)
             if count >= alert_at:
                 msg = (
                     f"同一工具 `{tool_name}` 相同输入在本轮已连续尝试 {count} 次，"

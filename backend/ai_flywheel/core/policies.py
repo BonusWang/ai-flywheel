@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import copy
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -7,6 +10,8 @@ import yaml
 
 from ai_flywheel.config import FlywheelConfig, deep_merge
 from ai_flywheel.storage.db import FlywheelDB
+
+UI_OVERRIDE_CACHE_TTL_SECONDS = 5.0
 
 
 class PolicyEngine:
@@ -21,12 +26,46 @@ class PolicyEngine:
     def __init__(self, cfg: FlywheelConfig, db: FlywheelDB) -> None:
         self.cfg = cfg
         self.db = db
+        self._cache_lock = threading.Lock()
+        self._yaml_cache: dict[Path, tuple[int, int, dict[str, Any]]] = {}
+        self._ui_overrides_cache: tuple[float, dict[str, dict[str, Any]]] | None = None
+        self._ui_override_gen = 0
 
     def _load_yaml_if_exists(self, path: Path) -> dict[str, Any]:
-        if not path.exists():
+        try:
+            st = path.stat()
+        except OSError:
+            with self._cache_lock:
+                self._yaml_cache.pop(path, None)
             return {}
+        sig = (st.st_mtime_ns, st.st_size)
+        with self._cache_lock:
+            cached = self._yaml_cache.get(path)
+            if cached is not None and cached[0] == sig[0] and cached[1] == sig[1]:
+                return copy.deepcopy(cached[2])
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
+        parsed = data if isinstance(data, dict) else {}
+        with self._cache_lock:
+            self._yaml_cache[path] = (sig[0], sig[1], parsed)
+        return copy.deepcopy(parsed)
+
+    def _get_ui_overrides(self) -> dict[str, dict[str, Any]]:
+        now = time.monotonic()
+        with self._cache_lock:
+            cached = self._ui_overrides_cache
+            if cached is not None and (now - cached[0]) < UI_OVERRIDE_CACHE_TTL_SECONDS:
+                return copy.deepcopy(cached[1])
+            gen = self._ui_override_gen
+        overrides = self.db.get_policy_overrides()
+        with self._cache_lock:
+            if self._ui_override_gen == gen:
+                self._ui_overrides_cache = (time.monotonic(), overrides)
+        return copy.deepcopy(overrides)
+
+    def invalidate_cache(self) -> None:
+        with self._cache_lock:
+            self._ui_override_gen += 1
+            self._ui_overrides_cache = None
 
     def load_site_profile(self) -> dict[str, Any]:
         base = self._load_yaml_if_exists(self.cfg.default_profile_path / "site.yaml")
@@ -66,7 +105,7 @@ class PolicyEngine:
                     doc["_source"] = "profile_override"
                     policies[pid] = doc
 
-        ui_overrides = self.db.get_policy_overrides()
+        ui_overrides = self._get_ui_overrides()
         for pid, ov in ui_overrides.items():
             if pid in policies:
                 policies[pid] = deep_merge(policies[pid], ov)
@@ -86,10 +125,12 @@ class PolicyEngine:
         merged = deep_merge({k: v for k, v in current.items() if not k.startswith("_")}, cleaned)
         merged["policy_id"] = policy_id
         self.db.save_policy_override(policy_id, merged)
+        self.invalidate_cache()
         return self.get_policy(policy_id)  # type: ignore[return-value]
 
     def reset_policy(self, policy_id: str) -> dict[str, Any] | None:
         self.db.delete_policy_override(policy_id)
+        self.invalidate_cache()
         return self.get_policy(policy_id)
 
     def determine_anti_laziness_mode(self, task: str, requested_mode: str | None = None) -> str:

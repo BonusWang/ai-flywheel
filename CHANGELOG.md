@@ -39,6 +39,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - Made repeated `hand_distilled(governance_only=false)` declarations compare only the newest revision and insert a new `skipped` revision when superseded; enforced complete skip exclusion across P01 admission, P04 approval resume (all write kinds, mistakes, dissents), and P05 settlement; validated cited session keys against admitted keys and re-read DB declarations before each P04 item write.
 - **Domain merge concurrency, per-section dedupe & scheduler TOCTOU race** (`adapters/knowledge.py`, `adapters/wiki/domain_pages.py`, `core/automation.py`, `adapters/runners/clients.py`):
   - Scoped domain-page deduplication to the target section/table instead of whole-page text, serialized same-target merges with preimage SHA-256 verification and bounded re-merge retries, re-checked `_fire_answered` under the workflow lock in `_claim_and_start` to prevent duplicate cron/catch-up starts, and moved runner stage parameters and telemetry to `contextvars.ContextVar` for concurrent isolation.
+- **Hook hot-path latency, event-loop blocking & Codex archive ping-pong bloat** (`cli.py`, `routes/overview.py`, `core/hooks.py`, `core/policies.py`, `core/queue_reconcile.py`, `core/queue_service.py`):
+  - Enforced a 2.5s daemon-thread hard wall-clock deadline, UTF-8 safe stdin read, and JSON-object response validation in `flywheel hook-forward`.
+  - Offloaded `POST /api/hooks/{client}` to Starlette's threadpool (`run_in_threadpool`), moved hot-path `PreToolUse` retry-loop counters into a bounded process-local TTL cache (zero SQLite write locks on normal tool calls), and added `(mtime_ns, size)` YAML + generation-guarded 5s UI-override caching in `PolicyEngine`.
+  - Added per-session `RLock` serialization + `before_revision` guards in `DistillQueueService`, withdraw-first sibling deduplication in `reconcile_codex_archives()`, and withdrawal-safe historical snapshot idempotency in `_is_unchanged()` to eliminate multi-fork archive ping-pong growth without dropping surviving or re-archived sessions.
 
 ## [0.8.0] - 2026-11-26
 

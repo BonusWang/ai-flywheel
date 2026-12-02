@@ -5,6 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse
+from starlette.concurrency import run_in_threadpool
 
 from ai_flywheel import __version__
 from ai_flywheel.core.connect_templates import build_client_connect_guides
@@ -51,7 +52,9 @@ def build_overview_router(rt: FlywheelRuntime) -> APIRouter:
             payload = await request.json()
         except Exception:
             payload = {}
-        return rt.hooks.handle(client, payload if isinstance(payload, dict) else {})
+        return await run_in_threadpool(
+            rt.hooks.handle, client, payload if isinstance(payload, dict) else {}
+        )
 
     # ---------------- Site / Portal API (/api/site/*) ----------------
     @router.get("/api/site/overview")

@@ -363,13 +363,70 @@ class QueueReconcileMixin:
                 report["errors"].append(f"archive_source_missing:{src_client}:{src_path}")
                 report["sources"].append(source_report)
                 continue
+            # First withdraw queued archive items whose source file disappeared under
+            # this root so a surviving sibling file (or re-archived file) can be
+            # cleanly re-enqueued during the same pass.
+            for item in self.db.list_queue_items(
+                status=QueueStatus.QUEUED,
+                ingress_channel=IngressChannel.CODEX_ARCHIVE,
+                client=src_client,
+                limit=1000,
+            ):
+                if not item.source_path:
+                    continue
+                if not _path_is_within(item.source_path, root):
+                    continue
+                if Path(item.source_path).exists():
+                    continue
+                removed = self.on_withdraw(
+                    item.session_key,
+                    reason_code="CODEX_UNARCHIVED",
+                    detail=str(item.source_path),
+                    actor="archive_sync",
+                )
+                source_report["withdrawn"] += len(removed)
+
             files = [path for path in root.glob(src_glob) if path.is_file()]
             files.sort(key=_safe_mtime, reverse=True)
-            for path in files[:MAX_ARCHIVE_FILES_PER_SOURCE]:
-                source_report["scanned"] += 1
+            best_by_canonical: dict[str, tuple[tuple[int, float], Path, dict[str, Any]]] = {}
+            max_files_to_inspect = MAX_ARCHIVE_FILES_PER_SOURCE * 4
+            for path in files[:max_files_to_inspect]:
                 try:
                     meta = extract_jsonl_metadata(path, client=src_client)
                     canonical_id = meta.get("canonical_session_id") or path.stem
+                    if src_client == "codex" and canonical_id:
+                        uuid_matches = _UUID_RE.findall(canonical_id)
+                        if uuid_matches:
+                            canonical_id = uuid_matches[-1]
+                    if (
+                        canonical_id not in best_by_canonical
+                        and len(best_by_canonical) >= MAX_ARCHIVE_FILES_PER_SOURCE
+                    ):
+                        continue
+                    source_report["scanned"] += 1
+                    try:
+                        file_size = path.stat().st_size
+                    except OSError:
+                        file_size = 0
+                    rank = (file_size, _safe_mtime(path))
+                    prev = best_by_canonical.get(canonical_id)
+                    if prev is None:
+                        best_by_canonical[canonical_id] = (rank, path, meta)
+                    elif rank > prev[0]:
+                        best_by_canonical[canonical_id] = (rank, path, meta)
+                        source_report["unchanged"] += 1
+                    else:
+                        source_report["unchanged"] += 1
+                except Exception as exc:  # one bad file never stops the pass
+                    source_report["scanned"] += 1
+                    report["errors"].append(
+                        f"archive_ingest_failed:{src_client}:{path.name}:{exc}"
+                    )
+                    logger.exception("failed to ingest archived session %s", path)
+                    continue
+
+            for canonical_id, (_, path, meta) in best_by_canonical.items():
+                try:
                     ws = meta.get("workspace") or ""
                     title = derive_readable_title(
                         src_client,
@@ -409,27 +466,6 @@ class QueueReconcileMixin:
                     source_report["skipped_active"] += 1
                 else:
                     source_report["unchanged"] += 1
-
-            # A queued archive item whose file disappeared was un-archived.
-            for item in self.db.list_queue_items(
-                status=QueueStatus.QUEUED,
-                ingress_channel=IngressChannel.CODEX_ARCHIVE,
-                client=src_client,
-                limit=1000,
-            ):
-                if not item.source_path:
-                    continue
-                if not _path_is_within(item.source_path, root):
-                    continue
-                if Path(item.source_path).exists():
-                    continue
-                removed = self.on_withdraw(
-                    item.session_key,
-                    reason_code="CODEX_UNARCHIVED",
-                    detail=str(item.source_path),
-                    actor="archive_sync",
-                )
-                source_report["withdrawn"] += len(removed)
 
             for key in ("scanned", "enqueued", "excluded", "unchanged", "withdrawn", "skipped_active"):
                 report[key] += source_report[key]

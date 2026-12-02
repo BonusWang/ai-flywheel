@@ -372,8 +372,9 @@ def _runtime_with_profile(tmp_path: Path) -> FlywheelRuntime:
 
 
 def _retry_counter_count(rt: FlywheelRuntime) -> int:
-    with rt.db.connect() as conn:
-        return int(conn.execute("SELECT COUNT(*) FROM retry_counters").fetchone()[0])
+    # Hot-path PreToolUse retry counters live in memory on ThinHookProcessor
+    # to avoid SQLite BEGIN IMMEDIATE lock contention on every tool call.
+    return rt.hooks.retry_counter_size()
 
 
 def _pre_tool(rt: FlywheelRuntime, tool_name: str, tool_input: dict) -> dict:

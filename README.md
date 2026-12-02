@@ -107,7 +107,7 @@ AI 工具通过 `http://127.0.0.1:8765/mcp`（Streamable HTTP）或 `flywheel mc
 - **可见的流水线库存（`distill_queue`）**：将客户端会话主档（`sessions`）与流水线沉淀任务解耦，提供 6 态库存（`queued` / `processing` / `processed` / `excluded` / `withdrawn` / `dead_letter`）、工作区来源徽标、按工具分片统计与预计清仓批次数；同一会话支持撤回后再输入增量入队（`rev + 1` 水位线）与独立失败重试/死信隔离。
 - **身份归一化、可读标题与父子树形归组**：从 Codex `session_meta`、Claude Code 与 Antigravity JSONL 自动提取规范会话标识、可读标题与 `parent_session_key`；同会话多分片与派生子代理在队列看板折叠归组至主会话下，子代理默认隔离子批次自动认领（支持展开按需勾选插队）；支持配置 `sessions.triage.exclude_content_prefixes`、`controlled_write_markers` 与单轮无工具脚本拦截，并在「按最新规则重筛」中一键刷新存量标题、父子关系与去重。
 - **三端精准触发 + 双轨 MCP 控制**：
-  - **Codex（严格归档制）**：仅同步 `archived_sessions/` 归档目录或 MCP 显式声明，移出自动撤回、续聊增大后重归档自动增量入队；
+  - **Codex（严格归档制）**：仅同步 `archived_sessions/` 归档目录或 MCP 显式声明，移出自动撤回、原样移回或续聊增大后重归档均可靠重新入队；同 `canonical_session_id` 存在多个分叉滚动文件时先撤回失效项再按最完整副本去重并做历史快照幂等，防止重复入队膨胀；
   - **Claude Code（exit 退出触发制）**：`SessionEnd` 过三级规则闸门入队，`SessionStart(resume)` 与续聊提示自动撤回，`Stop` 不再制造半成品噪音；
   - **Antigravity（原生解析 + 静默窗口制）**：原生解析 `transcript.jsonl`（跳过工具噪音与非对象行），默认静默 `900s` 后被动入队，续聊再次静默时自动触发增量版本（`rev + 1`）并继承原有 `opt_out`/`hand_distilled` 声明；
   - **双轨沉淀回调与结构化摘要**：`flywheel_session_intent` 支持一句话声明沉淀（`enqueue`）、手工沉淀回调（`hand_distilled` + `wiki_paths` + `governance_only` 跳过重复写 Wiki 仅提炼错题/规则/分歧/Skill）、永久不沉淀（`opt_out`）与撤回（`withdraw`）；`flywheel_ingest_session` 支持附带 `structured_brief`（统一经过 `core/privacy.py` 深度脱敏并置顶送入 P02）。
@@ -132,7 +132,7 @@ AI 工具通过 `http://127.0.0.1:8765/mcp`（Streamable HTTP）或 `flywheel mc
 - **反静默回退**：`api` / `cli` 模式下模型输出不可用时节点直接失败并留下原因码与结构化诊断，绝不偷偷退回本地启发式却伪报模型来源。
 - **校验后缓存与调用追踪**：仅在回复通过语义校验后写入 `api_cache/`；记录尝试次数、耗时、实际服务模型与 prompt / completion / reasoning token 用量，在控制台节点详情直接透出。
 - **原子审批、崩溃恢复与漏跑自动补跑**：认领审批、状态迁移与审计事件在同一事务落盘；执行中每 15 秒续锁打心跳，`serve` 进程每 30 秒自动收割僵尸批次，并在上海时区宽限窗口（默认 4 小时，支持跨午夜）内对休眠/重启错过的每日定时批次执行单次审计与共享认领去重补跑。
-- **极薄失败开放 Hook 转发器**：`flywheel hook-forward` 只依赖标准库，不加载 Web 服务与模型调用栈；请求超时 2.5 秒，低于常见客户端 Hook 预算（如 Codex PreToolUse 的 4 秒），服务离线或挂起时先失败开放并返回 `{"continue": true}`，不阻断工具调用。
+- **极薄失败开放 Hook 转发器与非阻塞服务端热路径**：`flywheel hook-forward` 仅依赖标准库（不加载 Web 服务与模型栈），内置守护线程 **2.5 秒硬墙钟上限**、UTF-8 安全读取与 JSON 对象响应校验，服务离线、挂起或返回异常内容时先失败开放输出 `{"continue": true}`（对高频 `PreToolUse` 也推荐搭配原生 `curl --noproxy "*"` 薄封装以彻底跳过解释器冷启动）；服务端 `POST /api/hooks/{client}` 通过线程池调度执行，正常 `PreToolUse` 的死循环计数与策略 YAML/覆盖配置均走进程内线程安全缓存（零 SQLite 写锁竞争），并发会话入队按 `session_key` 串行隔离。
 
 ### 6. 极简 `5+1` 控制面与零摩擦引导 CLI
 - **控制面 Web UI**：`今日态势`（实证通过率 / 规则健康 / 错题池 / 实时调度与安全阀 / 核心索引卡）/ `沉淀与审批`（顶部 6 态队列库存进度条 + 「沉淀队列（库存）」与「执行流水线（P00–P07）」双 Tab / 轨迹展开 / 规则重筛预览 / 批量插队与审批抽屉）/ `自动化调度`（上海时区 Cron 热重载 / 周五蒸馏预览与触发 / 守护巡检）/ `规则与进化`（避坑规则含沿革徽标 / 错题与分歧 / Skill 实效与经验保鲜 / 证据台账 / 执行规矩）/ `接入与设置` + `关于`。
