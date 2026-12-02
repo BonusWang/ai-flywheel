@@ -9,6 +9,7 @@ that calls a helper owns the side effect.
 """
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Collection
 from dataclasses import dataclass, field
@@ -464,3 +465,96 @@ def left_out_item_receipt(skipped_item: dict[str, Any]) -> dict[str, Any]:
         "reason": reason,
         "source_session_keys": [str(key) for key in skipped_item.get("source_session_keys") or []],
     }
+
+
+# ---------------- P05: passive knowledge-card attribution ----------------
+
+#: A bare filename is only attributed when it names something specific. These stems are
+#: too common to say which card a session meant, and a stem shorter than the minimum may
+#: appear inside unrelated prose (`ai.md`, `db.md`).
+GENERIC_CARD_FILENAME_STEMS = frozenset(
+    {
+        "readme",
+        "index",
+        "changelog",
+        "skill",
+        "agents",
+        "claude",
+        "todo",
+        "notes",
+        "note",
+        "guide",
+        "overview",
+        "summary",
+        "config",
+        "setup",
+        "faq",
+        "license",
+        "main",
+        "about",
+        "home",
+        "draft",
+    }
+)
+MIN_UNIQUE_CARD_STEM_LENGTH = 6
+
+#: One path component boundary: a hit may start after a path separator (an absolute path
+#: ends with the relative one) and must end before anything that would make it a longer
+#: path or a longer filename.
+_CARD_HIT_PREFIX = r"(?<![A-Za-z0-9_.-])"
+_CARD_HIT_SUFFIX = r"(?![A-Za-z0-9_.\-/])"
+
+
+def _card_hit_pattern(candidate: str) -> re.Pattern[str]:
+    return re.compile(f"{_CARD_HIT_PREFIX}{re.escape(candidate)}{_CARD_HIT_SUFFIX}")
+
+
+def extract_cited_knowledge_paths(
+    transcript_text: str, surfaced_paths: list[str]
+) -> list[str]:
+    """The surfaced cards this text really cites, in the order they were surfaced.
+
+    Two ways count as a citation:
+
+    * the whole relative path appears, with ``/`` and ``\\`` treated as the same
+      separator (a Windows absolute path ends with the relative one);
+    * a bare filename appears as a whole path component, for files whose stem is
+      specific enough to identify a card: at least ``MIN_UNIQUE_CARD_STEM_LENGTH``
+      characters, not one of ``GENERIC_CARD_FILENAME_STEMS``, ``.md`` included, and
+      carried by exactly one surfaced path (otherwise the name is ambiguous).
+
+    A short word, a generic name such as ``README.md``, or a filename that is a suffix
+    of a longer filename is never a hit. Duplicates collapse; the first occurrence of a
+    path in ``surfaced_paths`` decides its place in the result.
+    """
+    haystack = (transcript_text or "").replace("\\", "/")
+    if not haystack:
+        return []
+
+    entries: list[tuple[str, str, str]] = []
+    for raw in surfaced_paths:
+        path = str(raw or "").replace("\\", "/").strip()
+        if not path:
+            continue
+        entries.append((str(raw), path, path.rsplit("/", 1)[-1]))
+    filename_counts = Counter(filename for _, __, filename in entries)
+
+    hits: list[str] = []
+    seen: set[str] = set()
+    for raw, path, filename in entries:
+        if path in seen:
+            continue
+        matched = bool(_card_hit_pattern(path).search(haystack))
+        if not matched and "/" in path and filename.lower().endswith(".md"):
+            stem = filename[:-3]
+            if (
+                len(stem) >= MIN_UNIQUE_CARD_STEM_LENGTH
+                and stem.casefold() not in GENERIC_CARD_FILENAME_STEMS
+                and filename_counts[filename] == 1
+            ):
+                matched = bool(_card_hit_pattern(filename).search(haystack))
+        if matched:
+            seen.add(path)
+            hits.append(raw)
+    return hits
+

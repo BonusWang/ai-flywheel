@@ -162,6 +162,14 @@ class ActivationEngine:
                 for h in knowledge_hits
             ]
             compact_lines.append("[关联知识指针] " + ", ".join(formatted_hits))
+        if mode == "execution" and matched_rules:
+            # A closing nudge, never a gate: a rule only moves forward on an explicit
+            # outcome with evidence, but the task that just used it is the right moment
+            # to ask for one.
+            compact_lines.append(
+                "[收尾提醒] 本任务命中先例规则，完成真实验证后请调用 "
+                "flywheel_record_outcome 提交结构化回执以更新规则验证状态。"
+            )
 
         receipt_id = f"pf-{uuid.uuid4().hex[:12]}"
         task_fp = canonical_hash({"task": req.task, "project": req.project})

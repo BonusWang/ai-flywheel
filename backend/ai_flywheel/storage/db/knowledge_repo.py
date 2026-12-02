@@ -609,3 +609,77 @@ class KnowledgeRepoMixin:
             "sample_sufficient": total_obs >= 5,
         }
 
+    # ---------------- Passive knowledge-card attribution (P05 settle) ----------------
+
+    def list_session_preflight_knowledge_pointers(self, session_key: str) -> list[str]:
+        """Every knowledge pointer a session was pushed, in the order it was pushed.
+
+        A preflight receipt stores its client and session id in their own columns; the
+        session key is ``client:session_id``. Pointers are read from the immutable
+        payload, so several turns of one session collapse into one ordered list and the
+        same card surfaced twice keeps its first position.
+        """
+        key = str(session_key or "")
+        client, separator, session_id = key.partition(":")
+        if not separator or not client:
+            return []
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT payload_json FROM preflight_receipts
+                WHERE client = ? AND session_id = ?
+                ORDER BY created_at ASC, receipt_id ASC
+                """,
+                (client, session_id),
+            ).fetchall()
+        pointers: list[str] = []
+        seen: set[str] = set()
+        for row in rows:
+            try:
+                payload = json.loads(row["payload_json"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            raw = payload.get("knowledge_pointers") if isinstance(payload, dict) else None
+            for pointer in raw if isinstance(raw, list) else []:
+                value = str(pointer or "").strip()
+                if value and value not in seen:
+                    seen.add(value)
+                    pointers.append(value)
+        return pointers
+
+    def list_session_explicit_knowledge_paths(self, session_key: str) -> set[str]:
+        """The knowledge paths a session already reported through explicit outcomes.
+
+        The ``outcomes`` table keeps the request's ``used_knowledge_paths`` only in the
+        immutable receipt payload next to the database (``data/receipts/outcomes``), so
+        the payloads are read back here. A missing or unreadable receipt means "no
+        explicit path": attribution must never fail a settlement over a file.
+        """
+        key = str(session_key or "")
+        if not key:
+            return set()
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT outcome_id, receipt_hash FROM outcomes WHERE session_key = ?",
+                (key,),
+            ).fetchall()
+        root = self.db_path.parent / "receipts" / "outcomes"
+        paths: set[str] = set()
+        for row in rows:
+            outcome_id = str(row["outcome_id"] or "")
+            digest = str(row["receipt_hash"] or "")
+            if not outcome_id or not digest:
+                continue
+            safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", outcome_id)[:64]
+            receipt = root / f"{safe_id}-{digest[:12]}.json"
+            try:
+                envelope = json.loads(receipt.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            payload = envelope.get("payload") if isinstance(envelope, dict) else None
+            raw = payload.get("used_knowledge_paths") if isinstance(payload, dict) else None
+            for path in raw if isinstance(raw, list) else []:
+                value = str(path or "").strip()
+                if value:
+                    paths.add(value)
+        return paths

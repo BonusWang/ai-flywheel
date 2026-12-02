@@ -22,6 +22,7 @@ from ai_flywheel.adapters.wiki import (
 from ai_flywheel.core.pipeline.constants import LANDING_FAILED_REASON
 from ai_flywheel.core.pipeline.git_commit import commit_p04_written_files
 from ai_flywheel.core.pipeline.helpers import (
+    extract_cited_knowledge_paths,
     governance_only_skip_receipt,
     left_out_item_receipt,
     link_rule_to_observation,
@@ -644,6 +645,119 @@ class PostApprovalStagesMixin:
             written_skills=written_skills,
         )
 
+    def _settled_session_text(self, run: WorkflowRunRecord, session_key: str) -> str:
+        """The text a settled session is attributed against, read-only and truncated.
+
+        The session profile carries its content or a transcript path; the queue items
+        this run claimed carry the exact chunk the review read. Both are ordinary reads
+        of what was already stored — nothing is written here.
+        """
+        parts: list[str] = []
+        session = self.db.get_session(session_key)
+        if session is not None:
+            try:
+                parts.append(self.sessions.load_session_text(session, max_chars=24000))
+            except Exception:  # a bad transcript path must not stop the settlement
+                logger.warning("Run %s: cannot read session text for %s", run.run_id, session_key, exc_info=True)
+        for item in self.db.list_session_queue_items(session_key):
+            if item.run_id != run.run_id:
+                continue
+            try:
+                parts.append(self.queue.load_queue_item_text(item))
+            except Exception:
+                logger.warning(
+                    "Run %s: cannot read queue item %s for %s",
+                    run.run_id,
+                    item.queue_id,
+                    session_key,
+                    exc_info=True,
+                )
+        return "\n\n".join(part for part in parts if part)[:48000]
+
+    def _attribute_passive_knowledge_citations(
+        self,
+        run: WorkflowRunRecord,
+        settled_sessions: list[str],
+        *,
+        not_settled_as_processed: set[str],
+    ) -> dict[str, Any]:
+        """Credit the cards a settled session really cited, without an explicit outcome.
+
+        Only a session settled as ``processed`` is attributed; one archived as not
+        worthy was not settled as distilled. A path already reported through an
+        explicit outcome is left alone — the explicit report is the stronger evidence
+        and already moved the ledger. Each session is attributed at most once: the
+        ``passive_knowledge_attributed`` audit event is the idempotency marker, so a
+        second settlement of the same session cannot count the same cards again.
+
+        This is ledger bookkeeping inside P05's settlement, not a knowledge write: no
+        document, rule, Skill, observation or dissent is touched. A failed read is
+        contained to its own session and never blocks the settlement.
+        """
+        attributed_sessions: list[str] = []
+        cited_paths: list[str] = []
+        explicit_skips = 0
+        for session_key in settled_sessions:
+            if session_key in not_settled_as_processed:
+                continue
+            try:
+                already_attributed = any(
+                    event.get("event_type") == "passive_knowledge_attributed"
+                    for event in self.db.list_audit_events(
+                        entity_type="session", entity_id=session_key, limit=200
+                    )
+                )
+                if already_attributed:
+                    continue
+                surfaced = self.db.list_session_preflight_knowledge_pointers(session_key)
+                if not surfaced:
+                    continue
+                text = self._settled_session_text(run, session_key)
+                if not text:
+                    continue
+                explicit = self.db.list_session_explicit_knowledge_paths(session_key)
+                cited = extract_cited_knowledge_paths(text, surfaced)
+                matched = [path for path in cited if path not in explicit]
+                explicit_skips += len(cited) - len(matched)
+                if not matched:
+                    continue
+            except Exception:  # one unreadable session never fails the batch
+                logger.warning(
+                    "Run %s: passive attribution for %s failed",
+                    run.run_id,
+                    session_key,
+                    exc_info=True,
+                )
+                continue
+            try:
+                at = utc_now_iso()
+                self.db.record_knowledge_usage(matched, at, cited_paths=matched)
+                self.db.append_audit_event(
+                    entity_type="session",
+                    entity_id=session_key,
+                    event_type="passive_knowledge_attributed",
+                    actor="p05_settle",
+                    summary=f"P05 被动归因补记 {len(matched)} 张知识卡片引用（该会话未显式上报）",
+                    payload={"run_id": run.run_id, "paths": matched},
+                )
+            except Exception:  # the settlement itself already happened
+                logger.warning(
+                    "Run %s: passive attribution write for %s failed",
+                    run.run_id,
+                    session_key,
+                    exc_info=True,
+                )
+                continue
+            attributed_sessions.append(session_key)
+            cited_paths.extend(matched)
+        unique_paths = list(dict.fromkeys(cited_paths))
+        return {
+            "passive_cited_cards": len(unique_paths),
+            "passive_attributed_sessions": attributed_sessions,
+            "passive_cited_paths": unique_paths,
+            "passive_explicit_paths_skipped": explicit_skips,
+        }
+
     def _run_p05_settle(
         self,
         run: WorkflowRunRecord,
@@ -765,6 +879,21 @@ class PostApprovalStagesMixin:
             else:
                 self.db.update_session_status(sk, SessionStatus.PROCESSED)
             settled_sessions.append(sk)
+        # Cards a settled session actually cited are credited here, once, without an
+        # explicit outcome. The archive-only sessions are excluded: they were not
+        # settled as distilled, so they owe the ledger nothing.
+        try:
+            passive = self._attribute_passive_knowledge_citations(
+                run, settled_sessions, not_settled_as_processed=not_worthy_keys
+            )
+        except Exception:  # attribution must never block a settlement
+            logger.warning("Run %s: passive attribution block failed", run.run_id, exc_info=True)
+            passive = {
+                "passive_cited_cards": 0,
+                "passive_attributed_sessions": [],
+                "passive_cited_paths": [],
+                "passive_explicit_paths_skipped": 0,
+            }
         # The retro items of the settled sessions are closed with this run; the ones of
         # the returned sessions stay open, because those sessions are not done yet.
         settled_retros = self.db.resolve_retros_for_sessions(settled_sessions, run.run_id)
@@ -795,6 +924,27 @@ class PostApprovalStagesMixin:
             if skipped_sessions
             else ""
         )
+        passive_note = (
+            f"，被动归因补记 {passive['passive_cited_cards']} 张知识卡片引用"
+            if passive["passive_cited_cards"]
+            else ""
+        )
+        if passive["passive_cited_cards"]:
+            self.db.append_audit_event(
+                entity_type="workflow_run",
+                entity_id=run.run_id,
+                event_type="passive_knowledge_attribution",
+                actor="p05_settle",
+                summary=(
+                    f"{len(passive['passive_attributed_sessions'])} 个已结算会话被动归因 "
+                    f"{passive['passive_cited_cards']} 张知识卡片引用"
+                ),
+                payload={
+                    "sessions": passive["passive_attributed_sessions"],
+                    "paths": passive["passive_cited_paths"],
+                    "explicit_paths_skipped": passive["passive_explicit_paths_skipped"],
+                },
+            )
         if skipped_sessions:
             self.db.append_audit_event(
                 entity_type="workflow_run",
@@ -825,7 +975,7 @@ class PostApprovalStagesMixin:
                 + deferred_note
                 + taken_out_note
                 + f"，关闭 {settled_retros} 条待复盘项"
-                + f"，核心索引卡已刷新（{core_card_info['lines']} 行）{queue_settle_note}{dream_note}"
+                + f"，核心索引卡已刷新（{core_card_info['lines']} 行）{queue_settle_note}{passive_note}{dream_note}"
             ),
             internal_checks=[
                 {"name": "会话队列幂等回写", "status": "PASS"},
@@ -853,6 +1003,11 @@ class PostApprovalStagesMixin:
                 "hand_distilled_skipped_sessions": skipped_sessions,
                 "settled_retro_count": settled_retros,
                 "created_rules": created_rules,
+                # Cards a settled session really cited, credited without an explicit outcome.
+                "passive_cited_cards": passive["passive_cited_cards"],
+                "passive_attributed_sessions": passive["passive_attributed_sessions"],
+                "passive_cited_paths": passive["passive_cited_paths"],
+                "passive_explicit_paths_skipped": passive["passive_explicit_paths_skipped"],
                 "core_card": {"path": core_card_info["path"], "lines": core_card_info["lines"]},
                 "dream": dream_report,
             },
