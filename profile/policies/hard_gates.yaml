@@ -10,10 +10,24 @@ retry_breaker:
   max_same_cause_retries: 2
   alert_at_attempt: 3
   mode: "warning_only" # Always fail-open, never hard-block tool calls
+  # Read-only / observation / polling tools: repeated calls are normal, not a loop.
   ignore_tools:
     - "update_plan"
     - "todo_write"
     - "list_sessions"
+    - "browser_snapshot"
+    - "browser_evaluate"
+    - "browser_wait_for"
+    - "browser_take_screenshot"
+    - "navigate_page"
+    - "list_pages"
+    - "take_snapshot"
+    - "take_screenshot"
+    - "wait_for"
+    - "get_page"
+    - "list_console_messages"
+    - "list_network_requests"
+    - "structuredoutput"
 
 high_risk_patterns:
   - "rm -rf"
@@ -23,6 +37,25 @@ high_risk_patterns:
   - "TRUNCATE TABLE"
   - "DELETE FROM"
   - "kubectl delete"
+
+# Only a tool matching one of these (whole name or substring, case-insensitive)
+# can raise a high_risk_tool signal. Text editors and plain-text output tools are
+# never command tools, so `rm -rf` inside a document or a structured payload is
+# not an executed high-risk command.
+command_tool_patterns:
+  - "bash"
+  - "exec_command"
+  - "run_command"
+  - "exec"
+  - "command"
+  - "powershell"
+  - "pwsh"
+  - "cmd"
+  - "shell"
+  - "terminal"
+  - "kubectl"
+  - "dbx"
+  - "sql"
 
 outcome_gate:
   require_evidence_for_applied_rules: true

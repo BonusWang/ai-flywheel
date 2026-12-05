@@ -41,7 +41,6 @@ from ai_flywheel.adapters.wiki.router import (
     discover_practice_projects,
     evaluate_route,
     routable_page_types,
-    select_practice_project,
 )
 from ai_flywheel.adapters.wiki.schema import (
     SCHEMA_FILE_NAME,
@@ -204,7 +203,21 @@ class WikiGate:
             sink=self.sink,
             validate_document=self.validate_document,
             read_document=self.read_domain_page,
+            list_documents=self.list_ledger_documents,
         )
+
+    def list_ledger_documents(self, directory: str) -> list[str] | None:
+        """The file names a directory of the Wiki root holds, or None when there is no such directory."""
+        rel = self._normalize(directory)
+        if not rel:
+            return None
+        try:
+            target = (self.root / rel).resolve()
+            if not target.is_relative_to(self.root.resolve()) or not target.is_dir():
+                return None
+            return sorted(entry.name for entry in target.iterdir() if entry.is_file())
+        except OSError:
+            return None
 
     def read_domain_page(self, relative_path: str) -> str | None:
         """A project-domain page as it is on disk, or None when it does not exist.
@@ -291,6 +304,9 @@ class WikiGate:
         candidates: RoutingCandidates | None = None,
         action: str = "create",
         source_sessions: list[str] | None = None,
+        allow_renumber: bool = True,
+        reserved_incident_names: set[str] | None = None,
+        reserved_incident_sessions: set[str] | None = None,
     ) -> RouteDecision:
         """Decide, without any model call, whether a knowledge document is written and where.
 
@@ -298,7 +314,8 @@ class WikiGate:
         and draft evidence only validate it. Without a declaration only the dry-run planner's
         evidence-based selection applies, and only when ``allow_evidence_fallback`` is set.
         ``action`` matters for a project-domain page only, whose ``source_sessions`` a new
-        page records as its provenance.
+        page records as its provenance. ``allow_renumber`` off keeps an incident card on the
+        path it was approved with.
         """
         if not self.applicable:
             return RouteDecision(routed=True, passthrough=True)
@@ -321,19 +338,9 @@ class WikiGate:
             candidates=candidates,
             action=action,
             source_sessions=source_sessions or [],
-        )
-
-    def _select_practice_project(
-        self,
-        candidates: list[dict[str, Any]],
-        haystack: str,
-        workspaces: list[str],
-    ) -> dict[str, Any] | None:
-        return select_practice_project(
-            candidates,
-            haystack,
-            workspaces,
-            fallback_project=self.sink.practice_fallback_project,
+            allow_renumber=allow_renumber,
+            reserved_incident_names=reserved_incident_names,
+            reserved_incident_sessions=reserved_incident_sessions,
         )
 
     def normalize_planned_document(
@@ -393,7 +400,7 @@ class WikiGate:
         if route.domain:
             return (route.resolved_path or rel), (route.increment if route.incremental else route.page)
         if route.page_type == INCIDENT_PAGE_TYPE:
-            return rel, route.page
+            return (route.resolved_path or rel), route.page
 
         # If already valid against the mounted schema, keep as-is
         if rel and self.validate_document(rel, content).ok:

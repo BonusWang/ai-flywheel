@@ -60,7 +60,11 @@ MAX_DESCRIPTION_CHARS = 120
 MAX_TAGS = 8
 T5_MAX_BODY_LINES = 80
 T5B_MAX_BODY_LINES = 20
+# The level-2 sections of a T5 practice card. v4 is the five-section card with a background
+# blockquote and a routing tail; v5 is the four-section card with a two-line summary. A page
+# is one shape or the other, never a mix.
 T5_SECTIONS = ["好流程", "错误示范", "关键事项", "遗留与待办", "证据指针"]
+T5_V5_SECTIONS = ["可执行做法", "避坑红线", "关键事实与边界", "证据指针"]
 T5B_SECTIONS = ["结论", "适用范围", "来源"]
 _H1_RE = re.compile(r"^#\s+(.+?)\s*$")
 _H2_RE = re.compile(r"^##\s+(.+?)\s*$")
@@ -106,17 +110,19 @@ class WikiGateResult:
 
 
 def _strip_fenced(lines: list[str]) -> list[str]:
-    """Drop fenced code block contents so headings inside code do not count."""
+    """Drop fenced code block contents using CommonMark fence rules so headings inside code do not count."""
+    from ai_flywheel.core.markdown_utils import fence_closes, fence_open
+
     kept: list[str] = []
-    fence: str | None = None
+    fence_state: tuple[str, int] | None = None
     for line in lines:
-        stripped = line.lstrip()
-        if fence is None and stripped.startswith("```"):
-            fence = stripped[:3]
+        if fence_state is not None:
+            if fence_closes(line.rstrip(), fence_state[0], fence_state[1]):
+                fence_state = None
             continue
-        if fence is not None:
-            if stripped.startswith(fence):
-                fence = None
+        opened = fence_open(line.rstrip())
+        if opened is not None:
+            fence_state = opened
             continue
         kept.append(line)
     return kept
@@ -246,37 +252,105 @@ def validate_body(
             )
         h1_index = next(index for index, line in enumerate(visible) if _H1_RE.match(line))
         first_content = next((line.strip() for line in visible[h1_index + 1 :] if line.strip()), "")
-        if not first_content.startswith("> 背景与结论："):
-            result.error(
-                "T5_HEAD_MISSING",
-                "T5 requires the first body line after H1 to be '> 背景与结论：...'.",
-            )
         tail_index = next(
             (index for index, line in enumerate(visible) if line.strip().startswith("> 分流判定：")),
             -1,
         )
-        evidence_index = next(
-            (
-                index
-                for index, line in enumerate(visible)
-                if (m := _H2_RE.match(line)) and _section_name(m.group(1)) == "证据指针"
-            ),
-            -1,
-        )
-        if tail_index < 0:
-            result.error(
-                "T5_TAIL_MISSING",
-                "T5 requires a trailing '> 分流判定：...' blockquote after 证据指针.",
+        if h2 == T5_SECTIONS:
+            if not first_content.startswith("> 背景与结论："):
+                result.error(
+                    "T5_HEAD_MISSING",
+                    "T5 requires the first body line after H1 to be '> 背景与结论：...'.",
+                )
+            evidence_index = next(
+                (
+                    index
+                    for index, line in enumerate(visible)
+                    if (m := _H2_RE.match(line)) and _section_name(m.group(1)) == "证据指针"
+                ),
+                -1,
             )
-        elif tail_index < evidence_index:
-            result.error(
-                "T5_TAIL_ORDER",
-                "T5 分流判定 must come after the 证据指针 section.",
+            if tail_index < 0:
+                result.error(
+                    "T5_TAIL_MISSING",
+                    "T5 requires a trailing '> 分流判定：...' blockquote after 证据指针.",
+                )
+            elif tail_index < evidence_index:
+                result.error(
+                    "T5_TAIL_ORDER",
+                    "T5 分流判定 must come after the 证据指针 section.",
+                )
+        elif h2 == T5_V5_SECTIONS or h2 == [s for s in T5_V5_SECTIONS if s != "避坑红线"]:
+            from ai_flywheel.core.markdown_utils import fence_closes, fence_open
+
+            raw_h1_index = -1
+            fence_state: tuple[str, int] | None = None
+            for idx, raw_line in enumerate(lines):
+                if fence_state is not None:
+                    if fence_closes(raw_line.rstrip(), fence_state[0], fence_state[1]):
+                        fence_state = None
+                    continue
+                opened = fence_open(raw_line.rstrip())
+                if opened is not None:
+                    fence_state = opened
+                    continue
+                if _H1_RE.match(raw_line):
+                    raw_h1_index = idx
+                    break
+            # Scan raw lines (not fence-stripped lines) so a fenced code block breaks contiguity.
+            head_block: list[str] = []
+            for raw_line in lines[raw_h1_index + 1 :] if raw_h1_index >= 0 else []:
+                stripped = raw_line.strip()
+                if not stripped:
+                    if head_block:
+                        break
+                    continue
+                if stripped.startswith(">"):
+                    head_block.append(stripped)
+                else:
+                    break
+            trigger_prefix = "> 适用触发："
+            conclusion_prefix = "> 一句话结论："
+            has_valid_first = bool(head_block) and (
+                (head_block[0].startswith(trigger_prefix) and bool(head_block[0][len(trigger_prefix) :].strip()))
+                or (
+                    head_block[0].startswith(conclusion_prefix)
+                    and bool(head_block[0][len(conclusion_prefix) :].strip())
+                )
             )
-        if h2 != T5_SECTIONS:
+            has_one_liner = any(
+                line.startswith(conclusion_prefix) and bool(line[len(conclusion_prefix) :].strip())
+                for line in head_block
+            )
+            all_triggers_non_empty = all(
+                bool(line[len(trigger_prefix) :].strip())
+                for line in head_block
+                if line.startswith(trigger_prefix)
+            )
+            all_conclusions_non_empty = all(
+                bool(line[len(conclusion_prefix) :].strip())
+                for line in head_block
+                if line.startswith(conclusion_prefix)
+            )
+            if not (has_valid_first and has_one_liner and all_triggers_non_empty and all_conclusions_non_empty):
+                result.error(
+                    "T5_V5_HEAD_MISSING",
+                    "T5 v5 requires non-empty '> 一句话结论：...' in the leading blockquote right after H1 (optionally preceded by non-empty '> 适用触发：...').",
+                )
+            if any(line.strip().startswith("> 背景与结论：") for line in visible):
+                result.error(
+                    "T5_V5_BACKGROUND_PRESENT",
+                    "T5 v5 must not carry the v4 background blockquote; its summary is 适用触发 / 一句话结论.",
+                )
+            if tail_index >= 0:
+                result.error(
+                    "T5_V5_TAIL_PRESENT",
+                    "T5 v5 must not carry the v4 '> 分流判定：...' tail blockquote.",
+                )
+        else:
             result.error(
                 "T5_SECTIONS",
-                f"T5 H2 sections must be exactly {T5_SECTIONS} in order; got {h2}.",
+                f"T5 H2 sections must be exactly {T5_SECTIONS} (v4) or {T5_V5_SECTIONS} (v5) in order; got {h2}.",
             )
     elif page_type == "project-practice-lite":
         if len(lines) > T5B_MAX_BODY_LINES:

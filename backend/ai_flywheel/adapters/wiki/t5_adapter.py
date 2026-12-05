@@ -1,22 +1,30 @@
-"""The card adapters: the T5 practice card and the incident card.
+"""The card adapters: the T5 practice card, the T5b lite card and the incident card.
 
 A planner proposes a generic draft; the adapters rewrite it into the Wiki's own page
-shape. A practice card gets the frontmatter the contract declares and a body whose five
-sections are filled from the draft's own lines. An incident card keeps the draft's text
-under the standard section frame and completes only the metadata the engine can know.
-Nothing is invented — a section the draft does not carry gets a fixed line that says so,
-never a made-up fact.
+shape. A practice card gets the frontmatter the contract declares and a body whose
+sections are filled from the draft's own level-2 sections, each kept whole: a fenced
+code block and a table stay with the section they sit in, and no line is cut short.
+An incident card keeps the draft's text under the standard section frame and completes
+only the metadata the engine can know. Nothing is invented — a section the draft does
+not carry says so in one word, never a made-up fact.
 """
 from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import yaml
 
 from ai_flywheel.adapters.wiki.schema import split_frontmatter
-from ai_flywheel.core.markdown_utils import parse_frontmatter, trim_blank_lines
+from ai_flywheel.adapters.wiki.validator import T5_V5_SECTIONS, T5B_SECTIONS
+from ai_flywheel.core.markdown_utils import (
+    fence_closes as _fence_closes,
+    fence_open as _fence_open,
+    parse_frontmatter,
+    trim_blank_lines,
+)
 from ai_flywheel.core.time_utils import compute_valid_until, shanghai_today_ymd
 from ai_flywheel.models import INCIDENT_PAGE_TYPE
 
@@ -33,54 +41,207 @@ _HR_RE = re.compile(r"^([-*_=~])\1{2,}$")
 _H_ANY_RE = re.compile(r"^#{1,6}\s+")
 _H1_RE = re.compile(r"^#\s+(.+?)\s*$")
 _H2_RE = re.compile(r"^##\s+(.+?)\s*$")
-
-# Draft H2 sections -> body buckets of the T5 practice card (keywords matched in order).
-_DRAFT_SECTIONS: tuple[tuple[tuple[str, ...], str], ...] = (
-    (("异常与根因线索", "根因线索", "错误示范", "异常", "坑"), "anomalies"),
-    (("适用前提与失效条件", "适用前提", "适用范围", "前提"), "preconditions"),
-    (("分歧与反例", "分歧", "反例"), "dissents"),
-    (("复用建议", "复用", "建议"), "reuse"),
-    (("事实回顾", "事实"), "facts"),
-)
-_DRAFT_BUCKETS = ("facts", "anomalies", "preconditions", "dissents", "reuse", "other")
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+_FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})(.*)$")
+# A line of a draft that states when the practice applies; it becomes the card's first summary line.
+_TRIGGER_LINE_RE = re.compile(r"^(?:[-*+•]\s+|>\s+)?适用触发\s*[:：]\s*(.+?)\s*$")
+_TRIGGER_FRONTMATTER_KEYS = ("applicable_trigger", "trigger", "适用触发")
+# The two blockquote lines an older draft carries: its conclusion and its routing verdict.
+_CONCLUSION_LINE_RE = re.compile(r"^(?:>\s*)?背景与结论\s*[:：]\s*(.+?)\s*$")
+_VERDICT_LINE_RE = re.compile(r"^>\s*分流判定\s*[:：]\s*(.+?)\s*$")
+# What a section of a card says when the draft brought nothing for it.
+_EMPTY_SECTION_LINE = "- 无"
 _FRESHNESS_TIERS = {"volatile", "evolving", "evergreen"}
 
 
-def _bucket_for_heading(raw: str) -> str:
-    name = re.split(r"[（(]", raw, maxsplit=1)[0].strip().lower()
-    for keywords, bucket in _DRAFT_SECTIONS:
-        if any(keyword in name for keyword in keywords):
+@dataclass
+class DraftLayout:
+    """A draft's body as the card adapters read it.
+
+    ``sections`` are the draft's level-2 sections — the heading text and the lines kept
+    verbatim, code fences and tables included — and ``preamble`` is what stands before
+    the first of them. ``trigger`` and ``conclusion`` are what the draft stated on a line
+    of its own (``适用触发：…`` / ``背景与结论：…``): the card's summary reads them instead
+    of repeating them in a section. ``verdict`` is the routing tail an older draft carried
+    (``> 分流判定：…``), which stays in the card as plain text.
+    """
+
+    trigger: str = ""
+    conclusion: str = ""
+    verdict: str = ""
+    preamble: list[str] = field(default_factory=list)
+    sections: list[tuple[str, list[str]]] = field(default_factory=list)
+
+
+def _split_draft_body(raw_body: str) -> DraftLayout:
+    """Read a draft's body into its trigger, conclusion and verdict lines, its preamble and its H2 sections.
+
+    Every other line is kept as the draft wrote it: a fenced code block and a table stay
+    whole with the section they sit in, and no line is cut short. The draft's own level-1
+    title is dropped (the card writes its own); a level-1 heading further down is demoted
+    so that the page keeps exactly one H1.
+    """
+    layout = DraftLayout()
+    preamble: list[str] = []
+    current = preamble
+    started = False  # the first line a draft writes is its own title
+    fence_state: tuple[str, int] | None = None
+    for raw in (raw_body or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if fence_state is not None:
+            if _fence_closes(raw.rstrip(), fence_state[0], fence_state[1]):
+                fence_state = None
+                current.append(raw.rstrip())
+            else:
+                current.append(raw)
+            started = True
+            continue
+        line = raw.rstrip()
+        opened = _fence_open(line)
+        if opened is not None:
+            fence_state = opened
+            current.append(line)
+            started = True
+            continue
+        if True:
+            heading = _HEADING_RE.match(line)
+            if heading:
+                level, text = len(heading.group(1)), heading.group(2).strip()
+                if level == 2:
+                    current = []
+                    layout.sections.append((text, current))
+                    started = True
+                    continue
+                if level == 1:
+                    if not started:
+                        started = True
+                        continue
+                    line = f"### {text}"
+            else:
+                trigger = _TRIGGER_LINE_RE.match(line)
+                if trigger:
+                    layout.trigger = layout.trigger or trigger.group(1).strip()
+                    started = True
+                    continue
+                conclusion = _CONCLUSION_LINE_RE.match(line)
+                if conclusion:
+                    layout.conclusion = layout.conclusion or conclusion.group(1).strip()
+                    started = True
+                    continue
+                verdict = _VERDICT_LINE_RE.match(line)
+                if verdict:
+                    layout.verdict = layout.verdict or verdict.group(1).strip()
+                    started = True
+                    continue
+        if line.strip():
+            started = True
+        current.append(line)
+    layout.preamble = trim_blank_lines(preamble)
+    layout.sections = [(name, trim_blank_lines(lines)) for name, lines in layout.sections]
+    return layout
+
+
+def _section_name(heading: str) -> str:
+    """A heading without its parenthetical, lower-cased: the name its bucket is read from."""
+    return re.split(r"[（(]", heading, maxsplit=1)[0].strip().lower()
+
+
+def _bucket_for_heading(heading: str, mapping: tuple[tuple[tuple[str, ...], str], ...]) -> str:
+    for keywords, bucket in mapping:
+        if any(keyword in _section_name(heading) for keyword in keywords):
             return bucket
-    return "other"
+    return ""
 
 
-def _split_draft_body(raw_body: str) -> dict[str, list[str]]:
-    """Bucket the draft's list items by their nearest H2 section. Nothing is synthesized."""
-    buckets: dict[str, list[str]] = {name: [] for name in _DRAFT_BUCKETS}
-    current = "other"
-    fenced = False
-    for raw in (raw_body or "").splitlines():
-        stripped = raw.strip()
-        if not stripped:
-            continue
-        if stripped.startswith("```"):
-            fenced = not fenced
-            continue
-        if fenced or _TABLE_RULE_RE.match(stripped) or _HR_RE.match(stripped):
-            continue
-        if _H2_RE.match(raw):
-            current = _bucket_for_heading(stripped.lstrip("#").strip())
-            continue
-        if _H_ANY_RE.match(stripped):
-            continue
-        text = _LIST_MARKER_RE.sub("", stripped.lstrip(">").strip()).strip()
-        if text and text not in buckets[current]:
-            buckets[current].append(text[:180])
-    return buckets
+# The buckets of the v5 practice card, in the order of its sections. A draft section the
+# mapping does not name belongs with the facts and boundaries, under its own heading.
+_PRACTICE_BUCKETS = ("actions", "red_lines", "facts", "evidence")
+# How a draft's level-2 heading names a bucket (keywords matched in order).
+_PRACTICE_HEADINGS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("证据指针", "证据", "来源", "参考"), "evidence"),
+    (("分歧与反例", "分歧", "反例"), "facts"),
+    (("避坑红线", "错误示范", "异常与根因线索", "根因线索", "异常", "坑", "红线"), "red_lines"),
+    (("适用前提与失效条件", "适用前提", "适用范围", "前提", "边界", "失效条件"), "facts"),
+    (("可执行做法", "好流程", "复用建议", "复用", "建议", "做法", "步骤", "流程"), "actions"),
+    (("关键事实与边界", "关键事项", "事实回顾", "事实", "遗留与待办", "遗留", "待办"), "facts"),
+)
+# The buckets of the lite card, in the order of its sections.
+_LITE_BUCKETS = ("conclusion", "scope", "source")
+_LITE_HEADINGS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("来源", "证据指针", "证据", "参考"), "source"),
+    (("适用范围", "适用前提", "前提", "环境", "边界", "失效条件", "限制"), "scope"),
+    (
+        ("结论", "要点", "关键事实", "事实", "可执行做法", "好流程", "做法", "步骤", "命令", "复用建议", "建议"),
+        "conclusion",
+    ),
+)
 
 
-def _dedupe(items: list[str]) -> list[str]:
-    return list(dict.fromkeys(item for item in items if item))
+def _bucket_blocks(
+    layout: DraftLayout,
+    mapping: tuple[tuple[tuple[str, ...], str], ...],
+    buckets: tuple[str, ...],
+    default: str,
+) -> dict[str, list[tuple[str, list[str]]]]:
+    """The draft's blocks per bucket: ``(heading, lines)``, the preamble first under ``default``."""
+    blocks: dict[str, list[tuple[str, list[str]]]] = {name: [] for name in buckets}
+    if layout.preamble:
+        blocks[default].append(("", layout.preamble))
+    for heading, lines in layout.sections:
+        if not lines:
+            continue
+        blocks[_bucket_for_heading(heading, mapping) or default].append((heading, lines))
+    return blocks
+
+
+def _squeeze_blank_lines(lines: list[str]) -> list[str]:
+    squeezed: list[str] = []
+    fence_state: tuple[str, int] | None = None
+    for line in lines:
+        if fence_state is not None:
+            if _fence_closes(line.rstrip(), fence_state[0], fence_state[1]):
+                fence_state = None
+            squeezed.append(line)
+            continue
+        opened = _fence_open(line.rstrip())
+        if opened is not None:
+            fence_state = opened
+            squeezed.append(line)
+            continue
+        if not line.strip() and squeezed and not squeezed[-1].strip():
+            continue
+        squeezed.append(line)
+    return squeezed
+
+
+def _render_blocks(blocks: list[tuple[str, list[str]]], section_name: str) -> list[str]:
+    """The lines of one card section: every block whole, a block's own heading kept as H3
+    when it is not the section's name, one blank line between blocks."""
+    rendered: list[str] = []
+    for heading, lines in blocks:
+        if rendered:
+            rendered.append("")
+        if heading and _section_name(heading) != section_name.lower():
+            rendered += [f"### {heading}", ""]
+        rendered += _squeeze_blank_lines(lines)
+    return rendered
+
+
+def _first_statement(layout: DraftLayout) -> str:
+    """The first real sentence of the draft, in the order a reader looks for one: what went
+    wrong, what was found, what to do."""
+    blocks = _bucket_blocks(layout, _PRACTICE_HEADINGS, _PRACTICE_BUCKETS, "actions")
+    for bucket in ("red_lines", "facts", "actions"):
+        for _heading, lines in blocks[bucket]:
+            for line in lines:
+                stripped = line.strip()
+                if not stripped or _H_ANY_RE.match(stripped) or _FENCE_RE.match(stripped):
+                    continue
+                if stripped.startswith("|") or _TABLE_RULE_RE.match(stripped) or _HR_RE.match(stripped):
+                    continue
+                text = _LIST_MARKER_RE.sub("", stripped.lstrip(">").strip()).strip()
+                if text:
+                    return text
+    return ""
 
 
 def _draft_tags(raw_tags: Any) -> list[str]:
@@ -91,70 +252,64 @@ def _draft_tags(raw_tags: Any) -> list[str]:
     return []
 
 
-def _card_description(summary: str, buckets: dict[str, list[str]], fallback: str) -> str:
+def _card_description(summary: str, layout: DraftLayout, fallback: str) -> str:
     """Retrieval line of the card: a real draft statement, never the generic sediment stub."""
     text = re.sub(r"\s+", " ", summary or "").strip()
     if not text or _GENERIC_SUMMARY_RE.match(text):
-        text = next(
-            (line for line in buckets["anomalies"] + buckets["facts"] + buckets["reuse"] if line),
-            fallback,
-        )
+        text = layout.conclusion or _first_statement(layout) or fallback
     return text[:MAX_DESCRIPTION_CHARS]
 
 
-def _practice_card_body(clean_title: str, description: str, buckets: dict[str, list[str]], sources_list: list[str]) -> str:
-    """T5 body mapped section by section from the draft: facts are kept, nothing is invented."""
-    facts = _dedupe(buckets["facts"] + buckets["other"])
-    preconditions = [
-        line if line.startswith("适用前提") else f"适用前提与失效条件：{line}"
-        for line in buckets["preconditions"][:4]
-    ]
-    dissents = buckets["dissents"][:3]
-    reuse = [line for line in buckets["reuse"][:2] if line not in facts]
+def _practice_card_body(clean_title: str, description: str, layout: DraftLayout, sources_list: list[str]) -> str:
+    """T5 body: the draft's sections, each kept whole, under the four v5 sections. Nothing is invented."""
+    blocks = _bucket_blocks(layout, _PRACTICE_HEADINGS, _PRACTICE_BUCKETS, "actions")
+    parts = [f"# {clean_title}", ""]
+    if layout.trigger:
+        parts.append(f"> 适用触发：{layout.trigger}")
+    parts += [f"> 一句话结论：{description}", ""]
+    for bucket, name in zip(_PRACTICE_BUCKETS, T5_V5_SECTIONS):
+        parts += [f"## {name}", ""]
+        rendered = _render_blocks(blocks[bucket], name)
+        if bucket == "evidence":
+            if rendered:
+                parts += [*rendered, ""]
+            parts += [f"- `{source}`" for source in sources_list]
+        else:
+            parts += rendered or [_EMPTY_SECTION_LINE]
+        parts.append("")
+    if layout.verdict:
+        parts += [f"分流判定：{layout.verdict}", ""]
+    return "\n".join(parts)
 
-    good_flow = [f"- {line}" for line in _dedupe(facts[:4] + reuse)[:6]] or ["- 本次会话未记录可复用流程。"]
-    key_facts = _dedupe(facts[4:] + preconditions) or [
-        "适用前提与失效条件：适用于当前项目与工具链配置；若接口、分支策略或前置环境变更需重新核验。"
-    ]
-    mistakes = buckets["anomalies"][:6] or ["本次会话未记录具体的错误示范。"]
-    todos = [
-        f"分歧与反例：{dissents[0]}" if dissents else "分歧与反例：暂未记录反例；遇例外场景请追加记录，勿直接覆盖原结论。",
-        "后续在同类真实任务中复测验证，通过后自动续期本经验卡。",
-        *dissents[1:],
-    ]
-    body_parts = [
-        f"# {clean_title}",
-        "",
-        f"> 背景与结论：{description}",
-        "",
-        "## 好流程",
-        *good_flow,
-        "",
-        "## 错误示范",
-        *[f"- {line}" for line in mistakes],
-        "",
-        "## 关键事项",
-        *[f"- {line}" for line in key_facts],
-        "",
-        "## 遗留与待办",
-        *[f"- {line}" for line in todos],
-        "",
-        "## 证据指针",
-        *[f"- `{source}`" for source in sources_list],
-        "",
-        "> 分流判定：单项目/单事件实战经验卡，按 T5 单层规范沉淀；跨项目稳定规律经复测后再升格为主题页或全局规则。",
-        "",
-    ]
-    return "\n".join(body_parts)
+
+def _practice_lite_body(clean_title: str, description: str, layout: DraftLayout, sources_list: list[str]) -> str:
+    """T5b body: one point in three short sections, with no background and no routing tail."""
+    blocks = _bucket_blocks(layout, _LITE_HEADINGS, _LITE_BUCKETS, "conclusion")
+    parts = [f"# {clean_title}", "", f"## {T5B_SECTIONS[0]}", ""]
+    parts += _render_blocks(blocks["conclusion"], T5B_SECTIONS[0]) or [f"- {description}"]
+    parts += ["", f"## {T5B_SECTIONS[1]}", ""]
+    scope = _render_blocks(blocks["scope"], T5B_SECTIONS[1])
+    if layout.trigger:
+        scope = [f"- 适用触发：{layout.trigger}", *([""] if scope else []), *scope]
+    parts += scope or [_EMPTY_SECTION_LINE]
+    parts += ["", f"## {T5B_SECTIONS[2]}", ""]
+    source = _render_blocks(blocks["source"], T5B_SECTIONS[2])
+    if source:
+        parts += [*source, ""]
+    parts += [f"- `{item}`" for item in sources_list]
+    parts.append("")
+    return "\n".join(parts)
 
 
 # Landing profiles of the adapter: page type -> body mapper for a generic draft. A schema page
 # type is offered to the planner only when it is declared here (and see `routable_page_types`).
+# The order is the order of the offered types: the evidence fallback picks the first.
 # The incident card is not registered here on purpose: registering it would offer the incident
 # ledger for every Wiki that declares the page type, open sink prefixes or not. It is built by
 # `build_incident_card` and offered only while the sink may write into the ledger.
 _CARD_BODY_MAPPERS: dict[str, Any] = {
     "project-practice-note": _practice_card_body,
+    "project-practice-lite": _practice_lite_body,
 }
 
 
@@ -168,7 +323,7 @@ def normalize_planned_document(
     projects_root_rel: str,
     source_sessions: list[str] | None = None,
 ) -> tuple[str, str] | None:
-    """Adapt a generic P03 knowledge_doc into a schema-compliant Wiki page (T5 project-practice-note).
+    """Adapt a generic P03 knowledge_doc into a schema-compliant Wiki page (a T5 practice card or a T5b lite card).
 
     Returns the ``(relative_path, markdown)`` to write, or ``None`` when the document is not
     routed: an unattributed or contradicted card is never written.
@@ -190,8 +345,17 @@ def normalize_planned_document(
     target_rel = f"{projects_root_rel}/{chosen['dir_name']}/实战笔记/{today_str}-{file_slug}.md"
 
     draft_fm, raw_body = parse_frontmatter(content or "")
-    buckets = _split_draft_body(raw_body)
-    description = _card_description(summary, buckets, clean_title)
+    layout = _split_draft_body(raw_body)
+    if not layout.trigger:
+        layout.trigger = next(
+            (
+                str(draft_fm.get(key)).strip()
+                for key in _TRIGGER_FRONTMATTER_KEYS
+                if str(draft_fm.get(key) or "").strip()
+            ),
+            "",
+        )
+    description = _card_description(summary, layout, clean_title)
     sources_list = [f"ai-flywheel session: {sk}" for sk in (source_sessions or []) if sk][:5]
     if not sources_list:
         sources_list = [f"ai-flywheel batch {today_str}"]
@@ -214,11 +378,12 @@ def normalize_planned_document(
         "freshness_tier": tier,
         "last_verified": today_str,
         "valid_until": compute_valid_until(tier, today_str),
-        "tags": _draft_tags(draft_fm.get("tags")) or ["实战复盘", "协作飞轮"],
+        # The draft's own tags; with none the project is the one tag that means something.
+        "tags": _draft_tags(draft_fm.get("tags")) or [str(chosen["project_id"])],
         "sources": sources_list,
     }
     fm_yaml = yaml.safe_dump(fm_obj, allow_unicode=True, sort_keys=False, width=1000).strip()
-    body = mapper(clean_title, description, buckets, sources_list)
+    body = mapper(clean_title, description, layout, sources_list)
     return target_rel, f"---\n{fm_yaml}\n---\n\n{body}"
 
 
@@ -231,6 +396,16 @@ INCIDENT_SECTIONS: tuple[str, ...] = ("定性", "事实核验", "根因", "治�
 INCIDENT_EMPTY_SECTION = "（本次审查未记录这一节，待补充。）"
 INCIDENT_TITLE_LIMIT = 120  # characters kept in an incident card's title
 INCIDENT_DESCRIPTION_LIMIT = 200  # the contract's comfort limit for a non-practice description
+# Frontmatter an incident draft may state and the card keeps: what the incident was, how
+# fresh the card is, and the rule it promoted.
+INCIDENT_KEPT_FIELDS: tuple[str, ...] = (
+    "severity",
+    "tags",
+    "freshness_tier",
+    "last_verified",
+    "valid_until",
+    "promoted_rule_id",
+)
 # How a draft's level-2 heading names a section of the frame (keywords matched in order).
 _INCIDENT_SECTION_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("定性",), "定性"),
@@ -239,6 +414,22 @@ _INCIDENT_SECTION_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("治本规则", "治本", "修复规则", "改进规则"), "治本规则"),
     (("证据指针", "证据", "参考"), "证据指针"),
 )
+
+
+def _kept_field_value(name: str, value: Any) -> Any:
+    """A kept frontmatter value in the shape a page is read with: tags as a list of strings,
+    dates and identifiers as text, anything else as the draft wrote it."""
+    if name == "tags":
+        if value is None:
+            return []
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        return [item.strip() for item in re.split(r"[,，\s]+", str(value)) if item.strip()]
+    if isinstance(value, str):
+        return value.strip()
+    if value is None or isinstance(value, (int, float, bool)):
+        return value
+    return str(value)
 
 
 def _incident_draft_layout(
@@ -330,6 +521,10 @@ def build_incident_card(
     neither the draft nor the engine can state is left out and reported: it is never
     invented here.
 
+    The frontmatter the draft states is kept where the draft put it, ``INCIDENT_KEPT_FIELDS``
+    included: only their shape is normalised (tags as a list of strings, dates and
+    identifiers as text), never their value.
+
     The body is the draft's own text under the standard section frame: the five sections
     in their canonical order, a section the draft did not write carrying the one line that
     says so, and a section of the draft's own kept after them. Building a card again from
@@ -349,6 +544,9 @@ def build_incident_card(
     page_title = re.sub(r"[\r\n]+", " ", named).strip()[:INCIDENT_TITLE_LIMIT] or "协作事故卡"
 
     frontmatter: dict[str, Any] = dict(draft)
+    for name in INCIDENT_KEPT_FIELDS:
+        if name in frontmatter:
+            frontmatter[name] = _kept_field_value(name, frontmatter[name])
     frontmatter["title"] = page_title
     frontmatter["type"] = INCIDENT_PAGE_TYPE
     if not str(frontmatter.get("description") or "").strip():
@@ -363,10 +561,24 @@ def build_incident_card(
         frontmatter["status"] = "active"
     if not frontmatter.get("load_policy") and load_policy:
         frontmatter["load_policy"] = load_policy
-    if not frontmatter.get("sources"):
-        frontmatter["sources"] = [f"ai-flywheel session: {key}" for key in (source_sessions or [])[:5]] or [
-            f"ai-flywheel batch {today}"
-        ]
+    session_markers = [f"ai-flywheel session: {key}" for key in (source_sessions or []) if str(key).strip()]
+    raw_sources = frontmatter.get("sources")
+    if isinstance(raw_sources, list):
+        merged_sources = [s for s in raw_sources if str(s or "").strip()]
+    elif raw_sources and str(raw_sources).strip():
+        merged_sources = [str(raw_sources).strip()]
+    else:
+        merged_sources = []
+    seen_markers = {re.sub(r"\s+", " ", str(item)).strip().lower() for item in merged_sources}
+    for marker in session_markers:
+        norm = re.sub(r"\s+", " ", marker).strip().lower()
+        if norm not in seen_markers:
+            merged_sources.append(marker)
+            seen_markers.add(norm)
+    if merged_sources:
+        frontmatter["sources"] = merged_sources
+    else:
+        frontmatter["sources"] = [f"ai-flywheel batch {today}"]
     missing = [name for name in required_fields if frontmatter.get(name) in (None, "", [])]
     if missing:
         return "", [f"契约要求字段 {'、'.join(missing)}，草稿未给出，引擎不代填"]

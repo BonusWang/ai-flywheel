@@ -59,6 +59,7 @@ UNROUTED_REASON_TEXT = {
     "incident_file_name_invalid": "事故卡文件名须为 <YYYY-MM-DD>-<名称>.md（可带序号前缀）且日期不晚于今天",
     "incident_card_invalid": "按标准章节框架整理的事故卡未通过挂载 Wiki 的写前门禁",
     "incident_target_exists": "事故卡只支持新建，目标页面已存在",
+    "incident_duplicate_session": "事故目录已有同一来源会话的活跃事故卡，不再新建重复事故卡",
 }
 # Short label of every reason code, for node and audit summaries.
 UNROUTED_REASON_LABEL = {
@@ -87,6 +88,7 @@ UNROUTED_REASON_LABEL = {
     "incident_file_name_invalid": "事故卡文件名不符",
     "incident_card_invalid": "事故卡未过门禁",
     "incident_target_exists": "事故卡目标已存在",
+    "incident_duplicate_session": "同会话事故卡已存在",
 }
 # How many existing page names per domain a candidate project carries into the planning prompt.
 DOMAIN_INVENTORY_LIMIT = 100
@@ -122,6 +124,10 @@ _LEADING_ASCII_RE = re.compile(r"[A-Za-z0-9]+")
 # The name of a page of the incident ledger: the day, a slug, and a sequence number the
 # Wiki may put in front of the day.
 INCIDENT_FILE_NAME_RE = re.compile(r"^(?:(\d{1,4})-)?(\d{4}-\d{2}-\d{2})-([^/\\]+)\.md$")
+# A ledger page whose name carries the sequence number (three or four digits) the ledger counts its pages by.
+INCIDENT_SEQUENCE_RE = re.compile(r"^(\d{3,4})-.*\.md$")
+# How many pages of the ledger are read when a card is checked against the cards already there.
+INCIDENT_SCAN_LIMIT = 500
 # The first character of a `path_pattern` that stops a run of plain letters.
 _PATTERN_METACHARS_RE = re.compile(r"[\\.()\[\]{}*+?|^$]")
 
@@ -470,3 +476,7 @@ class RouteContext:
     #: Reads a page the sink may write, or None when it does not exist. Only a domain-page
     #: update needs it: an increment is merged into the page as it is, never into a redrawn one.
     read_document: Callable[[str], str | None] | None = None
+    #: The file names a directory of the Wiki root holds, or None when there is no such
+    #: directory. Only the incident ledger needs it: a card is numbered after the pages
+    #: already there and is never a second card of the same session.
+    list_documents: Callable[[str], list[str] | None] | None = None

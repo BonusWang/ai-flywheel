@@ -242,6 +242,29 @@ def _lite_card(project_id: str) -> str:
     )
 
 
+def _topic_card() -> str:
+    """A page of a type the landing adapter cannot materialise, valid against the contract."""
+    return textwrap.dedent(
+        """\
+        ---
+        title: 跨项目治理规律
+        description: 写入后必须回读比对，这一规律跨项目成立
+        type: topic
+        tags: [治理]
+        sources: [ai-flywheel batch 2026-11-24]
+        confidence: high
+        created: 2026-11-23
+        updated: 2026-11-23
+        status: active
+        ---
+
+        # 跨项目治理规律
+
+        写入后回读比对。
+        """
+    )
+
+
 # ---------------- candidate discovery ----------------
 
 
@@ -253,15 +276,15 @@ def test_routing_candidates_follow_the_mounted_contract(tmp_path: Path):
 
     candidates = rt.knowledge.wiki_gate.routing_candidates()
 
-    # T5 is materialisable and its partition is writable; lite and topic are declared but not offered.
-    assert candidates.page_types == ["project-practice-note"]
+    # T5 and T5b are materialisable and their partition is writable; topic is declared but not offered.
+    assert candidates.page_types == ["project-practice-note", "project-practice-lite"]
     assert [(p["dir_name"], p["project_id"], p["aliases"], p["description"]) for p in candidates.projects] == [
         (ALPHA[0], ALPHA[1], list(ALPHA[2]), "alpha-crm 的经验卡导航"),
             (BETA[0], BETA[1], list(BETA[2]), "beta-bill 实战经验卡索引"),
     ]
     assert candidates.routable is True
     assert candidates.to_dict() == {
-        "page_types": ["project-practice-note"],
+        "page_types": ["project-practice-note", "project-practice-lite"],
         "projects": [
             {
                 "project": ALPHA[0],
@@ -284,7 +307,7 @@ def test_routing_candidates_exclude_a_type_whose_partition_the_schema_cannot_res
     _add_project(rt.knowledge.root, *ALPHA)
     schema_path = rt.knowledge.root / ".wiki-schema.md"
     schema_path.write_text(
-        re.sub(r"(project-practice-note:\n\s+)partition: projects", r"\1partition: nowhere", SCHEMA),
+        re.sub(r"(project-practice-(?:note|lite):\n\s+)partition: projects", r"\1partition: nowhere", SCHEMA),
         encoding="utf-8",
     )
 
@@ -306,7 +329,12 @@ def test_routing_candidates_are_empty_when_the_contract_lacks_a_materialisable_t
     rt = _make_runtime(tmp_path)
     _add_project(rt.knowledge.root, *ALPHA)
     schema_path = rt.knowledge.root / ".wiki-schema.md"
-    schema_path.write_text(SCHEMA.replace("project-practice-note:", "project-practice-heavy:"), encoding="utf-8")
+    schema_path.write_text(
+        SCHEMA.replace("project-practice-note:", "project-practice-heavy:").replace(
+            "project-practice-lite:", "project-practice-heavy-lite:"
+        ),
+        encoding="utf-8",
+    )
 
     candidates = rt.knowledge.wiki_gate.routing_candidates()
 
@@ -420,7 +448,7 @@ def test_declaration_outside_the_candidate_set_is_not_corrected(tmp_path: Path):
         == "declaration_invalid"
     )
     # Page types the landing adapter cannot materialise are not offered.
-    for page_type in ("topic", "project-practice-lite", "", None):
+    for page_type in ("topic", "project-practice-heavy", "", None):
         assert _route(rt, wiki_route=_declare("alpha-crm", page_type=page_type)).reason_code == "declaration_invalid"
 
 
@@ -642,15 +670,37 @@ def test_compliant_card_is_not_routed_when_the_declaration_disagrees_with_its_pa
 def test_compliant_card_of_a_non_routable_type_is_not_routed(tmp_path: Path):
     rt = _make_runtime(tmp_path)
     _add_project(rt.knowledge.root, *ALPHA)
+    rel = "wiki-知识库/topics-主题/2026-11-24-跨项目治理规律.md"
+    card = _topic_card()
+    gate = rt.knowledge.wiki_gate
+    assert gate.validate_document(rel, card).ok
+
+    decision = _route(rt, wiki_route=_declare("alpha-crm", page_type="topic"), relative_path=rel, content=card)
+
+    assert (decision.routed, decision.reason_code) == (False, "page_type_not_routable")
+    assert gate.normalize_planned_document(rel, TITLE, "", card, wiki_route=_declare("alpha-crm")) is None
+
+
+def test_compliant_lite_card_is_routed_by_its_declaration_and_kept_as_it_is(tmp_path: Path):
+    rt = _make_runtime(tmp_path)
+    _add_project(rt.knowledge.root, *ALPHA)
     rel = f"wiki-知识库/projects-项目/{ALPHA[0]}/实战笔记/2026-11-24-受控写入门禁速查.md"
     card = _lite_card(ALPHA[1])
     gate = rt.knowledge.wiki_gate
     assert gate.validate_document(rel, card).ok
+    lite = _declare("alpha-crm", page_type="project-practice-lite")
 
-    decision = _route(rt, wiki_route=_declare("alpha-crm", page_type="project-practice-lite"), relative_path=rel, content=card)
+    decision = _route(rt, wiki_route=lite, relative_path=rel, content=card)
 
-    assert (decision.routed, decision.reason_code) == (False, "page_type_not_routable")
-    assert gate.normalize_planned_document(rel, TITLE, "", card, wiki_route=_declare("alpha-crm")) is None
+    assert (decision.routed, decision.source, decision.page_type, decision.project_dir) == (
+        True,
+        ROUTE_DECLARED,
+        "project-practice-lite",
+        ALPHA[0],
+    )
+    assert gate.normalize_planned_document(rel, TITLE, "", card, wiki_route=lite) == (rel, card)
+    # The page type is the path's own: a declaration of the experience card does not turn a lite card into one.
+    assert _route(rt, wiki_route=_declare("alpha-crm"), relative_path=rel, content=card).page_type == "project-practice-lite"
 
 
 # ---------------- normalization lands on the route verdict ----------------
@@ -744,7 +794,10 @@ def test_p03_prompt_tells_the_model_not_to_write_knowledge_docs_when_nothing_is_
 
     prompt = _p03_prompt(candidates)
 
-    assert _prompt_payload(prompt)["routing_candidates"] == {"page_types": ["project-practice-note"], "projects": []}
+    assert _prompt_payload(prompt)["routing_candidates"] == {
+        "page_types": ["project-practice-note", "project-practice-lite"],
+        "projects": [],
+    }
     assert 'Do not output any "knowledge_doc" item' in prompt
     assert '"wiki_route"' not in prompt
 
@@ -960,7 +1013,7 @@ def test_run_routes_knowledge_docs_by_declaration_and_traces_every_verdict(tmp_p
     run = rt.orchestrator.start_run(trigger="test", phase="daily", session_keys=[alpha_key, notes_key])
 
     assert run.status == RunStatus.PASS, run.error
-    assert runner.routing_candidates.page_types == ["project-practice-note"]
+    assert runner.routing_candidates.page_types == ["project-practice-note", "project-practice-lite"]
     p03 = _node(run, "P03_ROUTE_PLAN")
     routed = {doc["title"]: doc for doc in p03.payload["routed_docs"]}
     unrouted = {doc["title"]: doc for doc in p03.payload["unrouted_docs"]}
@@ -2288,12 +2341,18 @@ def test_routing_candidates_offer_the_domain_pages_and_each_projects_inventory(t
 
     candidates = rt.knowledge.wiki_gate.routing_candidates()
 
-    # The card type stays first and the evidence fallback is offered the card type alone:
-    # a domain page is reached by declaration only.
-    assert candidates.page_types == ["project-practice-note", "project-algorithm", "project-architecture", "project-config"]
+    # The card types stay first and the evidence fallback keeps to the card types (it picks the
+    # experience card, the first of them): a domain page is reached by declaration only.
+    assert candidates.page_types == [
+        "project-practice-note",
+        "project-practice-lite",
+        "project-algorithm",
+        "project-architecture",
+        "project-config",
+    ]
     assert (candidates.evidence_page_types, candidates.fallback_page_types) == (
-        ["project-practice-note"],
-        ["project-practice-note"],
+        ["project-practice-note", "project-practice-lite"],
+        ["project-practice-note", "project-practice-lite"],
     )
     assert candidates.routable is True
     deposit = candidates.deposit_routing
@@ -2333,7 +2392,7 @@ def test_candidates_of_a_wiki_without_deposit_routing_keep_their_shape(tmp_path:
 
     assert candidates.deposit_routing is None
     assert candidates.to_dict() == {
-        "page_types": ["project-practice-note"],
+        "page_types": ["project-practice-note", "project-practice-lite"],
         "projects": [
             {
                 "project": DEPOSIT_PROJECT[0],
@@ -3390,7 +3449,11 @@ def test_the_ledger_is_offered_to_the_planner_only_while_the_sink_may_write_into
     candidates = gate.routing_candidates()
 
     # Practice cards ignore the write prefixes, as they always did; the ledger is held to them.
-    assert candidates.page_types == ["project-practice-note", *(["incident"] if offered else [])]
+    assert candidates.page_types == [
+        "project-practice-note",
+        "project-practice-lite",
+        *(["incident"] if offered else []),
+    ]
     assert candidates.routable is True
     prompt = _p03_prompt(candidates)
     assert ("INCIDENT PAGES:" in prompt) is offered
@@ -4009,7 +4072,7 @@ def test_a_closed_ledger_refuses_a_declared_incident_card_and_leaves_a_trace(tmp
     # The planner was not offered the ledger; the plan it insisted on is intercepted and traced, and the batch passes empty.
     assert run.status == RunStatus.PASS, run.error
     assert run.planned_writes == []
-    assert runner.routing_candidates.page_types == ["project-practice-note"]
+    assert runner.routing_candidates.page_types == ["project-practice-note", "project-practice-lite"]
     assert "INCIDENT PAGES" not in _p03_prompt(runner.routing_candidates)
     p03 = _node(run, "P03_ROUTE_PLAN")
     (unrouted,) = p03.payload["unrouted_docs"]
@@ -4122,12 +4185,14 @@ def test_incident_cards_atomically_register_in_wiki_root_index_and_pass_write_se
     rel_2 = _incident_rel(_file_name(slug="second-incident"))
 
     def plan(key: str) -> list[dict[str, Any]]:
+        # Two incidents of two sessions: a session never gets a second active card.
         return [
             _incident_item(key, relative_path=rel_1, title="第一起协作事故"),
-            _incident_item(key, relative_path=rel_2, title="第二起协作事故"),
+            _incident_item("claude-code:alpha-2", relative_path=rel_2, title="第二起协作事故"),
         ]
 
     rt, _runner, key = _incident_run(tmp_path, monkeypatch, plan)
+    second = _register(rt, "alpha-2", tmp_path / "work" / "alpha-crm")
     (rt.knowledge.root / ".wiki-schema.md").write_text(
         _incident_schema_with_indexable_synthesis(), encoding="utf-8"
     )
@@ -4141,7 +4206,7 @@ def test_incident_cards_atomically_register_in_wiki_root_index_and_pass_write_se
 
     monkeypatch.setattr(rt.knowledge.wiki_gate, "run_postflight", _spy_postflight)
 
-    run = rt.orchestrator.start_run(trigger="test", phase="daily", session_keys=[key])
+    run = rt.orchestrator.start_run(trigger="test", phase="daily", session_keys=[key, second])
     assert run.status == RunStatus.AWAITING_APPROVAL, run.error
     assert len(run.planned_writes) == 2
     for pw, rel in zip(run.planned_writes, (rel_1, rel_2)):

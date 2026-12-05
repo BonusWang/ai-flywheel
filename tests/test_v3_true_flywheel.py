@@ -578,8 +578,11 @@ content_contract:
     res = gate.validate_document(norm_rel, norm_md)
     assert res.ok is True, f"Unexpected WikiGate issues: {res.issues}"
     assert res.page_type == "project-practice-note"
-    assert "适用前提与失效条件" in norm_md
-    assert "分歧与反例" in norm_md
+    # The v5 skeleton: the draft's own line is kept, and nothing the draft did not state is added.
+    assert "## 可执行做法" in norm_md and "## 避坑红线" in norm_md and "## 关键事实与边界" in norm_md
+    assert "- 修复连接池超时。" in norm_md
+    assert "适用前提与失效条件" not in norm_md
+    assert "分歧与反例" not in norm_md
 
 
 def test_skill_usage_only_counts_explicit_failed_not_partial_or_unverified(rt: FlywheelRuntime):

@@ -352,6 +352,56 @@ def normalize_review_events(raw: Any) -> list[dict[str, str]]:
     return events
 
 
+# ---------------- P02: the rule evaluations of a review ----------------
+
+# What a reviewer may conclude about a precedent rule a session was shown before it ran.
+RULE_EVALUATION_VERDICTS = ("passed", "violated", "not_applicable")
+_RULE_EVALUATION_LIMIT = 40  # evaluations kept per review
+_RULE_EVALUATION_ID_LIMIT = 120  # characters kept per rule id / session key
+_RULE_EVALUATION_EVIDENCE_LIMIT = 300  # characters kept per evidence
+
+
+def normalize_rule_evaluations(raw: Any) -> list[dict[str, str]]:
+    """The optional ``rule_evaluations`` of a review, in the one shape P04 settles.
+
+    Each evaluation is ``{"rule_id", "session_key", "verdict", "evidence"}``: whether the
+    session honoured a precedent rule its preflight injected. The field is optional in
+    the review contract, so whatever came back (nothing, another type, a malformed entry,
+    an unknown verdict) yields a list, never a failed review. One entry per
+    ``(rule_id, session_key)`` is kept — the first wins — and a credential shape in the
+    evidence is masked. Applying this to its own output changes nothing.
+    """
+    evaluations: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    if not isinstance(raw, list):
+        return evaluations
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        rule_id = sanitize_review_text(_as_text(entry.get("rule_id"))).strip()[:_RULE_EVALUATION_ID_LIMIT]
+        session_key = sanitize_review_text(_as_text(entry.get("session_key"))).strip()[:_RULE_EVALUATION_ID_LIMIT]
+        verdict = _as_text(entry.get("verdict")).strip().lower()
+        if not rule_id or not session_key or verdict not in RULE_EVALUATION_VERDICTS:
+            continue
+        signature = (rule_id, session_key)
+        if signature in seen:
+            continue
+        seen.add(signature)
+        evaluations.append(
+            {
+                "rule_id": rule_id,
+                "session_key": session_key,
+                "verdict": verdict,
+                "evidence": sanitize_review_text(_as_text(entry.get("evidence"))).strip()[
+                    :_RULE_EVALUATION_EVIDENCE_LIMIT
+                ],
+            }
+        )
+        if len(evaluations) >= _RULE_EVALUATION_LIMIT:
+            break
+    return evaluations
+
+
 def _normalize_planned_write(
     raw_item: dict[str, Any],
     default_doc_prefix: str,

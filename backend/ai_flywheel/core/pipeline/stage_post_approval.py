@@ -39,6 +39,7 @@ from ai_flywheel.models import (
     INCIDENT_PAGE_TYPE,
     PlannedWrite,
     QueueStatus,
+    RuleStatus,
     RunStatus,
     SessionStatus,
     WorkflowRunRecord,
@@ -181,6 +182,163 @@ class PostApprovalStagesMixin:
             )
         return sorted(physical_paths)
 
+    def _settle_rule_evaluations(
+        self,
+        run: WorkflowRunRecord,
+        p02_payload: dict[str, Any],
+        taken_out_sessions: set[str],
+    ) -> list[dict[str, Any]]:
+        """Settle the precedent-rule verdicts P02 produced as candidates.
+
+        P02 only ever wrote the verdicts into its node payload; P04 is the stage that may
+        change a rule. A verdict counts only for a rule P02 actually offered, judged against
+        a session of this batch that is still in it. One violation downgrades the rule
+        through ``mark_rule_recurrence``. Otherwise one pass with evidence, from a session
+        that is not the rule's own origin session, advances the natural pass count by one
+        per batch and promotes an ``unverified_active`` rule to ``verified_active``. A rule
+        that left the active set while the batch waited for approval is reported and left
+        alone.
+        """
+        offered = {
+            str(rule_id)
+            for rule_id in (p02_payload.get("preflight_rule_ids") or [])
+            if str(rule_id)
+        }
+        admitted = {str(key) for key in run.admitted_sessions}
+        raw_rule_sessions = p02_payload.get("preflight_rule_sessions")
+        if not isinstance(raw_rule_sessions, dict):
+            # Legacy P02 payloads lack an authoritative snapshot of which session saw
+            # which rule at P02 time: fail closed rather than reading later receipts.
+            return []
+        offered_sessions: dict[str, set[str]] = {
+            str(rid): {str(sk) for sk in (skeys or []) if str(sk)}
+            for rid, skeys in raw_rule_sessions.items()
+            if str(rid)
+        }
+        offered |= set(offered_sessions.keys())
+        by_rule: dict[str, list[dict[str, Any]]] = {}
+        for entry in p02_payload.get("rule_evaluations") or []:
+            if not isinstance(entry, dict):
+                continue
+            rule_id = str(entry.get("rule_id") or "")
+            session_key = str(entry.get("session_key") or "")
+            if rule_id not in offered or session_key not in admitted or session_key in taken_out_sessions:
+                continue
+            if session_key not in offered_sessions.get(rule_id, set()):
+                continue
+            by_rule.setdefault(rule_id, []).append(entry)
+
+        active_statuses = {RuleStatus.UNVERIFIED_ACTIVE, RuleStatus.VERIFIED_ACTIVE}
+        effects: list[dict[str, Any]] = []
+        for rule_id, entries in by_rule.items():
+            rule = self.db.get_rule(rule_id)
+            if rule is None:
+                effects.append({"rule_id": rule_id, "action": "skipped_missing"})
+                continue
+            if any(
+                isinstance(h, dict)
+                and h.get("run_id") == run.run_id
+                and h.get("event") in {"p02_review_pass", "signal_recurrence"}
+                for h in (rule.revalidation_history or [])
+            ):
+                effects.append({"rule_id": rule_id, "action": "skipped_already_settled"})
+                continue
+            if rule.status not in active_statuses:
+                effects.append(
+                    {"rule_id": rule_id, "action": "skipped_inactive", "status": rule.status.value}
+                )
+                continue
+            violated = [e for e in entries if str(e.get("verdict") or "") == "violated"]
+            if violated:
+                # A violation wins over any pass in the same batch.
+                first = violated[0]
+                session_key = str(first.get("session_key") or "")
+                evidence = str(first.get("evidence") or "")
+                prev_status = rule.status.value
+                updated_rule = self.activation.mark_rule_recurrence(
+                    rule_id,
+                    reason=f"p02_review_violation: {evidence[:160]}",
+                    session_key=session_key,
+                )
+                if updated_rule is not None and updated_rule.revalidation_history:
+                    updated_rule.revalidation_history[-1]["run_id"] = run.run_id
+                    self.db.upsert_rule(updated_rule)
+                self.db.append_audit_event(
+                    entity_type="rule",
+                    entity_id=rule_id,
+                    event_type="rule_p02_review_violation",
+                    actor="p04_write",
+                    summary=f"规则 {rule_id} 在会话 {session_key} 的审查中被判定违反，降级为待修订",
+                    payload={
+                        "run_id": run.run_id,
+                        "session_key": session_key,
+                        "from": prev_status,
+                        "to": RuleStatus.NEEDS_REVISION.value,
+                    },
+                )
+                effects.append(
+                    {
+                        "rule_id": rule_id,
+                        "action": "downgraded_on_violation",
+                        "from": prev_status,
+                        "to": RuleStatus.NEEDS_REVISION.value,
+                        "session_key": session_key,
+                    }
+                )
+                continue
+            passed = [
+                e
+                for e in entries
+                if str(e.get("verdict") or "") == "passed"
+                and str(e.get("evidence") or "").strip()
+                and str(e.get("session_key") or "") != (rule.origin_session_key or "")
+            ]
+            if not passed:
+                continue
+            first = passed[0]
+            session_key = str(first.get("session_key") or "")
+            evidence = str(first.get("evidence") or "")
+            prev_status = rule.status
+            rule.natural_pass_count += 1
+            if rule.status == RuleStatus.UNVERIFIED_ACTIVE:
+                rule.status = RuleStatus.VERIFIED_ACTIVE
+            rule.revalidation_history.append(
+                {
+                    "at": utc_now_iso(),
+                    "event": "p02_review_pass",
+                    "run_id": run.run_id,
+                    "session_key": session_key,
+                    "evidence": evidence[:200],
+                    "from": prev_status.value,
+                    "to": rule.status.value,
+                }
+            )
+            self.db.upsert_rule(rule)
+            self.db.append_audit_event(
+                entity_type="rule",
+                entity_id=rule_id,
+                event_type="rule_p02_review_pass",
+                actor="p04_write",
+                summary=f"规则 {rule_id} 在会话 {session_key} 的审查中被判定遵守，自然通过次数 +1",
+                payload={
+                    "run_id": run.run_id,
+                    "session_key": session_key,
+                    "natural_pass_count": rule.natural_pass_count,
+                    "from": prev_status.value,
+                    "to": rule.status.value,
+                },
+            )
+            effects.append(
+                {
+                    "rule_id": rule_id,
+                    "action": "promoted" if prev_status != rule.status else "confirmed",
+                    "from": prev_status.value,
+                    "to": rule.status.value,
+                    "session_key": session_key,
+                }
+            )
+        return effects
+
     def _run_p04_write_verify(
         self,
         run: WorkflowRunRecord,
@@ -246,6 +404,15 @@ class PostApprovalStagesMixin:
         dissents_left_out = sum(1 for c in dissent_candidates if candidate_left_out(c))
         mistake_candidates = [c for c in mistake_candidates if not candidate_left_out(c)]
         dissent_candidates = [c for c in dissent_candidates if not candidate_left_out(c)]
+        # A one-off minor slip corrected on the spot is not an observation. The reviewer is
+        # told not to report `green_minor`; a runner that reports one anyway does not get it
+        # into the pool automatically.
+        green_minor_skipped = [
+            c for c in mistake_candidates if str(c.get("severity_grade") or "") == "green_minor"
+        ]
+        mistake_candidates = [
+            c for c in mistake_candidates if str(c.get("severity_grade") or "") != "green_minor"
+        ]
         write_receipts: list[dict[str, Any]] = [
             governance_only_skip_receipt(doc) for doc in governance_only_skipped
         ] + [left_out_item_receipt(item) for item in taken_out_skipped]
@@ -269,6 +436,9 @@ class PostApprovalStagesMixin:
             )
         approved_physical_paths = self._validate_p04_knowledge_scope(approved_items)
         persisted_observations: list[dict[str, Any]] = []
+        persisted_dissents = 0
+        orphan_dissent_targets: list[str] = []
+        rule_evaluation_effects: list[dict[str, Any]] = []
         index_error: Exception | None = None
         deferred_writes: list[Any] = []
         deferred_receipts: list[dict[str, Any]] = []
@@ -292,14 +462,54 @@ class PostApprovalStagesMixin:
                 persisted_observations.append(obs)
             for candidate in dissent_candidates:
                 self._ensure_lock(run)
+                target_type = str(candidate.get("target_type") or "rule")
+                target_id = str(candidate.get("target_id") or "")
+                if target_type == "rule" and self.db.get_rule(target_id) is None:
+                    # A dissent about a rule that does not exist would be an orphan `rule:*`
+                    # row nothing can ever resolve: it is reported, never persisted.
+                    orphan_dissent_targets.append(target_id)
+                    continue
                 self.db.add_dissent_record(
-                    target_type=str(candidate.get("target_type") or "rule"),
-                    target_id=str(candidate.get("target_id") or ""),
+                    target_type=target_type,
+                    target_id=target_id,
                     counter_claim=str(candidate.get("counter_claim") or ""),
                     condition_scope=str(candidate.get("condition_scope") or ""),
                     evidence_pointer=str(candidate.get("evidence_pointer") or ""),
                     session_key=str(candidate.get("session_key") or ""),
                 )
+                persisted_dissents += 1
+            if orphan_dissent_targets:
+                self.db.append_audit_event(
+                    entity_type="workflow_run",
+                    entity_id=run.run_id,
+                    event_type="dissent_target_missing",
+                    actor="p04_write",
+                    summary=(
+                        f"{len(orphan_dissent_targets)} 条分歧候选指向不存在的规则，未落库"
+                    ),
+                    payload={
+                        "target_ids": orphan_dissent_targets,
+                        "admitted_session_keys": list(run.admitted_sessions),
+                    },
+                )
+            if green_minor_skipped:
+                self.db.append_audit_event(
+                    entity_type="workflow_run",
+                    entity_id=run.run_id,
+                    event_type="review_green_minor_skipped",
+                    actor="p04_write",
+                    summary=f"{len(green_minor_skipped)} 条 green_minor 审查候选未自动入池",
+                    payload={
+                        "count": len(green_minor_skipped),
+                        "root_cause_keys": [
+                            str(c.get("root_cause_key") or "") for c in green_minor_skipped
+                        ],
+                    },
+                )
+            # The precedent-rule verdicts are settled here too: P04 owns every rule write.
+            rule_evaluation_effects = self._settle_rule_evaluations(
+                run, p02_payload, taken_out_sessions
+            )
             planned_doc_count = sum(1 for item in approved_items if item.target_kind == "knowledge_doc")
             use_batch_postflight = bool(
                 self.cfg.knowledge_sink.batch_postflight
@@ -349,7 +559,14 @@ class PostApprovalStagesMixin:
                         # that went stale between P03 and P04 (saved before routing, or edited since).
                         # A project-domain update is judged against the page as it is on disk now.
                         decision = route_knowledge_doc(
-                            self.knowledge, run, item, self._stored_sessions(item.source_session_keys), None
+                            self.knowledge,
+                            run,
+                            item,
+                            self._stored_sessions(item.source_session_keys),
+                            None,
+                            # The approved path is the path it lands on: a card the ledger
+                            # would number again here is written as the plan showed it.
+                            allow_renumber=False,
                         )
                         adapted = (
                             self.knowledge.wiki_gate.normalize_planned_document(
@@ -583,6 +800,21 @@ class PostApprovalStagesMixin:
                     if persisted_observations
                     else ""
                 )
+                + (
+                    f"；{len(green_minor_skipped)} 条 green_minor 候选未自动入池"
+                    if green_minor_skipped
+                    else ""
+                )
+                + (
+                    f"；{len(orphan_dissent_targets)} 条指向不存在规则的分歧候选未落库"
+                    if orphan_dissent_targets
+                    else ""
+                )
+                + (
+                    f"；规则回溯 {len(rule_evaluation_effects)} 条"
+                    if rule_evaluation_effects
+                    else ""
+                )
                 + git_note
             ),
             internal_checks=[
@@ -605,7 +837,10 @@ class PostApprovalStagesMixin:
                     "status": "PASS",
                     "detail": {
                         "observations": len(persisted_observations),
-                        "dissents": len(dissent_candidates),
+                        "dissents": persisted_dissents,
+                        "green_minor_skipped": len(green_minor_skipped),
+                        "orphan_dissent_targets": len(orphan_dissent_targets),
+                        "rule_evaluations": len(rule_evaluation_effects),
                     },
                 },
                 *(
@@ -684,7 +919,22 @@ class PostApprovalStagesMixin:
                 "persisted_observation_ids": [
                     str(o.get("obs_id")) for o in persisted_observations if o.get("obs_id")
                 ],
-                "persisted_dissent_count": len(dissent_candidates),
+                "persisted_dissent_count": persisted_dissents,
+                **(
+                    {"green_minor_skipped": len(green_minor_skipped)}
+                    if green_minor_skipped
+                    else {}
+                ),
+                **(
+                    {"orphan_dissent_targets": orphan_dissent_targets}
+                    if orphan_dissent_targets
+                    else {}
+                ),
+                **(
+                    {"rule_evaluation_effects": rule_evaluation_effects}
+                    if rule_evaluation_effects
+                    else {}
+                ),
                 **({"git_commit": git_commit_result} if git_commit_result is not None else {}),
             },
         )

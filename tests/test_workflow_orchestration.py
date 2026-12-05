@@ -49,6 +49,7 @@ from ai_flywheel.core.pipeline.coordinator import resolve_approval_mode
 from ai_flywheel.core.queue_service import HAND_DISTILLED_SKIP
 from ai_flywheel.models import (
     INCIDENT_APPROVAL_REASON,
+    CreateRuleRequest,
     DistillQueueItem,
     PlannedWrite,
     QueueStatus,
@@ -116,6 +117,24 @@ def _finding(session_key: str) -> dict[str, Any]:
         "suggest_rule": False,
         "skill_route": {"hit": False, "action": "none", "target_skill": "", "reason": "单次任务"},
     }
+
+
+def _dissent_rule(rt: FlywheelRuntime) -> None:
+    """The rule the review's dissent is about: P04 persists a rule dissent only when the rule exists."""
+    rt.activation.register_rule(
+        CreateRuleRequest(
+            rule_id="rule-cache-check",
+            title="缓存失效键必须核对",
+            domain="engineering",
+            triggers=["缓存"],
+            checklist=["核对失效键"],
+        )
+    )
+
+
+def _planned_rule_titles(rt: FlywheelRuntime) -> list[str]:
+    """The titles of the rules the plan created, without the one the dissent is about."""
+    return [r.title for r in rt.db.list_rules() if r.rule_id != "rule-cache-check"]
 
 
 def _review(*session_keys: str) -> dict[str, Any]:
@@ -502,6 +521,7 @@ def test_a_hand_distilled_session_yields_rules_and_observations_but_no_second_do
     """规格场景：governance_only 会话不重复写 Wiki，但正常产出规则与错题。"""
     rt, skills = _runtime(tmp_path)
     _register(rt, "s-hand")
+    _dissent_rule(rt)
     assert _declare_hand_distilled(rt)["distill_mode"] == "governance_only"
     model = _use_model(
         monkeypatch,
@@ -559,7 +579,7 @@ def test_a_hand_distilled_session_yields_rules_and_observations_but_no_second_do
     done = rt.orchestrator.approve_and_resume(run.run_id, source="test")
     assert done.status == RunStatus.PASS, done.error
     assert _knowledge_files(tmp_path) == files_before
-    assert [r.title for r in rt.db.list_rules()] == ["调用外部接口前先校验入参"]
+    assert _planned_rule_titles(rt) == ["调用外部接口前先校验入参"]
     assert (skills / "api-checklist" / "SKILL.md").is_file()
     observations = rt.db.list_mistake_observations()
     assert [o["root_cause_key"] for o in observations] == ["missing-null-guard"]
@@ -793,6 +813,7 @@ def test_a_session_declared_skip_while_the_batch_waited_for_approval_produces_no
     late_path = "lessons/2026-11-25-late-note.md"
     _register(rt, "s-late")
     _register(rt, "s-normal")
+    _dissent_rule(rt)
     _enqueue(rt, late)
     _enqueue(rt, NORMAL)
     late_rule = {
@@ -857,7 +878,7 @@ def test_a_session_declared_skip_while_the_batch_waited_for_approval_produces_no
     assert done.status == RunStatus.PASS, done.error
     # The other session of the batch is not touched: its document, rule, mistake and dissent land.
     assert _knowledge_files(tmp_path) == [NORMAL_PATH]
-    assert [r.title for r in rt.db.list_rules()] == ["调用外部接口前先校验入参"]
+    assert _planned_rule_titles(rt) == ["调用外部接口前先校验入参"]
     assert sorted(path.name for path in skills.iterdir()) == []
     assert [o["root_cause_key"] for o in rt.db.list_mistake_observations()] == ["missing-null-guard"]
     assert [d["session_key"] for d in rt.db.list_dissent_records()] == [NORMAL]

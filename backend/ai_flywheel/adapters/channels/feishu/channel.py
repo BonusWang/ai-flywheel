@@ -92,9 +92,6 @@ class FeishuChannel:
             return f"transient:{st.get('state')}"
         return f"down:{st.get('state')}"
 
-    def interactive_allowed(self) -> bool:
-        return self.process_role == "serve" and self.availability() == "ok"
-
     # ---------------- 提问卡首发（任意进程，编排器挂起分支调用） ----------------
 
     def first_send(self, *, card_id: str, run, reasons: list[str], portal_url: str) -> None:

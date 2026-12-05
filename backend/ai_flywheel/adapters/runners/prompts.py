@@ -32,6 +32,13 @@ P02_MIDDLE_OMITTED = "\n...[middle omitted]...\n"
 P02_EXISTING_OBSERVATIONS_LIMIT = 30
 P02_EXISTING_OBSERVATION_TITLE_CHARS = 60
 
+# The active precedent rules the P02 prompt may carry for a rule check, so a rule a session
+# was shown before it ran is judged against what the session then did: at most 20 entries,
+# a title no longer than 80 characters and list items no longer than 120.
+P02_PREFLIGHT_RULES_LIMIT = 20
+P02_PREFLIGHT_RULE_TITLE_CHARS = 80
+P02_PREFLIGHT_RULE_ITEM_CHARS = 120
+
 # The client's structured brief of a session: the heading the prompt carries it under, and
 # the header line of the block the queue writes after the dialogue of a queue item.
 P02_BRIEF_MARKER = "[structured_brief]"
@@ -143,6 +150,51 @@ def _render_existing_observations(
     return entries
 
 
+def _render_preflight_rules(rules: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """The compact precedent-rule list the P02 prompt may carry.
+
+    At most `P02_PREFLIGHT_RULES_LIMIT` entries, each with what a reviewer needs to judge
+    whether the session honoured the rule: its id, a short title, the must-checks, the
+    forbidden routes and the sessions it was injected into. Every text goes through the
+    same privacy helpers as the rest of the prompt; an entry without a usable rule id is
+    skipped, because there is no id to hand back.
+    """
+    entries: list[dict[str, Any]] = []
+    for rule in rules or []:
+        if not isinstance(rule, dict):
+            continue
+        rule_id = str(rule.get("rule_id") or "").strip()
+        if not rule_id:
+            continue
+        safe_id = mask_credential_shapes(strip_private_tags(rule_id)).strip()
+        if not safe_id or safe_id != rule_id:
+            continue
+
+        def _texts(value: Any, limit: int) -> list[str]:
+            items = value if isinstance(value, list) else []
+            return [
+                " ".join(mask_credential_shapes(strip_private_tags(str(item or ""))).split())[:limit]
+                for item in items
+                if str(item or "").strip()
+            ]
+
+        session_keys = [str(key or "").strip() for key in (rule.get("session_keys") or []) if str(key or "").strip()]
+        entries.append(
+            {
+                "rule_id": safe_id[:80],
+                "title": " ".join(
+                    mask_credential_shapes(strip_private_tags(str(rule.get("title") or ""))).split()
+                )[:P02_PREFLIGHT_RULE_TITLE_CHARS],
+                "checklist": _texts(rule.get("checklist"), P02_PREFLIGHT_RULE_ITEM_CHARS)[:5],
+                "forbidden_routes": _texts(rule.get("forbidden_routes"), P02_PREFLIGHT_RULE_ITEM_CHARS)[:3],
+                "session_keys": session_keys[:P02_MAX_SESSIONS],
+            }
+        )
+        if len(entries) >= P02_PREFLIGHT_RULES_LIMIT:
+            break
+    return entries
+
+
 def _p02_session_entry(session: SessionRecord, text: str, limit: int) -> dict[str, str]:
     """One session of the P02 input: what identifies it, its structured brief, then its dialogue.
 
@@ -177,14 +229,18 @@ def _build_p02_prompt(
     *,
     session_char_limit: int | None = None,
     existing_observations: list[dict[str, Any]] | None = None,
+    preflight_rules: list[dict[str, Any]] | None = None,
 ) -> str:
     """The P02 prompt of a batch.
 
     ``session_char_limit`` is how much of one session's dialogue it may carry; a caller that
     passes none gets `P02_SESSION_TEXT_LIMIT`. ``existing_observations`` is the observing
     mistake pool, when the caller read one: a non-empty list adds a compact block that asks
-    the reviewer to reuse an existing ``root_cause_key`` for a recurrence. A caller that
-    passes none, or an empty list, gets the prompt it had, byte for byte.
+    the reviewer to reuse an existing ``root_cause_key`` for a recurrence. ``preflight_rules``
+    is the active precedent rules the sessions were shown before they ran, when the caller
+    read them: a non-empty list adds the rule-check instruction and the ``rule_evaluations``
+    output. A caller that passes none, or an empty list, for either gets the prompt without
+    that block, byte for byte.
     """
     limit = P02_SESSION_TEXT_LIMIT if session_char_limit is None else max(1, int(session_char_limit))
     payload = [_p02_session_entry(s, t, limit) for s, t in sessions[:P02_MAX_SESSIONS]]
@@ -203,6 +259,27 @@ def _build_p02_prompt(
         if observation_entries
         else ""
     )
+    preflight_rule_entries = _render_preflight_rules(preflight_rules)
+    preflight_rules_note = (
+        "PREFLIGHT RULE CHECK: \"preflight_rules\" in the input lists the active precedent rules that were "
+        "injected into these sessions before they ran (rule_id, title, checklist, forbidden_routes, "
+        "session_keys). For every listed rule, judge from the dialogue whether the session honoured it, and "
+        "return one entry per (rule_id, session_key) in the top-level \"rule_evaluations\" array: \"rule_id\" "
+        "(copied verbatim), \"session_key\" (copied verbatim, one of that rule's session_keys), \"verdict\" "
+        "(\"passed\" | \"violated\" | \"not_applicable\") and \"evidence\" (what in the session shows it). Use "
+        "\"passed\" only with concrete evidence that the checklist was followed; use \"violated\" when the "
+        "session took a forbidden route or skipped a must-check; use \"not_applicable\" when the task never "
+        "touched the rule's subject. Never invent a rule_id that is not listed.\n"
+        if preflight_rule_entries
+        else ""
+    )
+    # The rule-check output exists in the schema only when the prompt asked for it.
+    rule_evaluations_schema = (
+        ',"rule_evaluations":[{"rule_id":"...","session_key":"...","verdict":"passed|violated|not_applicable",'
+        '"evidence":"..."}]'
+        if preflight_rule_entries
+        else ""
+    )
     weekly_note = (
         "This is a FRIDAY WEEKLY REVIEW (phase=both): pay extra attention to cross-session recurring workflows, "
         "overlapping skills, and recurring issues that should be encapsulated into a reusable Skill or rule.\n"
@@ -218,8 +295,10 @@ def _build_p02_prompt(
         "with NO reusable takeaway, you MUST set worthy=false, category='temp_chat', and skip_reason (do NOT fabricate lessons).\n"
         "Analyze the sessions for:\n"
         "(1) worthiness + factual lessons with CLEAN concise Chinese titles (NEVER use raw IDs like 'codex · 01a2072f'),\n"
-        "(2) mistakes/pitfalls for the Mistake Observation Pool graded as 'red_silent' (silent failure or user-caught outage), "
-        "'yellow_caught' (self/tool caught), or 'green_minor', with root_cause_key (kebab-case) and thinking_root_cause,\n"
+        "(2) mistakes/pitfalls for the Mistake Observation Pool graded as 'red_silent' (silent failure or user-caught outage) "
+        "or 'yellow_caught' (self/tool caught), with root_cause_key (kebab-case) and thinking_root_cause. A one-off minor "
+        "slip that was corrected on the spot is NOT a mistake observation: NEVER report it (do NOT emit 'green_minor'); "
+        "report a 'yellow_caught' mistake only when it can recur across tasks,\n"
         "(3) dissents/exceptions where a session shows an existing rule or experience card does NOT apply (preserve counter-evidence),\n"
         "(4) repeated multi-step workflows worth encapsulating into a new Skill or updating an existing Skill "
         "(compare against existing_skills to avoid duplicates).\n"
@@ -245,6 +324,7 @@ def _build_p02_prompt(
         "delivery, a decision or a domain fact as an event when it stands apart from the session's other events. "
         "Leave the array empty ([]) when there is no such event.\n"
         f"{existing_observations_note}"
+        f"{preflight_rules_note}"
         "Return STRICT JSON ONLY:\n"
         '{"findings":[{"session_key":"...","client":"...","project":"...","title":"简洁中文标题",'
         '"worthy":true,"category":"project|knowledge|workflow|temp_chat","skip_reason":"",'
@@ -255,11 +335,12 @@ def _build_p02_prompt(
         '"pitfalls":["..."]}],"architecture_flows":["..."],"business_calibers":["..."]}}],'
         '"events":[{"event_id":"ev-1","kind":"delivery|incident|decision|domain_fact","title":"简洁中文标题",'
         '"summary":"...","session_key":"..."}],'
-        '"mistakes":[{"root_cause_key":"kebab-case-root-cause","severity_grade":"red_silent|yellow_caught|green_minor",'
+        '"mistakes":[{"root_cause_key":"kebab-case-root-cause","severity_grade":"red_silent|yellow_caught",'
         '"title":"简短错题标题","phenomenon":"发生了什么","truth":"正确做法","thinking_root_cause":"思维盲点",'
         '"caught_by":"user|tool|self","session_key":"..."}],'
         '"dissents":[{"target_type":"rule|knowledge_doc|skill","target_id":"rule-id-or-path",'
         '"counter_claim":"反例或例外说明","condition_scope":"适用例外条件","evidence_pointer":"...","session_key":"..."}],'
+        f"{rule_evaluations_schema}"
         '"repeated_workflows":[{"session_key":"...","name_hint":"kebab-case-skill-slug","title":"简洁中文标题",'
         '"summary":"...","existing_skill_match":"existing-slug-or-null","action":"create|update","reason":"..."}]}\n\n'
         + json.dumps(
@@ -271,6 +352,11 @@ def _build_p02_prompt(
                 **(
                     {"existing_observations": observation_entries}
                     if observation_entries
+                    else {}
+                ),
+                **(
+                    {"preflight_rules": preflight_rule_entries}
+                    if preflight_rule_entries
                     else {}
                 ),
             },
@@ -341,7 +427,9 @@ def _p03_incident_text(routing_candidates: RoutingCandidates | None) -> str:
         f'"incident" for it ("routing_candidates.incident_pages"). An incident card is a "knowledge_doc" whose '
         f'"relative_path" is "{directory}/<YYYY-MM-DD>-<slug>.md" (a sequence number and a dash may come first: '
         '"NNN-YYYY-MM-DD-<slug>.md"), whose "wiki_route" is {"page_type": "incident", "project": null, "reason": "..."} '
-        '— the one case in which a null project is routed — and whose "action" is "create". Its "content_preview" is '
+        '— the one case in which a null project is routed — and whose "action" is "create". Leave the sequence number '
+        "out unless the ledger's own convention requires one: once the ledger directory exists the engine puts the next "
+        'free number in front of a name that carries none, and it never writes over a page that exists. Its "content_preview" is '
         'the card itself: no "# " title; frontmatter is optional (the engine completes what the contract requires and '
         "keeps a value the draft states); and exactly these level-2 sections, in this order: "
         '"## 定性" (what kind of incident it is and how severe), "## 事实核验" (what was checked and found, each '
@@ -351,6 +439,33 @@ def _p03_incident_text(routing_candidates: RoutingCandidates | None) -> str:
         "leave a section you cannot fill empty rather than inventing it. "
         "An incident page is a sensitive write: it is flagged for a human approval.\n"
     )
+
+
+def _p03_card_threshold_text(routing_candidates: RoutingCandidates | None) -> str:
+    """What earns a practice card of its own, and which card, for a Wiki that offers one; nothing otherwise."""
+    if routing_candidates is None or not routing_candidates.routable:
+        return ""
+    offered = set(routing_candidates.page_types)
+    note = "project-practice-note" in offered
+    lite = "project-practice-lite" in offered
+    if not note and not lite:
+        return ""
+    parts = [
+        "CARD THRESHOLD: a knowledge_doc is a card someone will act on again, not a log of what happened. "
+        "A routine one-off re-test, a daily operation log or anything with no value across tasks MUST NOT become a "
+        "card of its own: leave it out of the plan. "
+    ]
+    if lite:
+        parts.append(
+            'A single command, an environment fact or a one-line gotcha goes to "project-practice-lite" (a lite card, '
+            "within 20 lines). "
+        )
+    if note:
+        parts.append(
+            'Use "project-practice-note" only for a deep practice that will be reused across tasks, and keep it '
+            "within 80 lines. "
+        )
+    return "".join(parts) + "\n"
 
 
 def _p03_events_text(events: list[Any], routing_candidates: RoutingCandidates | None) -> str:
@@ -517,6 +632,7 @@ def _build_p03_prompt(
         routing_candidates, max_domain_writes=max_domain_writes, total_write_set=total_write_set
     )
     incident_paragraph = _p03_incident_text(routing_candidates)
+    card_threshold_paragraph = _p03_card_threshold_text(routing_candidates)
     events = [event for event in (review_findings.get("events") or []) if isinstance(event, dict)]
     events_paragraph = _p03_events_text(events, routing_candidates)
     routable = routing_candidates is not None and routing_candidates.routable
@@ -615,6 +731,7 @@ def _build_p03_prompt(
         "its content, within the limits the knowledge base sets for the page type: a project experience card "
         "(实战经验卡) stays within 80 lines and a lite card (轻记卡) within 20 lines; a project-domain page carries "
         "only the difference the session verified (已证差量), never a restatement of what the page already holds.\n"
+        f"{card_threshold_paragraph}"
         f"{skill_sections_note}"
         f"{skill_cadence_note}"
         f"{hand_distilled_note}"

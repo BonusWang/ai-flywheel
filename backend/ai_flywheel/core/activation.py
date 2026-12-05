@@ -23,6 +23,56 @@ from ai_flywheel.storage.db import FlywheelDB
 from ai_flywheel.storage.db.schema import extract_preflight_signal_terms
 from ai_flywheel.storage.fs_store import ImmutableFileStore, canonical_hash
 
+#: The one prefix a promoted rule title carries.
+RULE_TITLE_PREFIX = "避坑规则："
+_RULE_TITLE_PREFIX_RE = re.compile(r"^(?:避坑规则\s*[:：]\s*)+")
+#: Punctuation, whitespace and hyphens: the structural breaks of a title.
+_PHRASE_BREAK_RE = re.compile(
+    r"[\s,，。.;；:：、/\\|()（）\[\]【】<>《》\"'“”‘’!?！？·~`@#$%^&*+=\-]+"
+)
+#: Connectors that glue two clauses together. Splitting on them (longest first)
+#: yields phrases a task text can actually contain, never fixed-width slices.
+_PHRASE_CONNECTOR_RE = re.compile(
+    "导致|引发|禁止|必须|但|而|却|的|与|和|或|及|被|把|将|未|不|须"
+)
+_PHRASE_STOPWORDS = frozenset(
+    {
+        "导致", "引发", "禁止", "必须", "但", "而", "却", "的", "与", "和",
+        "或", "及", "被", "把", "将", "未", "不", "须",
+    }
+)
+_CJK_RE = re.compile(r"[一-鿿]")
+_LATIN_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_PHRASE_MIN_LEN = 2
+_PHRASE_MAX_LEN = 12
+_PHRASE_MAX_COUNT = 5
+
+
+def derive_phrase_triggers(title: str, *, limit: int = _PHRASE_MAX_COUNT) -> list[str]:
+    """Split a title into clean trigger phrases.
+
+    Breaks on punctuation / whitespace / hyphens and on clause connectors, then
+    drops fragments shorter than 2 or longer than 12 characters, pure digits and
+    bare connectors. What survives is de-duplicated and the most specific
+    (longest) phrases win, so a rule is triggered by a phrase a task can really
+    contain instead of a fixed-width slice of a sentence.
+    """
+    text = _RULE_TITLE_PREFIX_RE.sub("", str(title or "").strip()).lower()
+    phrases: list[str] = []
+    for chunk in _PHRASE_BREAK_RE.split(text):
+        for piece in _PHRASE_CONNECTOR_RE.split(chunk):
+            phrase = piece.strip("-_")
+            if not phrase or phrase in _PHRASE_STOPWORDS or phrase.isdigit():
+                continue
+            if not (_PHRASE_MIN_LEN <= len(phrase) <= _PHRASE_MAX_LEN):
+                continue
+            if _CJK_RE.search(phrase) is None and _LATIN_TOKEN_RE.fullmatch(phrase) is None:
+                continue
+            if phrase not in phrases:
+                phrases.append(phrase)
+    # ``sorted`` is stable: equal-length phrases keep their first-seen order.
+    return sorted(phrases, key=len, reverse=True)[:limit]
+
 
 class ActivationEngine:
     """Context activation, skill probing, and two-tier rule revalidation lifecycle."""
@@ -116,14 +166,22 @@ class ActivationEngine:
 
     def preflight_activate(self, req: PreflightRequest) -> PreflightResponse:
         mode = self.policies.determine_anti_laziness_mode(req.task, req.mode)
+        # The structured response keeps carrying the full cards; only the injected
+        # compact context is incremental, so a continuation turn does not repeat
+        # what the same session was already told in an earlier turn.
         policy_card = self.policies.render_anti_laziness_card(mode)
         prefs_card = self.policies.render_user_preferences_card()
+        session_key = f"{req.client}:{req.session_id}" if req.session_id else ""
+        history = self.db.list_session_preflight_history(session_key) if session_key else []
+        prior_modes = {str(entry.get("anti_laziness_mode") or "") for entry in history}
+        prior_rule_ids = {
+            rid for entry in history for rid in (entry.get("matched_rule_ids") or [])
+        }
         matched_rules = self.match_rules(req.task, req.project)
         for rule in matched_rules:
             self.db.increment_rule_hit(rule.rule_id)
         suggested_skills = self.suggest_skills(req.task, matched_rules)
         knowledge_silenced = not extract_preflight_signal_terms(req.task)
-        session_key = f"{req.client}:{req.session_id}" if req.session_id else ""
         already_surfaced = (
             set(self.db.list_session_preflight_knowledge_pointers(session_key))
             if session_key
@@ -149,14 +207,29 @@ class ActivationEngine:
                 hit["freshness_warning"] = "⚠️ [已过复核期，执行前请先核实]"
         knowledge_hits.sort(key=lambda h: 1 if h.get("is_expired") else 0)
 
+        # ---- incremental injection: what this turn's compact context still owes the session
+        is_continuation = bool(history)
+        compact_policy_card = policy_card
+        compact_prefs_card = prefs_card
+        if is_continuation:
+            compact_prefs_card = ""
+            if mode == "execution" and "execution" not in prior_modes:
+                # First upgrade from baseline to execution: add only the execution rules.
+                compact_policy_card = self.policies.render_anti_laziness_card(
+                    "execution", include_baseline=False
+                )
+            else:
+                compact_policy_card = ""
+        new_rules = [r for r in matched_rules if r.rule_id not in prior_rule_ids]
+
         compact_lines: list[str] = []
-        if policy_card:
-            compact_lines.append(policy_card)
-        if prefs_card:
-            compact_lines.append(prefs_card)
-        if matched_rules:
+        if compact_policy_card:
+            compact_lines.append(compact_policy_card)
+        if compact_prefs_card:
+            compact_lines.append(compact_prefs_card)
+        if new_rules:
             compact_lines.append("[命中先例规则]")
-            for r in matched_rules:
+            for r in new_rules:
                 badge = "已验证" if r.status == RuleStatus.VERIFIED_ACTIVE else "待自然验证"
                 compact_lines.append(f"- ({r.rule_id} · {badge}) {r.title}")
                 if r.checklist:
@@ -176,7 +249,7 @@ class ActivationEngine:
                 for h in knowledge_hits
             ]
             compact_lines.append("[关联知识指针] " + ", ".join(formatted_hits))
-        if mode == "execution" and matched_rules:
+        if mode == "execution" and new_rules:
             # A closing nudge, never a gate: a rule only moves forward on an explicit
             # outcome with evidence, but the task that just used it is the right moment
             # to ask for one.
@@ -196,6 +269,7 @@ class ActivationEngine:
             "task_fingerprint": task_fp,
             "anti_laziness_mode": mode,
             "matched_rule_ids": [r.rule_id for r in matched_rules],
+            "policy_deduped": is_continuation,
             "suggested_skills": [s["name"] for s in suggested_skills],
             "knowledge_pointers": [h["doc_path"] for h in knowledge_hits],
             "knowledge_retrieval_silenced": knowledge_silenced,
@@ -344,11 +418,11 @@ class ActivationEngine:
         obs = self.db.get_mistake_observation(obs_id)
         if not obs:
             return None
-        tokens = re.findall(r"[a-zA-Z0-9_-]{3,}|[一-鿿]{2,6}", obs["title"])
-        triggers = list(dict.fromkeys(tokens))[:5] or ["review"]
+        base_title = _RULE_TITLE_PREFIX_RE.sub("", str(obs["title"] or "").strip())
+        triggers = derive_phrase_triggers(base_title) or ["review"]
         sess_keys = obs.get("session_keys") or []
         req = CreateRuleRequest(
-            title=f"避坑规则：{obs['title'][:36]}",
+            title=f"{RULE_TITLE_PREFIX}{base_title[:36]}",
             domain="engineering",
             projects=["generic"],
             triggers=triggers,

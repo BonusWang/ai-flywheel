@@ -413,6 +413,12 @@ class FlywheelRuntime:
             merged["workflow"]["daily_cron"] = cleaned_cron
         updated.base_dir = self.cfg.base_dir
         updated.config_path = self.cfg.config_path
+        updated._external_workspace_project_rules = list(
+            getattr(self.cfg, "_external_workspace_project_rules", [])
+        )
+        updated._external_exclude_content_prefixes = list(
+            getattr(self.cfg, "_external_exclude_content_prefixes", [])
+        )
         save_config(updated)
         # Apply in-place to all holders sharing self.cfg reference
         for field_name in FlywheelConfig.model_fields:

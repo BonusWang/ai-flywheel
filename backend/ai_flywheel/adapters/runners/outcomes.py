@@ -36,6 +36,7 @@ from ai_flywheel.adapters.runners.normalizers import (
     _normalize_plan_item,
     normalize_domain_signals,
     normalize_review_events,
+    normalize_rule_evaluations,
     sanitize_review_payload,
 )
 from ai_flywheel.adapters.wiki.router import RoutingCandidates
@@ -457,12 +458,15 @@ def _review_from_runner_output(
     review: dict[str, Any] = {
         key: sanitize_review_payload(value)
         for key, value in parsed.items()
-        if key not in {"events", "findings", "mistakes", "dissents", "repeated_workflows"}
+        if key not in {"events", "findings", "mistakes", "dissents", "repeated_workflows", "rule_evaluations"}
     }
     review["findings"] = sanitize_review_payload(findings)
     for key in ("mistakes", "dissents", "repeated_workflows"):
         raw_list = parsed.get(key)
         review[key] = sanitize_review_payload(raw_list if raw_list is not None else [])
+    # Optional in the review contract too: whether the sessions honoured the precedent rules
+    # their preflight injected. Absent, or anything that is not a usable entry, means none.
+    review["rule_evaluations"] = normalize_rule_evaluations(parsed.get("rule_evaluations"))
     # Optional in the review contract too: the things a session did that stand on their own
     # (a delivery, an incident, a decision, a domain fact). Absent means none was recorded.
     review["events"] = normalize_review_events(parsed.get("events"))

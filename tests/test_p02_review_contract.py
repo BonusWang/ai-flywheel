@@ -1025,7 +1025,16 @@ def test_the_session_budget_is_a_configured_setting(tmp_path: Path, monkeypatch:
     seen: list[int | None] = []
     real = prompts_mod._build_p02_prompt
 
-    def spy(sessions, open_retros, existing_skills, phase, *, session_char_limit=None, existing_observations=None):
+    def spy(
+        sessions,
+        open_retros,
+        existing_skills,
+        phase,
+        *,
+        session_char_limit=None,
+        existing_observations=None,
+        preflight_rules=None,
+    ):
         seen.append(session_char_limit)
         return real(
             sessions,
@@ -1034,6 +1043,7 @@ def test_the_session_budget_is_a_configured_setting(tmp_path: Path, monkeypatch:
             phase,
             session_char_limit=session_char_limit,
             existing_observations=existing_observations,
+            preflight_rules=preflight_rules,
         )
 
     monkeypatch.setattr(clients_mod, "_build_p02_prompt", spy)

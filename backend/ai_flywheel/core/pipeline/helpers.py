@@ -321,11 +321,16 @@ def route_knowledge_doc(
     item: PlannedWrite,
     sessions_by_key: dict[str, SessionRecord],
     candidates: RoutingCandidates | None,
+    *,
+    allow_renumber: bool = True,
+    reserved_incident_names: set[str] | None = None,
+    reserved_incident_sessions: set[str] | None = None,
 ) -> RouteDecision:
     """Validate a knowledge document's routing declaration against the mounted Wiki contract.
 
     Only the dry-run planner's plans fall back to evidence-based routing; a model plan must
-    declare where every knowledge document lives.
+    declare where every knowledge document lives. ``allow_renumber`` off is the re-check
+    before a write: an incident card lands on the path its plan was approved with.
     """
     project_hint: list[str] = []
     workspaces: list[str] = []
@@ -349,6 +354,9 @@ def route_knowledge_doc(
         # that exists, a create is built from the template, and records where it came from.
         action=item.action,
         source_sessions=list(item.source_session_keys),
+        allow_renumber=allow_renumber,
+        reserved_incident_names=reserved_incident_names,
+        reserved_incident_sessions=reserved_incident_sessions,
     )
 
 

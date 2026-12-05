@@ -61,7 +61,10 @@ sessions:
   scan_quiet_window_seconds: 900
 
   # Session triage:
-  #   exclude_content_prefixes - session content prefixes to exclude (e.g. headless batch scripts)
+  #   exclude_content_prefixes - session content prefixes to exclude (e.g. headless batch scripts,
+  #                          delegated read-only review sub-sessions). A session whose first user
+  #                          message, body or title starts with one is `excluded (SUBAGENT_FRAGMENT)`,
+  #                          whether or not it is attached to a parent session.
   #   controlled_write_markers - phrases that identify a controlled knowledge-base write dispatch
   #                          in your installation (a heading of its dispatch template, the name of
   #                          its writer skill). A session whose only instruction carries one is
@@ -69,9 +72,19 @@ sessions:
   #                          conversation to distill. Built in already: an approved write-set named
   #                          together with the write contract (postflight check, pre/postimage,
   #                          controlled-write wording) in a single-instruction brief.
+  #   workspace_project_rules - workspace path → project name mapping, e.g.
+  #                          [{"project": "demo-app", "patterns": ["demo-app", "demo-service"]}].
+  #                          The workspace is normalized (`\` → `/`, lower case); the first rule
+  #                          whose pattern matches a path segment or a substring names the project,
+  #                          so a sub-repository workspace no longer falls into `generic`.
+  #                          Business project names are private: keep them in
+  #                          `<profile.override_dir>/project_mappings.yaml` (same two keys:
+  #                          `workspace_project_rules` and `exclude_content_prefixes`), which is
+  #                          merged into this triage configuration at load time.
   triage:
     exclude_content_prefixes: []
     controlled_write_markers: []
+    workspace_project_rules: []
 
 # Pluggable knowledge sink (decoupled from flywheel policies)
 knowledge_sink:

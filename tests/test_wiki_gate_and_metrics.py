@@ -580,19 +580,22 @@ def test_normalize_maps_draft_sections_without_fabrication(tmp_path: Path):
 
     rel, md, body, frontmatter = adapt(draft, f"沉淀来自 {session_key} 的协作经验卡")
 
-    # The recorded anomaly is the mistake; no boilerplate mistake is invented.
-    assert anomaly in section(body, "错误示范")
+    # The recorded anomaly is the red line; no boilerplate mistake is invented.
+    assert anomaly in section(body, "避坑红线")
     assert "跳过前置核查或凭记忆沿用过期方案" not in body
-    # Every fact survives the mapping.
+    # Every fact survives the mapping, whole: the draft's section is not sliced.
     for fact in facts:
-        assert fact in section(body, "好流程") or fact in section(body, "关键事项")
-    assert "下次先定稿草稿再预检。" in section(body, "好流程")
-    assert "适用前提与失效条件：仅适用于带 preflight 的受控写入。" in section(body, "关键事项")
-    assert "分歧与反例" in section(body, "遗留与待办")
+        assert fact in section(body, "关键事实与边界")
+    assert "下次先定稿草稿再预检。" in section(body, "可执行做法")
+    assert "仅适用于带 preflight 的受控写入。" in section(body, "关键事实与边界")
+    assert "分歧与反例" in section(body, "关键事实与边界")
     # The description is a real statement, never the raw session key.
     assert frontmatter["description"] == anomaly
     assert session_key not in frontmatter["description"]
-    assert f"> 背景与结论：{anomaly}" in body
+    assert f"> 一句话结论：{anomaly}" in body
+    assert "适用触发" not in body  # the draft states none, and none is invented
+    # The draft's own tags are kept; no generic word is added to them.
+    assert frontmatter["tags"] == ["wiki"]
     assert frontmatter["record_id"] == f"{date.today().isoformat()}-card-{__import__('hashlib').sha1('受控写入门禁排查'.encode('utf-8')).hexdigest()[:8]}"
     assert gate.validate_document(rel, md).ok
 
@@ -600,9 +603,10 @@ def test_normalize_maps_draft_sections_without_fabrication(tmp_path: Path):
     _, _, _, frontmatter = adapt(draft, "写入后必须比对草稿与目标文件的哈希")
     assert frontmatter["description"] == "写入后必须比对草稿与目标文件的哈希"
 
-    # Without a recorded anomaly the section says so instead of inventing one.
+    # Without a recorded anomaly the section says so in one word instead of inventing one.
     _, _, body, frontmatter = adapt(draft.replace(f"## 异常与根因线索\n- {anomaly}\n\n", ""), "")
-    assert "本次会话未记录具体的错误示范" in section(body, "错误示范")
+    assert "- 无" in section(body, "避坑红线")
+    assert "本次会话未记录" not in body and "复测验证" not in body
     assert frontmatter["description"] == facts[0]
 
 

@@ -334,6 +334,85 @@ class SessionRepoMixin:
             row = conn.execute("SELECT COUNT(*) AS cnt FROM preflight_receipts").fetchone()
             return int(row["cnt"]) if row else 0
 
+    def list_session_preflight_history(self, session_key: str, limit: int = 200) -> list[dict[str, Any]]:
+        """Earlier preflight receipts of one session, oldest first (read-only).
+
+        A receipt stores its client and session id in their own columns; the
+        session key is ``client:session_id``. The history answers "what has this
+        session already been told?" — the injection mode and the rules that were
+        expanded in an earlier turn — so a continuation turn can inject only the
+        delta. An empty key, a key without a client part or an unknown session
+        yields an empty list.
+        """
+        key = str(session_key or "")
+        client, separator, session_id = key.partition(":")
+        if not separator or not client or not session_id:
+            return []
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT receipt_id, anti_laziness_mode, matched_rule_ids_json, created_at
+                FROM preflight_receipts
+                WHERE client = ? AND session_id = ?
+                ORDER BY created_at ASC, receipt_id ASC
+                LIMIT ?
+                """,
+                (client, session_id, max(1, int(limit))),
+            ).fetchall()
+        history: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                matched = json.loads(row["matched_rule_ids_json"] or "[]")
+            except (TypeError, ValueError):
+                matched = []
+            history.append(
+                {
+                    "receipt_id": str(row["receipt_id"]),
+                    "anti_laziness_mode": str(row["anti_laziness_mode"] or ""),
+                    "matched_rule_ids": [str(rid) for rid in matched if str(rid).strip()]
+                    if isinstance(matched, list)
+                    else [],
+                    "created_at": str(row["created_at"] or ""),
+                }
+            )
+        return history
+
+    def list_preflight_matched_rule_ids(self, session_keys: list[str]) -> dict[str, list[str]]:
+        """Rule ids each session's preflight receipts matched, per session key (read-only).
+
+        The receipts are the evidence of which precedent rules a session was actually
+        shown before it ran, so P02 can ask the reviewer to judge those rules against
+        the dialogue. A session without a receipt is absent from the result, and every
+        key that is present keeps its rule ids in first-seen order without duplicates.
+        """
+        result: dict[str, list[str]] = {}
+        for raw_key in dict.fromkeys(str(key or "") for key in session_keys):
+            client, separator, session_id = raw_key.partition(":")
+            if not separator or not client or not session_id:
+                continue
+            with self.connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT matched_rule_ids_json FROM preflight_receipts
+                    WHERE client = ? AND session_id = ?
+                    ORDER BY created_at ASC, receipt_id ASC
+                    """,
+                    (client, session_id),
+                ).fetchall()
+            rule_ids: list[str] = []
+            for row in rows:
+                try:
+                    matched = json.loads(row["matched_rule_ids_json"] or "[]")
+                except (TypeError, ValueError):
+                    continue
+                for rid in matched if isinstance(matched, list) else []:
+                    value = str(rid or "").strip()
+                    if value and value not in rule_ids:
+                        rule_ids.append(value)
+            if rule_ids:
+                result[raw_key] = rule_ids
+        return result
+
     # ---------------- Exact counts ----------------
     # The publication layer reports how many things there are. Counting a page
     # of rows caps the number at the page size, so the counts live in SQL: a

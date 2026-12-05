@@ -6,17 +6,42 @@ modules so every layer can import it cleanly.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 __all__ = [
+    "fence_closes",
+    "fence_open",
     "parse_frontmatter",
     "parse_frontmatter_file",
     "split_frontmatter",
     "trim_blank_lines",
 ]
+
+_FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})(.*)$")
+
+
+def fence_open(line: str) -> tuple[str, int] | None:
+    """If ``line`` opens a CommonMark fenced code block, return ``(marker_char, length)``."""
+    m = _FENCE_RE.match(line)
+    if not m:
+        return None
+    marker, info = m.group(1), m.group(2)
+    if marker[0] == "`" and "`" in info:
+        return None
+    return (marker[0], len(marker))
+
+
+def fence_closes(line: str, marker_char: str, marker_len: int) -> bool:
+    """CommonMark closing fence: >= opening length of the same fence char, trailing whitespace only."""
+    m = _FENCE_RE.match(line)
+    if not m:
+        return False
+    marker, rest = m.group(1), m.group(2)
+    return marker[0] == marker_char and len(marker) >= marker_len and not rest.strip()
 
 
 def split_frontmatter(content: str) -> tuple[str | None, str]:

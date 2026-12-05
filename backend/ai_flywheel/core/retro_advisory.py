@@ -12,7 +12,9 @@ from typing import Any
 
 from ai_flywheel.models import RetroItem, SignalKind
 
-#: Built-in read-only / inspection tools that never mutate state.
+#: Built-in read-only / inspection tools that never mutate state. Browser
+#: observation, polling and inspection tools belong here: a page snapshot or a
+#: "wait for text" call repeated in a turn is normal polling, not a retry loop.
 READONLY_TOOLS_LOWER: frozenset[str] = frozenset(
     {
         "read_file",
@@ -26,6 +28,18 @@ READONLY_TOOLS_LOWER: frozenset[str] = frozenset(
         "grep_search",
         "list_resources",
         "read_resource",
+        "browser_snapshot",
+        "browser_evaluate",
+        "browser_wait_for",
+        "browser_take_screenshot",
+        "navigate_page",
+        "list_pages",
+        "take_snapshot",
+        "take_screenshot",
+        "wait_for",
+        "get_page",
+        "list_console_messages",
+        "list_network_requests",
     }
 )
 
@@ -44,8 +58,34 @@ TEXT_EDIT_TOOLS_LOWER: frozenset[str] = frozenset(
     }
 )
 
-#: Benign tool name fragments (plan/todo tracking & read-only MCP query tools)
-#: that naturally fire repeatedly in a turn and should not trip retry-loop alerts.
+#: Plain-text tools: they carry text payloads and never execute a command.
+PLAIN_TEXT_TOOLS_LOWER: frozenset[str] = frozenset({"structuredoutput"})
+
+#: Tools that never execute a command, whatever text passes through them.
+NON_EXECUTION_TOOLS_LOWER: frozenset[str] = TEXT_EDIT_TOOLS_LOWER | PLAIN_TEXT_TOOLS_LOWER
+
+#: Default command-execution tool patterns (case-insensitive substrings). Only a
+#: tool matching one of these can raise a ``high_risk_tool`` signal, so a
+#: structured-output payload or a document edit mentioning ``rm -rf`` stays quiet.
+DEFAULT_COMMAND_TOOL_PATTERNS: tuple[str, ...] = (
+    "bash",
+    "exec_command",
+    "run_command",
+    "exec",
+    "command",
+    "powershell",
+    "pwsh",
+    "cmd",
+    "shell",
+    "terminal",
+    "kubectl",
+    "dbx",
+    "sql",
+)
+
+#: Benign tool name fragments (plan/todo tracking, read-only MCP query tools and
+#: browser observation) that naturally fire repeatedly in a turn and should not
+#: trip retry-loop alerts.
 BENIGN_TOOL_PATTERNS: tuple[str, ...] = (
     "update_plan",
     "update_goal",
@@ -58,6 +98,19 @@ BENIGN_TOOL_PATTERNS: tuple[str, ...] = (
     "list_sessions",
     "list_resources",
     "get_status",
+    "browser_snapshot",
+    "browser_evaluate",
+    "browser_wait_for",
+    "browser_take_screenshot",
+    "navigate_page",
+    "list_pages",
+    "take_snapshot",
+    "take_screenshot",
+    "wait_for",
+    "get_page",
+    "list_console_messages",
+    "list_network_requests",
+    "structuredoutput",
     "__list_",
     "__get_",
     "__read_",
@@ -80,7 +133,15 @@ def is_benign_tool(tool_name: str | None, extra_ignore: list[str] | None = None)
     if extra_ignore:
         for entry in extra_ignore:
             token = str(entry or "").strip().lower()
-            if token and (raw == token or token in raw):
+            if not token:
+                continue
+            # Short single-word entries (e.g. ``read``, ``glob``) match exact or
+            # segment-delimited names only, never inside unrelated words like
+            # ``thread_exec_command``.
+            if len(token) <= 4 and "_" not in token and "-" not in token:
+                if raw == token or raw.endswith(f"__{token}") or raw.endswith(f"_{token}"):
+                    return True
+            elif raw == token or token in raw:
                 return True
     return any(pat in raw for pat in BENIGN_TOOL_PATTERNS)
 
@@ -89,6 +150,26 @@ def is_text_edit_tool(tool_name: str | None) -> bool:
     """Return True when the tool edits source/text files rather than executing commands."""
     raw = (tool_name or "").strip().lower()
     return bool(raw and raw in TEXT_EDIT_TOOLS_LOWER)
+
+
+def is_command_tool(tool_name: str | None, patterns: list[str] | tuple[str, ...] | None = None) -> bool:
+    """Return True only for tools that execute commands.
+
+    ``patterns`` comes from ``hard_gates.command_tool_patterns`` (matched
+    case-insensitively as a whole name or a substring); the built-in defaults
+    apply when it is missing or empty. Text editors and plain-text tools are
+    never command tools, so SQL or shell text inside their payload is not an
+    executed high-risk command.
+    """
+    raw = (tool_name or "").strip().lower()
+    if not raw or raw in NON_EXECUTION_TOOLS_LOWER:
+        return False
+    tokens = patterns if isinstance(patterns, (list, tuple)) and patterns else DEFAULT_COMMAND_TOOL_PATTERNS
+    for entry in tokens:
+        token = str(entry or "").strip().lower()
+        if token and (raw == token or token in raw):
+            return True
+    return False
 
 
 def normalize_retro_summary(summary: str) -> str:
@@ -183,16 +264,25 @@ def advise_retro_item(
             "matched_preference": "",
         }
 
-    # 2. Text-editing tool tripping high-risk SQL/shell text pattern
-    if kind == SignalKind.HIGH_RISK_TOOL.value and is_text_edit_tool(tool):
+    # 2. A tool that does not execute commands (text editor, plain-text output,
+    #    anything outside the command-tool patterns) tripping a high-risk
+    #    SQL/shell text pattern
+    if kind == SignalKind.HIGH_RISK_TOOL.value and not is_command_tool(
+        tool, gates.get("command_tool_patterns")
+    ):
+        is_editor = is_text_edit_tool(tool)
         return {
             "group_key": group_key,
             "normalized_summary": norm_summary,
             "attempt": attempt,
             "verdict": "ignore",
-            "verdict_label": "建议忽略（编辑误报）",
+            "verdict_label": "建议忽略（编辑误报）" if is_editor else "建议忽略（非执行工具误报）",
             "recommended_action": "dismissed",
-            "reason": "仅为编辑源码/文本命中关键词，未实际执行命令，建议整组忽略。",
+            "reason": (
+                "仅为编辑源码/文本命中关键词，未实际执行命令，建议整组忽略。"
+                if is_editor
+                else "工具不属于命令执行类，命中关键词不代表执行了高危命令，建议整组忽略。"
+            ),
             "matched_preference": "",
         }
 

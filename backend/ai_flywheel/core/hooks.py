@@ -4,7 +4,8 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any
 
-from ai_flywheel.core.retro_advisory import is_benign_tool, is_text_edit_tool
+from ai_flywheel.core.retro_advisory import is_benign_tool, is_command_tool
+from ai_flywheel.core.triage import resolve_workspace_project
 from ai_flywheel.models import (
     IngressChannel,
     PreflightRequest,
@@ -115,20 +116,35 @@ class ThinHookProcessor:
                 "flywheel_warning": f"hook fail-open: {exc}",
             }
 
+    def _resolve_project(self, payload: dict[str, Any]) -> str:
+        """The project a hook payload belongs to.
+
+        A declared project wins. Otherwise the configured workspace→project mapping
+        (``sessions.triage.workspace_project_rules``) names it, so a sub-repository
+        workspace no longer falls into the last-path-segment guess; only when no rule
+        matches does the last path segment stand in.
+        """
+        project = str(payload.get("project") or "").strip()
+        if project and project != "generic":
+            return project
+        raw_cwd = str(payload.get("cwd") or payload.get("workspace") or "").strip()
+        mapped = resolve_workspace_project(
+            raw_cwd, self.runtime.cfg.sessions.triage.workspace_project_rules
+        )
+        if mapped:
+            return mapped
+        if raw_cwd:
+            segments = [seg for seg in raw_cwd.replace("\\", "/").split("/") if seg and not seg.endswith(":")]
+            return segments[-1] if segments else "generic"
+        return "generic"
+
     def _handle_prompt(
         self, client: str, session_id: str, turn_id: str, payload: dict[str, Any]
     ) -> dict[str, Any]:
         prompt = str(payload.get("prompt") or payload.get("user_prompt") or "").strip()
         if not prompt:
             return {"continue": True}
-        project = str(payload.get("project") or "").strip()
-        if not project or project == "generic":
-            raw_cwd = str(payload.get("cwd") or payload.get("workspace") or "").strip()
-            if raw_cwd:
-                segments = [seg for seg in raw_cwd.replace("\\", "/").split("/") if seg and not seg.endswith(":")]
-                project = segments[-1] if segments else "generic"
-            else:
-                project = "generic"
+        project = self._resolve_project(payload)
         session_key = f"{client}:{session_id}" if session_id else ""
         # Claude Code queues on SessionEnd: typing again means the conversation is
         # still alive, so any not-yet-consumed item is withdrawn here.
@@ -181,9 +197,7 @@ class ThinHookProcessor:
         else:
             command = str(tool_input)
         lower_command = command.strip().lower()
-        for prefix in READONLY_CMD_PREFIXES:
-            if lower_command.startswith(prefix):
-                return {"continue": True}
+        is_readonly_cmd = any(lower_command.startswith(prefix) for prefix in READONLY_CMD_PREFIXES)
 
         input_str = str(tool_input)
         lower_input = input_str.strip().lower()
@@ -191,13 +205,15 @@ class ThinHookProcessor:
         hard_gates = self.runtime.policies.get_hard_gates()
         breaker = hard_gates.get("retry_breaker", {})
         extra_ignore = breaker.get("ignore_tools") if isinstance(breaker, dict) else None
-        if is_benign_tool(tool_name, extra_ignore if isinstance(extra_ignore, list) else None):
-            return {"continue": True}
+        benign = is_benign_tool(tool_name, extra_ignore if isinstance(extra_ignore, list) else None)
 
         warnings: list[str] = []
 
-        # 1. High-risk pattern warning (execution tools only; skip source/text editors)
-        if not is_text_edit_tool(tool_name):
+        # 1. High-risk pattern warning: evaluated before read-only prefix and
+        #    retry-breaker exemptions so a compound command like
+        #    ``git status && rm -rf /`` or a permissive ``ignore_tools`` entry can
+        #    never silence a risky command. Only command-execution tools match.
+        if is_command_tool(tool_name, hard_gates.get("command_tool_patterns")):
             for pattern in hard_gates.get("high_risk_patterns", []):
                 if str(pattern).lower() in lower_input:
                     msg = f"检测到高危命令模式 `{pattern}`（工具: {tool_name}），请先核对范围、备份与授权边界。"
@@ -216,8 +232,9 @@ class ThinHookProcessor:
                     )
                     break
 
-        # 2. Retry-loop breaker (default alert at >= 3 identical attempts in same turn)
-        if breaker.get("enabled", True):
+        # 2. Retry-loop breaker (default alert at >= 3 identical attempts in same turn).
+        #    Read-only commands (with no high-risk hit) and benign observation tools are exempt.
+        if not benign and not (is_readonly_cmd and not warnings) and breaker.get("enabled", True):
             alert_at = int(breaker.get("alert_at_attempt", 3))
             fp = canonical_hash({"tool": tool_name, "input": input_str[:500]})[:16]
             counter_key = f"{client}:{session_id}:{turn_id}:{tool_name}:{fp}"
@@ -260,14 +277,7 @@ class ThinHookProcessor:
         workspace = str(payload.get("cwd") or payload.get("workspace") or "")
         title = str(payload.get("title") or "")
         summary = payload.get("summary")
-        project = str(payload.get("project") or "").strip()
-        if not project or project == "generic":
-            raw_cwd = str(payload.get("cwd") or payload.get("workspace") or "").strip()
-            if raw_cwd:
-                segments = [seg for seg in raw_cwd.replace("\\", "/").split("/") if seg and not seg.endswith(":")]
-                project = segments[-1] if segments else "generic"
-            else:
-                project = "generic"
+        project = self._resolve_project(payload)
         session_key = f"{client}:{session_id}"
         # A lifecycle hook arrives late: it must not re-open a session the flywheel already
         # settled, nor wipe the triage metadata that decided its fate.

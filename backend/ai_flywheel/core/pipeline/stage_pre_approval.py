@@ -19,7 +19,11 @@ from ai_flywheel.adapters.runners import (
     PlanUnavailableError,
     ReviewUnavailableError,
 )
-from ai_flywheel.adapters.runners.prompts import P02_EXISTING_OBSERVATIONS_LIMIT
+from ai_flywheel.adapters.runners.prompts import (
+    P02_EXISTING_OBSERVATIONS_LIMIT,
+    P02_PREFLIGHT_RULES_LIMIT,
+)
+from ai_flywheel.adapters.runners.normalizers import normalize_rule_evaluations
 from ai_flywheel.adapters.wiki import (
     ROUTE_DECLARED,
     ROUTE_EVIDENCE,
@@ -52,6 +56,7 @@ from ai_flywheel.models import (
     PlannedWrite,
     QueueStatus,
     RetroStatus,
+    RuleStatus,
     RunStatus,
     SessionRecord,
     SessionStatus,
@@ -426,6 +431,44 @@ class PreApprovalStagesMixin:
 
         return admitted
 
+    def _preflight_rules_for_review(
+        self, admitted: list[tuple[SessionRecord, str]]
+    ) -> list[dict[str, Any]]:
+        """The active precedent rules the sessions sent to review were shown before they ran.
+
+        Reads the preflight receipts of the sessions the reviewer will actually see
+        (`P02_MAX_SESSIONS` first) and keeps only rules that still exist and are still
+        active. The result is the compact list the prompt carries; a session without a
+        receipt, or a rule that was retired meanwhile, contributes nothing. Read-only.
+        """
+        sent_keys = [session.session_key for session, _ in admitted[:P02_MAX_SESSIONS]]
+        matched = self.db.list_preflight_matched_rule_ids(sent_keys)
+        if not matched:
+            return []
+        sessions_by_rule: dict[str, list[str]] = {}
+        for session_key, rule_ids in matched.items():
+            for rule_id in rule_ids:
+                sessions_by_rule.setdefault(rule_id, []).append(session_key)
+        active_statuses = {RuleStatus.UNVERIFIED_ACTIVE, RuleStatus.VERIFIED_ACTIVE}
+        rules_by_id = {rule.rule_id: rule for rule in self.db.list_rules()}
+        entries: list[dict[str, Any]] = []
+        for rule_id, session_keys in sessions_by_rule.items():
+            rule = rules_by_id.get(rule_id)
+            if rule is None or rule.status not in active_statuses:
+                continue
+            entries.append(
+                {
+                    "rule_id": rule.rule_id,
+                    "title": rule.title,
+                    "checklist": list(rule.checklist),
+                    "forbidden_routes": list(rule.forbidden_routes),
+                    "session_keys": session_keys,
+                }
+            )
+            if len(entries) >= P02_PREFLIGHT_RULES_LIMIT:
+                break
+        return entries
+
     def _run_p02_review(
         self,
         run: WorkflowRunRecord,
@@ -455,6 +498,12 @@ class PreApprovalStagesMixin:
         }
         if _accepts_keyword_argument(runner.review_sessions, "existing_observations"):
             review_kwargs["existing_observations"] = existing_observations
+        # The active precedent rules the sessions sent to review were shown before they ran:
+        # P02 asks the reviewer to judge them against the dialogue. Still read-only — the
+        # verdicts are candidates in the node payload until P04 settles them.
+        preflight_rules = self._preflight_rules_for_review(admitted)
+        if _accepts_keyword_argument(runner.review_sessions, "preflight_rules"):
+            review_kwargs["preflight_rules"] = preflight_rules
         try:
             review_findings = runner.review_sessions(admitted, open_retros, **review_kwargs)
         except ReviewUnavailableError as exc:
@@ -468,6 +517,8 @@ class PreApprovalStagesMixin:
         # they enter the observation pool in P04, i.e. after the batch was approved.
         mistake_candidates = candidate_mistakes(review_findings.get("mistakes") or [])
         dissent_candidates = candidate_dissents(review_findings.get("dissents") or [])
+        # The rule verdicts are candidates too, and only for the rules that were offered.
+        rule_evaluations = normalize_rule_evaluations(review_findings.get("rule_evaluations"))
         promotion_ready = eligible_promotions(self.db, mistake_candidates)
         sent_session_keys = [
             str(key)
@@ -476,10 +527,18 @@ class PreApprovalStagesMixin:
         ]
         review_findings["candidate_mistakes"] = mistake_candidates
         review_findings["candidate_dissents"] = dissent_candidates
+        review_findings["rule_evaluations"] = rule_evaluations
+        review_findings["preflight_rule_ids"] = [entry["rule_id"] for entry in preflight_rules]
+        review_findings["preflight_rule_sessions"] = {
+            entry["rule_id"]: list(entry.get("session_keys") or [])
+            for entry in preflight_rules
+            if entry.get("rule_id")
+        }
         review_findings["eligible_promotions"] = promotion_ready
         review_findings["sent_session_keys"] = sent_session_keys
         review_findings["candidate_mistake_count"] = len(mistake_candidates)
         review_findings["candidate_dissent_count"] = len(dissent_candidates)
+        review_findings["candidate_rule_evaluation_count"] = len(rule_evaluations)
 
         # P02 reviews a session the client hand-distilled like any other: its mistakes,
         # dissents and rule candidates are what it was queued for. What makes it
@@ -510,7 +569,13 @@ class PreApprovalStagesMixin:
                 f"审查来源：{REVIEW_SOURCE_LABELS.get(review_source, review_source)}；"
                 f"完成 {review_findings.get('sessions_reviewed', 0)} 段对话回顾"
                 f"（候选错题 {len(mistake_candidates)} 条、可晋升 {len(promotion_ready)} 条、"
-                f"候选分歧 {len(dissent_candidates)} 条、流程候选 {wf_candidates} 处）"
+                f"候选分歧 {len(dissent_candidates)} 条、流程候选 {wf_candidates} 处"
+                + (
+                    f"、规则回溯 {len(rule_evaluations)} 条"
+                    if preflight_rules
+                    else ""
+                )
+                + "）"
             ),
             internal_checks=[
                 {"name": "对话事实回顾", "status": "PASS"},
@@ -522,6 +587,8 @@ class PreApprovalStagesMixin:
                         "eligible_promotions": len(promotion_ready),
                         "dissents": len(dissent_candidates),
                         "existing_observations": len(existing_observations),
+                        "preflight_rules": len(preflight_rules),
+                        "rule_evaluations": len(rule_evaluations),
                         "written": False,
                     },
                 },
@@ -636,6 +703,8 @@ class PreApprovalStagesMixin:
         domain_docs: list[dict[str, Any]] = []
         if self.knowledge.wiki_gate.applicable:
             used_norm_paths: set[str] = set()
+            reserved_incident_names: set[str] = set()
+            reserved_incident_sessions: set[str] = set()
             sess_by_key = {s.session_key: s for s, _ in admitted}
             routed_writes: list[PlannedWrite] = []
             deposit = routing_candidates.deposit_routing if routing_candidates is not None else None
@@ -658,7 +727,15 @@ class PreApprovalStagesMixin:
                 if w.target_kind != "knowledge_doc":
                     routed_writes.append(w)
                     continue
-                decision = route_knowledge_doc(self.knowledge, run, w, sess_by_key, routing_candidates)
+                decision = route_knowledge_doc(
+                    self.knowledge,
+                    run,
+                    w,
+                    sess_by_key,
+                    routing_candidates,
+                    reserved_incident_names=reserved_incident_names,
+                    reserved_incident_sessions=reserved_incident_sessions,
+                )
                 adapted = (
                     self.knowledge.wiki_gate.normalize_planned_document(
                         w.relative_path,
@@ -686,6 +763,13 @@ class PreApprovalStagesMixin:
                     )
                     continue
                 new_rel, new_md = adapted
+                if decision.page_type == "incident":
+                    _, _, inc_file_name = new_rel.rpartition("/")
+                    if inc_file_name:
+                        reserved_incident_names.add(inc_file_name)
+                    for sk in w.source_session_keys:
+                        if str(sk).strip():
+                            reserved_incident_sessions.add(f"ai-flywheel session: {str(sk).strip()}".lower())
                 if new_rel in used_norm_paths and not decision.domain:
                     stem = new_rel[:-3] if new_rel.endswith(".md") else new_rel
                     new_rel = f"{stem}-{len(used_norm_paths) + 1}.md"

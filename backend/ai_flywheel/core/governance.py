@@ -210,12 +210,11 @@ class GovernanceService:
         phenomenon = primary.summary
         truth = f"来源实时异常线索（{kind_val}），需核查根因并固化验证/边界规则"
 
-        adv = advise_retro_item(
-            primary,
-            user_prefs=self.policies.get_policy("user_preferences") or {},
-            hard_gates=self.policies.get_hard_gates(),
-        )
-        thinking_root_cause = adv.get("reason", "")
+        # The advisory ``reason`` is portal call-to-action copy ("click here to
+        # promote…"), never a root cause. An observation stores an objective
+        # "still to be investigated" statement instead.
+        clue = normalize_retro_summary(primary.summary)[:60]
+        thinking_root_cause = f"根因待查：{kind_val} 线索「{clue}」尚未定位到具体根因"
         caught_by = "tool"
         session_key = primary.session_key or ""
 

@@ -1,7 +1,6 @@
 """Atomic registration of project practice cards in their project notes index."""
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import time
@@ -14,6 +13,7 @@ import yaml
 
 from ai_flywheel.adapters.wiki.schema import split_frontmatter
 from ai_flywheel.core.time_utils import compute_valid_until, shanghai_today_ymd
+from ai_flywheel.storage.fs_store import text_sha256
 
 PRACTICE_INDEX_MARKER = "## P04 自动登记"
 PRACTICE_INDEX_FILE = "笔记索引.md"
@@ -56,7 +56,7 @@ class PracticeIndexRegistration:
             "status": self.status,
             "entry_markdown": self.entry_markdown,
             "preimage_sha256": self.preimage_sha256,
-            "postimage_sha256": _sha256_text(self.new_content),
+            "postimage_sha256": text_sha256(self.new_content),
         }
 
 
@@ -118,7 +118,7 @@ def plan_practice_index_registration(
         )
 
     card_target = rel[:-3] if rel.endswith(".md") else rel
-    preimage_sha = _sha256_text(index_text)
+    preimage_sha = text_sha256(index_text)
     if _index_contains_card(index_text, card_target):
         return PracticeIndexRegistration(
             target_relative_path=index_rel,
@@ -300,7 +300,3 @@ def _normalize_path(relative_path: str) -> str:
     while rel.startswith("./"):
         rel = rel[2:]
     return rel
-
-
-def _sha256_text(content: str) -> str:
-    return hashlib.sha256(content.encode("utf-8")).hexdigest()

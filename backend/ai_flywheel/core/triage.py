@@ -181,6 +181,36 @@ def _match_any_pattern(text: str, patterns: list[str]) -> bool:
     return False
 
 
+def resolve_workspace_project(workspace: str, rules: list[dict[str, Any]] | None) -> str:
+    """The project a workspace path belongs to, per the configured mapping rules.
+
+    A rule is ``{"project": "<name>", "patterns": ["<path segment or substring>", ...]}``.
+    The workspace is normalized (``\\`` → ``/``, lower case) and every pattern is matched
+    as a whole path segment first, then as a substring. The first rule that matches wins,
+    so the order of the rules is the precedence. No match (or no rules) returns ``""``:
+    the caller keeps whatever project it already had — the last path segment, or
+    ``generic``.
+    """
+    normalized = str(workspace or "").replace("\\", "/").lower()
+    if not normalized:
+        return ""
+    segments = [seg for seg in normalized.split("/") if seg]
+    for rule in rules or []:
+        if not isinstance(rule, dict):
+            continue
+        project = str(rule.get("project") or "").strip()
+        if not project:
+            continue
+        patterns = rule.get("patterns")
+        for raw in patterns if isinstance(patterns, list) else []:
+            pattern = str(raw or "").strip().replace("\\", "/").lower().strip("/")
+            if not pattern:
+                continue
+            if pattern in segments or pattern in normalized:
+                return project
+    return ""
+
+
 def count_effective_turns(text: str) -> int:
     markers = _TURN_MARKER_RE.findall(text)
     if markers:
@@ -402,22 +432,46 @@ def triage_session(
     body_text = re.sub(r"^(?:Title|Summary):.*$", "", text or "", flags=re.MULTILINE).strip()
     char_len = len(body_text)
 
-    # 6. Headless script & command checks (only for sessions without parent)
-    if not has_parent:
+    # 6. A delegated sub-agent dispatch (a read-only review / audit sub-session, a headless
+    #    batch) opens with a configured marker. Whether or not it is attached to a parent,
+    #    it is a fragment of the conversation that dispatched it, never one of its own.
+    if cfg.exclude_content_prefixes:
         first_user = extract_first_user_message(text) or body_text
         first_user_clean = clean_user_message(first_user)
-        if cfg.exclude_content_prefixes and (
-            any(first_user_clean.startswith(prefix) for prefix in cfg.exclude_content_prefixes)
-            or any(body_text.strip().startswith(prefix) for prefix in cfg.exclude_content_prefixes)
-        ):
+        title_clean = str(session.title or "").strip()
+
+        def _matches_dispatch_prefix(rule_entry: str) -> bool:
+            if rule_entry.startswith("regex:"):
+                pat = rule_entry[len("regex:") :].strip()
+                if not pat:
+                    return False
+                try:
+                    return bool(
+                        re.match(pat, first_user_clean)
+                        or re.match(pat, body_text)
+                        or re.match(pat, title_clean)
+                    )
+                except re.error:
+                    return False
+            return (
+                first_user_clean.startswith(rule_entry)
+                or body_text.startswith(rule_entry)
+                or title_clean.startswith(rule_entry)
+            )
+
+        if any(_matches_dispatch_prefix(prefix) for prefix in cfg.exclude_content_prefixes):
             return {
                 "admit": False,
                 "tier": "skipped",
-                "reason": "headless_script_content_prefix_matched",
+                "reason": "subagent_delegated_prefix",
                 "reason_code": "SUBAGENT_FRAGMENT",
                 "workspace": workspace,
             }
 
+    # 7. Headless script & command checks (only for sessions without parent)
+    if not has_parent:
+        first_user = extract_first_user_message(text) or body_text
+        first_user_clean = clean_user_message(first_user)
         turns = count_effective_turns(body_text)
         if turns <= 2:
             lower_first = first_user_clean.lower()

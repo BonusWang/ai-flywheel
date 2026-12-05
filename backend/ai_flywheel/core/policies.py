@@ -134,6 +134,11 @@ class PolicyEngine:
         return self.get_policy(policy_id)
 
     def determine_anti_laziness_mode(self, task: str, requested_mode: str | None = None) -> str:
+        """Pick the injection mode: execution only when asked for or triggered by a keyword.
+
+        The mode never depends on how long the task text is: a one-line "fix the
+        deploy" is an execution task and a three-paragraph question is not.
+        """
         if requested_mode in {"baseline", "execution"}:
             return requested_mode
         policy = self.get_policy("anti_laziness") or {}
@@ -143,19 +148,20 @@ class PolicyEngine:
         for kw in keywords:
             if str(kw).lower() in lower_task:
                 return "execution"
-        return "execution" if len(task.strip()) >= 80 else "baseline"
+        return "baseline"
 
-    def render_anti_laziness_card(self, mode: str) -> str:
+    def render_anti_laziness_card(self, mode: str, *, include_baseline: bool = True) -> str:
         policy = self.get_policy("anti_laziness") or {}
         if not policy.get("enabled", True):
             return ""
         lines: list[str] = []
-        baseline = policy.get("baseline", {})
-        if baseline.get("enabled", True):
-            tag = baseline.get("tag", "[反偷懒·基线]")
-            rules = "；".join(baseline.get("rules", []))
-            if rules:
-                lines.append(f"{tag} {rules}")
+        if include_baseline:
+            baseline = policy.get("baseline", {})
+            if baseline.get("enabled", True):
+                tag = baseline.get("tag", "[反偷懒·基线]")
+                rules = "；".join(baseline.get("rules", []))
+                if rules:
+                    lines.append(f"{tag} {rules}")
         if mode == "execution":
             execution = policy.get("execution", {})
             if execution.get("enabled", True):

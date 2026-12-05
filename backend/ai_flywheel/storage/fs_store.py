@@ -32,6 +32,11 @@ def file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def text_sha256(content: str) -> str:
+    """SHA-256 of a text payload as UTF-8 bytes; the one digest the Wiki index registrations compare."""
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
 class ImmutableFileStore:
     """Windows-safe immutable receipt and artifact snapshot store."""
 

@@ -12,7 +12,6 @@ contract — nothing is hardcoded to one Wiki layout.
 """
 from __future__ import annotations
 
-import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +25,7 @@ from ai_flywheel.adapters.wiki.schema import (
     normalize_relative_path,
     split_frontmatter,
 )
+from ai_flywheel.storage.fs_store import text_sha256
 
 WIKI_INDEX_TYPE = "index"
 WIKI_INDEX_SIDE_EFFECT_KIND = "wiki_index_entry"
@@ -65,12 +65,8 @@ class WikiIndexRegistration:
             "entry_markdown": self.entry_markdown,
             "partition_id": self.partition_id,
             "preimage_sha256": self.preimage_sha256,
-            "postimage_sha256": _sha256_text(self.new_content),
+            "postimage_sha256": text_sha256(self.new_content),
         }
-
-
-def _sha256_text(content: str) -> str:
-    return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
 def _link_key(target: str) -> str:
@@ -310,7 +306,7 @@ def plan_wiki_index_registration(
     if discovered is None:
         return None
     index_rel, _index_path, index_text = discovered
-    preimage_sha = _sha256_text(index_text)
+    preimage_sha = text_sha256(index_text)
 
     index_fm, index_body = split_frontmatter(index_text)
     if index_fm is None:

@@ -10,7 +10,9 @@ from __future__ import annotations
 import re
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+import yaml
 
 from ai_flywheel.adapters.wiki.domain_pages import (
     build_domain_page,
@@ -21,6 +23,8 @@ from ai_flywheel.adapters.wiki.routing_models import (
     CREATE_TARGET_EXISTS,
     DOMAIN_INVENTORY_LIMIT,
     INCIDENT_FILE_NAME_RE,
+    INCIDENT_SCAN_LIMIT,
+    INCIDENT_SEQUENCE_RE,
     ROUTE_DECLARED,
     ROUTE_EVIDENCE,
     ROUTE_PATH,
@@ -51,6 +55,7 @@ from ai_flywheel.adapters.wiki.schema import (
     _mapping,
     deposit_routing_rules,
     normalize_relative_path,
+    split_frontmatter,
 )
 from ai_flywheel.adapters.wiki.t5_adapter import INCIDENT_SECTIONS, build_incident_card
 from ai_flywheel.config import KnowledgeSinkConfig
@@ -325,6 +330,9 @@ def evaluate_route(
     candidates: RoutingCandidates | None = None,
     action: str = "create",
     source_sessions: list[str] | None = None,
+    allow_renumber: bool = True,
+    reserved_incident_names: set[str] | None = None,
+    reserved_incident_sessions: set[str] | None = None,
 ) -> RouteDecision:
     """Decide, without any model call, whether a knowledge document is written and where.
 
@@ -334,7 +342,8 @@ def evaluate_route(
 
     ``action`` matters for a project-domain page only: there an ``update`` is merged into
     the page that exists and a ``create`` makes a new one, recording ``source_sessions``
-    as its provenance. An incident card is always created, and records them the same way.
+    as its provenance. An incident card is always created, and records them the same way;
+    ``allow_renumber`` off keeps the path the plan was approved with.
     """
     candidates = candidates if candidates is not None else context.candidates
     declared = _declared_route(wiki_route)
@@ -389,6 +398,9 @@ def evaluate_route(
             action=action,
             verdict=verdict,
             source_sessions=source_sessions or [],
+            allow_renumber=allow_renumber,
+            reserved_incident_names=reserved_incident_names,
+            reserved_incident_sessions=reserved_incident_sessions,
         )
 
     # 0. A project-domain page follows the Wiki's deposit contract: the same project checks as a
@@ -579,6 +591,59 @@ def _incident_file_name_problem(file_name: str, today: str) -> str:
     return ""
 
 
+def _source_marker(value: Any) -> str:
+    """A provenance line of a card in one spelling, so two spellings of the same session match."""
+    return re.sub(r"\s+", " ", str(value or "")).strip().lower()
+
+
+def _incident_card_sources(content: str, source_sessions: list[str]) -> set[str]:
+    """The session markers a card built from this draft would carry in its ``sources``."""
+    wanted = {_source_marker(f"ai-flywheel session: {key}") for key in source_sessions if str(key).strip()}
+    frontmatter, _body = parse_frontmatter(content or "")
+    raw = frontmatter.get("sources")
+    for value in raw if isinstance(raw, list) else [raw] if raw else []:
+        marker = _source_marker(value)
+        if marker.startswith("ai-flywheel session:"):
+            wanted.add(marker)
+    return wanted
+
+
+def _active_card_of_sources(context: RouteContext, ledger: str, names: list[str], wanted: set[str]) -> str:
+    """The file name of an active ledger card that already records one of ``wanted``, or ''.
+
+    Only a card that declares itself ``status: active`` counts: a resolved or archived card
+    is a closed record, and a session may meet a new incident after it.
+    """
+    if not wanted or context.read_document is None:
+        return ""
+    for name in sorted(names):
+        if not name.lower().endswith(".md"):
+            continue
+        text = context.read_document(f"{ledger}/{name}")
+        if not text:
+            continue
+        fm_text, _body = split_frontmatter(text)
+        if fm_text is None:
+            continue
+        try:
+            frontmatter = yaml.safe_load(fm_text)
+        except yaml.YAMLError:
+            continue
+        if not isinstance(frontmatter, dict) or str(frontmatter.get("status") or "").strip().lower() != "active":
+            continue
+        raw = frontmatter.get("sources")
+        values = raw if isinstance(raw, list) else [raw] if raw else []
+        if any(_source_marker(value) in wanted for value in values):
+            return name
+    return ""
+
+
+def _numbered_incident_file_name(names: list[str], file_name: str) -> str:
+    """``file_name`` with the next sequence number of the ledger in front of it (three digits)."""
+    numbers = [int(match.group(1)) for name in names if (match := INCIDENT_SEQUENCE_RE.match(name))]
+    return f"{max(numbers, default=0) + 1:03d}-{file_name}"
+
+
 def _evaluate_incident_route(
     *,
     context: RouteContext,
@@ -592,15 +657,24 @@ def _evaluate_incident_route(
     action: str,
     verdict: Callable[..., RouteDecision],
     source_sessions: list[str] | None = None,
+    allow_renumber: bool = True,
+    reserved_incident_names: set[str] | None = None,
+    reserved_incident_sessions: set[str] | None = None,
 ) -> RouteDecision:
-    """Route a page of the Wiki's incident ledger. Every check refuses; none of them corrects the plan.
+    """Route a page of the Wiki's incident ledger. Every check refuses; the one thing it settles
+    is the page's sequence number, which the ledger assigns when the planner's name carries none.
 
     The ledger is closed unless the sink is allowed to write into it, and a card enters it
     by a declaration alone. The path the planner named is validated as it stands — inside
-    the ledger, named after a day, not already a page — and the card is then the draft's
-    own text under the standard section frame with the metadata the engine can know. It is
-    always a sensitive write: under the ``smart`` and ``always`` approval modes it waits for a
-    human like any other sensitive page, and whether ``auto`` does is the approval contract's.
+    the ledger, named after a day, not already a page, not a second active card of one of
+    its sessions — and the card is then the draft's own text under the standard section
+    frame with the metadata the engine can know. It is always a sensitive write: under the
+    ``smart`` and ``always`` approval modes it waits for a human like any other sensitive
+    page, and whether ``auto`` does is the approval contract's.
+
+    A name without a sequence number takes the next one the pages already in the ledger
+    leave free (``max + 1``), unless ``allow_renumber`` is off: the path a plan was approved
+    with is the path it lands on.
     """
     candidates = context.candidates
     ledger = incident.directory
@@ -656,6 +730,42 @@ def _evaluate_incident_route(
         # An incident card is a record of one event: an existing one is never written over.
         return verdict(False, code="incident_target_exists", detail=f"{UNROUTED_REASON_TEXT['incident_target_exists']}：{rel}")
 
+    # 3b. The ledger as it is on disk. A session never gets a second active card, and a name
+    #     without a sequence number takes the next one the pages already there leave free.
+    names = context.list_documents(ledger) if context.list_documents is not None else None
+    planned_rel = rel
+    wanted_sources = _incident_card_sources(content, list(source_sessions or []))
+    if reserved_incident_sessions and wanted_sources & reserved_incident_sessions:
+        return verdict(
+            False,
+            code="incident_duplicate_session",
+            detail=f"{UNROUTED_REASON_TEXT['incident_duplicate_session']}：同批已有相同源会话的事故卡",
+        )
+    if names is not None:
+        duplicate = _active_card_of_sources(context, ledger, names, wanted_sources)
+        if duplicate:
+            return verdict(
+                False,
+                code="incident_duplicate_session",
+                detail=f"{UNROUTED_REASON_TEXT['incident_duplicate_session']}：{ledger}/{duplicate}",
+            )
+        combined_names = list(names) + sorted(reserved_incident_names or ())
+        name_match = INCIDENT_FILE_NAME_RE.fullmatch(file_name)
+        if allow_renumber and not (name_match and name_match.group(1)):
+            numbered_name = _numbered_incident_file_name(combined_names, file_name)
+            numbered_problem = _incident_file_name_problem(numbered_name, today)
+            if numbered_problem:
+                return verdict(
+                    False,
+                    code="incident_file_name_invalid",
+                    detail=f"台账序号已达上限（{numbered_name}）：{numbered_problem}",
+                )
+            rel = f"{ledger}/{numbered_name}"
+            if context.read_document is not None and context.read_document(rel) is not None:
+                return verdict(
+                    False, code="incident_target_exists", detail=f"{UNROUTED_REASON_TEXT['incident_target_exists']}：{rel}"
+                )
+
     # 4. The ledger is sensitive, so its pages are read by the strict privacy check.
     shape = find_secret_shape(content, strict=True)
     if shape:
@@ -687,6 +797,9 @@ def _evaluate_incident_route(
     decision = verdict(True, source=ROUTE_DECLARED, page_type=INCIDENT_PAGE_TYPE, project=project)
     decision.sensitive = True
     decision.page = page
+    if rel != planned_rel:
+        # The ledger numbered the page: the path it lands on is the one the write must use.
+        decision.resolved_path = rel
     return decision
 
 

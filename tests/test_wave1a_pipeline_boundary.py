@@ -25,6 +25,7 @@ from ai_flywheel.adapters.runners import (
 )
 from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.models import (
+    CreateRuleRequest,
     NodeExecution,
     NodeStatus,
     RegisterSessionRequest,
@@ -240,6 +241,16 @@ def test_p04_persists_the_candidate_mistakes_and_dissents_after_approval(
     """W1.2.1: 审批通过后，P04 才把候选写进错题观察池与分歧表。"""
     rt = _runtime(tmp_path)
     _register(rt)
+    # The dissent is about a rule, so that rule has to exist: P04 never persists an orphan `rule:*` dissent.
+    rt.activation.register_rule(
+        CreateRuleRequest(
+            rule_id="rule-cache-check",
+            title="缓存失效键必须核对",
+            domain="engineering",
+            triggers=["缓存"],
+            checklist=["核对失效键"],
+        )
+    )
     monkeypatch.setattr(
         OpenAICompatibleRunner,
         "_call_chat_completion",

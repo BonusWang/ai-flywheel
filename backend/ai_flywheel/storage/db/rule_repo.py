@@ -1,14 +1,53 @@
 """Rules, the mistake observation pool, dissents, skills and system settings."""
 from __future__ import annotations
 
+import difflib
 import json
+import re
 import sqlite3
+import unicodedata
 import uuid
 from datetime import timedelta
 from typing import Any
 
 from ai_flywheel.models import RuleRecord, RuleStatus
 from ai_flywheel.storage.db.schema import SEVERITY_RANK, normalize_root_cause_key
+
+#: Punctuation that has no ASCII twin under NFKC, folded to the one shape claims are compared in.
+_DISSENT_CLAIM_PUNCTUATION = str.maketrans(
+    {
+        "。": ".",
+        "、": ",",
+        "「": '"',
+        "」": '"',
+        "『": '"',
+        "』": '"',
+        "【": "[",
+        "】": "]",
+        "《": "<",
+        "》": ">",
+        "—": "-",
+        "…": ".",
+    }
+)
+#: Two normalized claims of at least this length count as the same claim from this ratio on.
+DISSENT_CLAIM_FUZZY_MIN_CHARS = 10
+DISSENT_CLAIM_FUZZY_RATIO = 0.9
+
+
+def _normalize_counter_claim(text: str) -> str:
+    """The comparison form of a counter-claim: no whitespace, lower case, one punctuation shape,
+    with trailing punctuation stripped so identical claims differing only in spacing, casing,
+    or final punctuation collapse cleanly without risking polarity/number conflation."""
+    folded = unicodedata.normalize("NFKC", str(text or "")).translate(_DISSENT_CLAIM_PUNCTUATION).lower()
+    compact = re.sub(r"\s+", "", folded)
+    return compact.rstrip(".,;:!?")
+
+
+def _same_counter_claim(left: str, right: str) -> bool:
+    """Strict normalized equality: never fuzzy-merge distinct wording that could flip polarity,
+    conditions, or numeric thresholds."""
+    return bool(left) and left == right
 
 
 class RuleRepoMixin:
@@ -406,29 +445,64 @@ class RuleRepoMixin:
         evidence_pointer: str = "",
         session_key: str = "",
     ) -> dict[str, Any]:
+        """Record one dissent, or return the open record that already says the same thing.
+
+        Reuse is scoped to ``status == "open"`` rows of the same ``(target_type, target_id)``:
+        an exact claim wins, then a claim that is the same once normalized (no whitespace,
+        lower case, one punctuation shape) or highly similar. The stored claim is never
+        rewritten; a non-empty ``condition_scope`` / ``evidence_pointer`` refreshes the record.
+
+        This method does not check that a ``rule`` target exists. The pipeline (P04) checks
+        that before it calls, so a model-invented rule id never becomes an orphan row here.
+        """
         ttype = target_type if target_type in {"rule", "knowledge_doc", "skill"} else "rule"
         claim = counter_claim.strip()
+        scope_clean = condition_scope.strip()
+        norm_scope = _normalize_counter_claim(scope_clean)
         now = self._now_iso()
         with self.connect() as conn:
-            existing = conn.execute(
+            open_rows = conn.execute(
                 """
                 SELECT * FROM dissent_records
-                WHERE target_type = ? AND target_id = ? AND counter_claim = ? AND status = 'open'
+                WHERE target_type = ? AND target_id = ? AND status = 'open'
+                ORDER BY created_at ASC, dissent_id ASC
                 """,
-                (ttype, target_id, claim),
-            ).fetchone()
+                (ttype, target_id),
+            ).fetchall()
+            normalized = _normalize_counter_claim(claim)
+
+            def _scope_compatible(row: Any) -> bool:
+                existing_scope = _normalize_counter_claim(str(row["condition_scope"] or ""))
+                if not norm_scope:
+                    return True
+                return norm_scope == existing_scope or not existing_scope
+
+            existing = next(
+                (row for row in open_rows if row["counter_claim"] == claim and _scope_compatible(row)),
+                None,
+            )
+            if existing is None and open_rows:
+                existing = next(
+                    (
+                        row
+                        for row in open_rows
+                        if _same_counter_claim(normalized, _normalize_counter_claim(row["counter_claim"]))
+                        and _scope_compatible(row)
+                    ),
+                    None,
+                )
             if existing:
                 conn.execute(
                     """
                     UPDATE dissent_records
-                    SET condition_scope = CASE WHEN ? != '' THEN ? ELSE condition_scope END,
+                    SET condition_scope = CASE WHEN ? != '' AND condition_scope = '' THEN ? ELSE condition_scope END,
                         evidence_pointer = CASE WHEN ? != '' THEN ? ELSE evidence_pointer END,
                         updated_at = ?
                     WHERE dissent_id = ?
                     """,
                     (
-                        condition_scope.strip(),
-                        condition_scope.strip(),
+                        scope_clean,
+                        scope_clean,
                         evidence_pointer.strip(),
                         evidence_pointer.strip(),
                         now,

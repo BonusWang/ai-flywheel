@@ -51,9 +51,11 @@ class DryRunHeuristicRunner(BaseWorkflowRunner):
         existing_skills: list[dict[str, Any]] | None = None,
         phase: str = "daily",
         existing_observations: list[dict[str, Any]] | None = None,
+        preflight_rules: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        # The keyword reviewer reads no model and no pool: existing keys change nothing here.
-        del existing_observations
+        # The keyword reviewer reads no model, no pool and no precedent rule: neither the
+        # existing keys nor the rule check can change anything here.
+        del existing_observations, preflight_rules
         findings: list[dict[str, Any]] = []
         repeated_workflows: list[dict[str, Any]] = []
         mistakes: list[dict[str, Any]] = []
@@ -167,6 +169,8 @@ class DryRunHeuristicRunner(BaseWorkflowRunner):
             "repeated_workflows": repeated_workflows,
             "mistakes": mistakes,
             "dissents": dissents,
+            # Keyword rules cannot judge whether a session honoured a precedent rule: nothing is evaluated.
+            "rule_evaluations": [],
             # Keyword rules read no delivery, incident or decision off a session: nothing to split.
             "events": [],
             # The local reviewer reads every admitted session, so every one of them was reviewed.

@@ -6,7 +6,29 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
+
+
+def _normalize_workspace_project_rules(rules: Any) -> list[dict[str, Any]]:
+    """Accept either ``[{"project": name, "patterns": [...]}]`` or ``{name: [...]}``."""
+    if isinstance(rules, list):
+        return [rule for rule in rules if isinstance(rule, dict)]
+    if isinstance(rules, dict):
+        out: list[dict[str, Any]] = []
+        for proj_name, patterns in rules.items():
+            proj = str(proj_name or "").strip()
+            if not proj:
+                continue
+            if isinstance(patterns, (list, tuple)):
+                pat_list = [str(p).strip() for p in patterns if str(p).strip()]
+            elif isinstance(patterns, str) and patterns.strip():
+                pat_list = [patterns.strip()]
+            else:
+                pat_list = []
+            if pat_list:
+                out.append({"project": proj, "patterns": pat_list})
+        return out
+    return []
 
 
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -51,6 +73,23 @@ class SessionTriageConfig(BaseModel):
         default_factory=lambda: ["agent-", "subagent-", "warmup-"]
     )
     exclude_content_prefixes: list[str] = Field(default_factory=list)
+    # Workspace path → project name mapping. Each rule is
+    # ``{"project": "<name>", "patterns": ["<path segment or substring>", ...]}``;
+    # the workspace is normalized (``\`` → ``/``, lower case) and the first rule whose
+    # pattern matches a path segment or a substring names the project. Rules are matched
+    # in order, so the order is the precedence. Business project names are private: put
+    # them in ``<profile.override_dir>/project_mappings.yaml`` rather than in this
+    # repository. Empty means "no mapping": the project stays whatever the caller said.
+    workspace_project_rules: list[dict[str, Any]] = Field(default_factory=list)
+
+    @field_validator("workspace_project_rules", mode="before")
+    @classmethod
+    def _coerce_workspace_project_rules(cls, value: Any) -> list[dict[str, Any]]:
+        if value is None:
+            return []
+        if isinstance(value, dict):
+            return _normalize_workspace_project_rules(value)
+        return value
     # Phrases that identify a controlled knowledge-base write dispatch in this
     # installation (see `is_controlled_write_dispatch`): a heading of its dispatch
     # template, the name of its writer skill. A session whose only instruction
@@ -345,6 +384,8 @@ class FlywheelConfig(BaseModel):
     # Resolved runtime root (not serialized to YAML)
     base_dir: Path = Field(default_factory=lambda: Path.cwd(), exclude=True)
     config_path: Path | None = Field(default=None, exclude=True)
+    _external_workspace_project_rules: list[dict[str, Any]] = PrivateAttr(default_factory=list)
+    _external_exclude_content_prefixes: list[str] = PrivateAttr(default_factory=list)
 
     def resolve_path(self, raw: str) -> Path:
         expanded = Path(os.path.expanduser(raw))
@@ -497,6 +538,46 @@ def _apply_env_delivery(raw: dict[str, Any]) -> dict[str, Any]:
     return raw
 
 
+def _merge_external_project_mappings(cfg: FlywheelConfig) -> None:
+    """Merge ``<profile.override_dir>/project_mappings.yaml`` into the triage configuration.
+
+    Private business project names never belong in this public repository: they live in
+    the external override directory. The file may carry ``workspace_project_rules`` and
+    ``exclude_content_prefixes``; both are merged into ``sessions.triage`` — rules are
+    appended after the configured ones, prefixes are unioned. A missing, unreadable or
+    malformed file changes nothing.
+    """
+    override_dir = cfg.override_profile_path
+    if override_dir is None:
+        return
+    path = override_dir / "project_mappings.yaml"
+    try:
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return
+    if not isinstance(loaded, dict):
+        return
+    triage = cfg.sessions.triage
+    rules = loaded.get("workspace_project_rules")
+    normalized_rules = _normalize_workspace_project_rules(rules)
+    if normalized_rules:
+        cfg._external_workspace_project_rules = list(normalized_rules)
+        triage.workspace_project_rules = [
+            *triage.workspace_project_rules,
+            *normalized_rules,
+        ]
+    prefixes = loaded.get("exclude_content_prefixes")
+    if isinstance(prefixes, list):
+        existing_prefixes = set(triage.exclude_content_prefixes)
+        added_prefixes = [
+            str(prefix) for prefix in prefixes if str(prefix).strip() and str(prefix) not in existing_prefixes
+        ]
+        cfg._external_exclude_content_prefixes = list(dict.fromkeys(added_prefixes))
+        triage.exclude_content_prefixes = list(
+            dict.fromkeys([*triage.exclude_content_prefixes, *added_prefixes])
+        )
+
+
 def load_config(config_path: str | Path | None = None, base_dir: str | Path | None = None) -> FlywheelConfig:
     """Load flywheel.yaml (or defaults if absent), applying environment safety valves."""
     resolved_base = Path(base_dir).resolve() if base_dir else Path.cwd().resolve()
@@ -531,6 +612,7 @@ def load_config(config_path: str | Path | None = None, base_dir: str | Path | No
     cfg = FlywheelConfig.model_validate(raw)
     cfg.base_dir = resolved_base
     cfg.config_path = target_path
+    _merge_external_project_mappings(cfg)
     return cfg
 
 
@@ -539,6 +621,20 @@ def save_config(cfg: FlywheelConfig, path: Path | None = None) -> Path:
     target = path or cfg.config_path or (cfg.base_dir / "flywheel.yaml")
     target.parent.mkdir(parents=True, exist_ok=True)
     data = cfg.model_dump(mode="json")
+    # Never bake externally merged override rules/prefixes back into local flywheel.yaml.
+    ext_rules = getattr(cfg, "_external_workspace_project_rules", [])
+    ext_prefixes = getattr(cfg, "_external_exclude_content_prefixes", [])
+    if ext_rules and isinstance(data.get("sessions", {}).get("triage"), dict):
+        triage_data = data["sessions"]["triage"]
+        base_rules = list(triage_data.get("workspace_project_rules") or [])
+        if len(base_rules) >= len(ext_rules) and base_rules[-len(ext_rules) :] == ext_rules:
+            triage_data["workspace_project_rules"] = base_rules[: len(base_rules) - len(ext_rules)]
+    if ext_prefixes and isinstance(data.get("sessions", {}).get("triage"), dict):
+        triage_data = data["sessions"]["triage"]
+        ext_set = set(ext_prefixes)
+        triage_data["exclude_content_prefixes"] = [
+            p for p in (triage_data.get("exclude_content_prefixes") or []) if p not in ext_set
+        ]
     tmp = target.with_suffix(".yaml.tmp")
     tmp.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
     tmp.replace(target)
