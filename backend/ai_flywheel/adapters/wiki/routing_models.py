@@ -124,8 +124,10 @@ _LEADING_ASCII_RE = re.compile(r"[A-Za-z0-9]+")
 # The name of a page of the incident ledger: the day, a slug, and a sequence number the
 # Wiki may put in front of the day.
 INCIDENT_FILE_NAME_RE = re.compile(r"^(?:(\d{1,4})-)?(\d{4}-\d{2}-\d{2})-([^/\\]+)\.md$")
-# A ledger page whose name carries the sequence number (three or four digits) the ledger counts its pages by.
-INCIDENT_SEQUENCE_RE = re.compile(r"^(\d{3,4})-.*\.md$")
+# A ledger page whose name carries the sequence number (three or four digits) followed by an
+# ISO date (`NNN-YYYY-MM-DD-...`). Requiring the date prevents unnumbered `YYYY-MM-DD-...`
+# cards (e.g., retired or archived pages) from having their 4-digit year counted as a sequence.
+INCIDENT_SEQUENCE_RE = re.compile(r"^(\d{3,4})-(\d{4}-\d{2}-\d{2})-.*\.md$")
 # How many pages of the ledger are read when a card is checked against the cards already there.
 INCIDENT_SCAN_LIMIT = 500
 # The first character of a `path_pattern` that stops a run of plain letters.

@@ -2111,8 +2111,29 @@ def test_incident_keeps_more_than_five_sessions_and_rolls_past_999(tmp_path: Pat
     assert overflow.routed is False and overflow.reason_code == "incident_file_name_invalid"
 
 
+def test_incident_auto_number_ignores_unnumbered_date_prefixed_files(tmp_path: Path):
+    """Unnumbered YYYY-MM-DD-... retired/archived cards must never count their 4-digit year as a sequence."""
+    rt = _wiki_runtime(tmp_path)
+    ledger_dir = rt.knowledge.root / LEDGER
+    ledger_dir.mkdir(parents=True, exist_ok=True)
+    (ledger_dir / "057-2026-12-04-latest.md").write_text(
+        "---\ntitle: latest\ntype: incident\nstatus: active\n---\n", encoding="utf-8"
+    )
+    (ledger_dir / "2026-11-29-retired-unnumbered.md").write_text(
+        "---\ntitle: retired\ntype: incident\nstatus: retired\n---\n", encoding="utf-8"
+    )
+    (ledger_dir / "2026-11-30-archived-unnumbered.md").write_text(
+        "---\ntitle: archived\ntype: incident\nstatus: archived\n---\n", encoding="utf-8"
+    )
 
-
-
-
+    decision = rt.knowledge.wiki_gate.evaluate_route(
+        relative_path=f"{LEDGER}/{_file_name(slug='next-case')}",
+        title="未编号历史卡共存时顺延058",
+        summary="验证未编号日期前缀文件不会把年份 2026 误判为序号导致生成 2027",
+        content=INCIDENT_DRAFT,
+        wiki_route={"page_type": "incident"},
+        source_sessions=["codex:sim-year-guard"],
+    )
+    assert decision.routed is True
+    assert decision.resolved_path.endswith(f"/058-{_file_name(slug='next-case')}"), decision.resolved_path
 
