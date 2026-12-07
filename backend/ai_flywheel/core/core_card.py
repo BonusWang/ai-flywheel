@@ -49,7 +49,9 @@ def render_core_card(db: FlywheelDB) -> str:
     else:
         for r in active_rules[:24]:
             tag = "已验证" if r.status == RuleStatus.VERIFIED_ACTIVE else "试运行"
-            chk = (r.checklist[0][:64] if r.checklist else "执行前真实验证")
+            # A rule without a checklist has no check to show: say so instead of filling the
+            # gap with a generic sentence that reads like one.
+            chk = (r.checklist[0][:64] if r.checklist else "缺检查项，查看规则详情")
             d_list = open_dissents.get(r.rule_id) or []
             d_note = f" ｜ ⚠️分歧({len(d_list)}): {d_list[0]['counter_claim'][:44]}" if d_list else ""
             lines.append(f"- [{tag} · 命中{r.hit_count}] `{r.rule_id}` **{r.title[:36]}** — {chk}{d_note}")
@@ -80,7 +82,9 @@ def render_core_card(db: FlywheelDB) -> str:
             fail = int(s.get("fail_count") or 0)
             health = " ⚠️需检修" if fail >= 3 else ""
             desc = str(s.get("description") or "").replace("\n", " ")[:44]
-            lines.append(f"- `{s['skill_name']}` (调用 {inv} / 实测通过 {ok} / 失败 {fail}{health}) — {desc}")
+            # The counter is outcomes whose status is success; the evidence kind behind them
+            # is not checked here, so it is a count of successful receipts, not of real passes.
+            lines.append(f"- `{s['skill_name']}` (调用 {inv} / 成功回执 {ok} / 失败 {fail}{health}) — {desc}")
 
     lines.extend(["", "## 4. 关键经验卡与时效提醒"])
     if not knowledge_metrics:

@@ -1,20 +1,34 @@
 # Hard Gates & Observational Guardrails
 policy_id: "hard_gates"
 name: "执行硬门禁与复盘触发规则"
-version: "1.0.0"
+version: "1.2.0"
 enabled: true
-description: "控制死循环告警阈值、Write-Set 上限、提交期回执校验与高危操作观察规则。"
+description: "控制死循环告警阈值、高危操作观察与回执可配门禁；顶层 enabled 是 Hook 观察与回执可配开关的总开关。"
 
 retry_breaker:
   enabled: true
-  max_same_cause_retries: 2
+  # alert_at_attempt 是唯一权威阈值：同一轮内同一工具、相同输入指纹的第 N 次调用起给出提醒。
   alert_at_attempt: 3
+  # 仅为兼容旧读者保留；缺少 alert_at_attempt 时按 max_same_cause_retries + 1 推导。
+  max_same_cause_retries: 2
   mode: "warning_only" # Always fail-open, never hard-block tool calls
-  # Read-only / observation / polling tools: repeated calls are normal, not a loop.
+  # 只读 / 观测 / 轮询类工具：重复调用是正常行为，不是死循环。
+  # 只放完整的工具名或带下划线的片段；严禁放入 Read / Glob / Grep 这类短词（会命中无关工具名）。
   ignore_tools:
     - "update_plan"
+    - "update_goal"
     - "todo_write"
+    - "task_boundary"
+    - "wait_agent"
+    - "listagents"
+    - "toolsearch"
     - "list_sessions"
+    - "list_resources"
+    - "read_resource"
+    - "get_status"
+    - "list_dir"
+    - "find_by_name"
+    - "grep_search"
     - "browser_snapshot"
     - "browser_evaluate"
     - "browser_wait_for"
@@ -58,9 +72,10 @@ command_tool_patterns:
   - "sql"
 
 outcome_gate:
+  # 唯一可配开关（且仅在顶层 enabled 不为 false 时生效）：
+  # applied_rule_ids 中的每条规则必须有同 rule_id 的检查项，结果为 pass / fail 且带非空证据。
   require_evidence_for_applied_rules: true
-  reject_static_as_real: true
-  allow_empty_applied_rules: true
-
-write_set:
-  require_readback_verify: true
+  # 以下三条是引擎固定不变量，任何配置都不能关闭，因此不再伪装成开关：
+  #   1. 禁止以空证据声称 real 通过；
+  #   2. 禁止在必填检查项未通过时把回执标成 success；
+  #   3. 写盘后必须回读比对（adapters/knowledge_write.py 的既有实现）。

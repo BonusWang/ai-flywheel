@@ -355,7 +355,10 @@ class SafetyValvesConfig(BaseModel):
     skill_write_enabled: bool = True
     auto_approve_writes: bool = False
     git_closure_enabled: bool = False
-    public_export_strip_paths: bool = True
+    # There is deliberately no valve for the public export: it always projects through
+    # a field whitelist (`core/publication.py`). A switch that turned that off would turn
+    # a public export into the local view, and a key of this name in an older
+    # `flywheel.yaml` is simply ignored.
 
     @property
     def effective_model_execution_enabled(self) -> bool:

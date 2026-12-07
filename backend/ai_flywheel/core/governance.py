@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ai_flywheel.adapters.knowledge import KnowledgeSinkAdapter
+from ai_flywheel.adapters.runners.contracts import PENDING_ROOT_CAUSE_MARKER
 from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.activation import ActivationEngine
 from ai_flywheel.core.policies import PolicyEngine
@@ -154,7 +155,6 @@ class GovernanceService:
         safe_limit = max(1, min(int(limit), 500))
         items = self.db.list_retro_items(status=status, limit=safe_limit)
         active_queue_keys = self.db.list_active_queue_session_keys()
-        user_prefs = self.policies.get_policy("user_preferences") or {}
         hard_gates = self.policies.get_hard_gates()
         enriched: list[dict[str, Any]] = []
         for item in items:
@@ -163,7 +163,7 @@ class GovernanceService:
             dumped = item.model_dump(mode="json")
             dumped["has_queued_session"] = has_queued_session
             dumped["settlement_mode"] = settlement_mode
-            dumped["advisory"] = advise_retro_item(item, user_prefs=user_prefs, hard_gates=hard_gates)
+            dumped["advisory"] = advise_retro_item(item, hard_gates=hard_gates)
             enriched.append(dumped)
         return {
             "items": enriched,
@@ -208,13 +208,15 @@ class GovernanceService:
             grade = "red_silent" if is_high else "yellow_caught"
 
         phenomenon = primary.summary
-        truth = f"来源实时异常线索（{kind_val}），需核查根因并固化验证/边界规则"
+        # A clue promoted before anyone looked into it has no established right approach:
+        # the observation says so, and a later promotion gets no checklist out of it.
+        truth = f"来源实时异常线索（{kind_val}），{PENDING_ROOT_CAUSE_MARKER}：暂无已验证的正确做法"
 
         # The advisory ``reason`` is portal call-to-action copy ("click here to
         # promote…"), never a root cause. An observation stores an objective
         # "still to be investigated" statement instead.
         clue = normalize_retro_summary(primary.summary)[:60]
-        thinking_root_cause = f"根因待查：{kind_val} 线索「{clue}」尚未定位到具体根因"
+        thinking_root_cause = f"{PENDING_ROOT_CAUSE_MARKER}：{kind_val} 线索「{clue}」尚未定位到具体根因"
         caught_by = "tool"
         session_key = primary.session_key or ""
 

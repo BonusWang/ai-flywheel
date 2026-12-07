@@ -10,7 +10,7 @@ class AuditRepoMixin:
 
 
     # ---------------- v2 Audit Events, Decision Cards, Deliveries, Skill Assets, System Settings ----------------
-    def _insert_audit_event(
+    def insert_audit_event(
         self,
         conn: Any,
         *,
@@ -24,11 +24,12 @@ class AuditRepoMixin:
         to_status: str = "",
         reason_code: str = "",
     ) -> int:
-        """Write one audit row on an existing connection.
+        """Write one audit row on a connection the caller already holds.
 
-        Repositories that already hold a write transaction (the queue status
-        transition) call this so the state update and its trail commit or roll
-        back together, instead of opening a second connection.
+        The state change and its trail then commit or roll back together: the queue
+        status transition, and the policy engine's override write, migration and reset
+        (`FlywheelDB.write_tx`). A caller that holds no transaction uses
+        ``append_audit_event``.
         """
         now = self._now_iso()
         cur = conn.execute(
@@ -53,6 +54,10 @@ class AuditRepoMixin:
             ),
         )
         return int(cur.lastrowid or 0)
+
+    def _insert_audit_event(self, conn: Any, **fields: Any) -> int:
+        """The name the repositories wrote under before ``insert_audit_event`` was public."""
+        return self.insert_audit_event(conn, **fields)
 
     def append_audit_event(
         self,

@@ -535,13 +535,17 @@ def test_public_export_strips_local_paths_and_credentials(tmp_path: Path):
     assert "sk-abcdefghijklmnop" not in dumped
 
     exported_run = snapshot["runs"][0]
-    assert exported_run["planned_writes"][0]["relative_path"] == "card.md"
-    assert exported_run["nodes"][0]["artifacts"] == ["card.md"]
-    assert exported_run["nodes"][0]["payload"]["written_to"] == "card.md"
+    assert exported_run["planned_writes"] == [
+        {"target_kind": "knowledge_doc", "action": "create", "requires_approval": False}
+    ]
+    assert "relative_path" not in exported_run["planned_writes"][0]
+    assert "artifacts" not in exported_run["nodes"][0]
+    assert "payload" not in exported_run["nodes"][0]
+    assert exported_run["nodes"][0]["artifact_count"] == 1
 
 
 def test_the_public_export_keeps_relative_paths_and_urls(tmp_path: Path):
-    """Only absolute paths are stripped: a relative path and a URL stay readable."""
+    """Public export uses strict structural whitelists: no free-text paths or payloads leak."""
     rt = _runtime(tmp_path)
     run = WorkflowRunRecord(run_id="run-x", trigger="api")
     run.planned_writes = [
@@ -568,9 +572,13 @@ def test_the_public_export_keeps_relative_paths_and_urls(tmp_path: Path):
     rt.db.save_workflow_run(run)
 
     exported = rt.publication.export_public_snapshot()["runs"][0]
-    assert exported["planned_writes"][0]["relative_path"] == "lessons/card.md"
-    assert exported["nodes"][0]["artifacts"] == ["lessons/card.md"]
-    assert exported["nodes"][0]["payload"]["source"] == "https://example.com/docs/card.md"
+    assert exported["planned_writes"] == [
+        {"target_kind": "knowledge_doc", "action": "create", "requires_approval": False}
+    ]
+    assert exported["nodes"][0]["node_id"] == "P06_REPORT"
+    assert exported["nodes"][0]["artifact_count"] == 1
+    assert "relative_path" not in exported["planned_writes"][0]
+    assert "payload" not in exported["nodes"][0]
 
 
 def test_the_private_view_keeps_the_full_paths(tmp_path: Path):

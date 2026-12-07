@@ -181,6 +181,8 @@ def test_a_title_with_nothing_usable_falls_back_to_one_generic_trigger(tmp_path:
         root_cause_key="nothing-usable",
         title="的与和或及被把将未不须",
         severity_grade="yellow_caught",
+        truth="执行前核对目标配置项已加载",
+        thinking_root_cause="跳过配置加载校验直接继续",
         session_key=SESSION_KEY,
     )
 
@@ -708,11 +710,21 @@ def _settle(
         "rule_evaluations": list(evaluations),
     }
     if not legacy_without_sessions:
-        payload["preflight_rule_sessions"] = (
+        from ai_flywheel.core.activation import rule_content_version
+
+        sess_map = (
             offered_sessions
             if offered_sessions is not None
             else {rid: list(admitted) for rid in offered}
         )
+        payload["preflight_rule_sessions"] = sess_map
+        versions: dict[str, dict[str, str]] = {}
+        for rid, sks in sess_map.items():
+            rule_obj = rt.db.get_rule(rid)
+            if rule_obj is not None:
+                ver = rule_content_version(rule_obj)
+                versions[rid] = {sk: ver for sk in sks}
+        payload["preflight_rule_versions"] = versions
     return rt.orchestrator._settle_rule_evaluations(run, payload, set(taken_out))
 
 
@@ -1733,14 +1745,28 @@ def test_short_benign_ignore_entry_does_not_match_unrelated_command_substring():
 
 def test_high_risk_command_is_still_observed_even_if_tool_matches_retry_ignore(tmp_path: Path):
     rt = _runtime(tmp_path)
-    rt.policies.update_policy(
-        "hard_gates",
-        {
-            "retry_breaker": {"enabled": True, "alert_at_attempt": 3, "ignore_tools": ["exec_command"]},
-            "command_tool_patterns": ["bash", "exec_command", "pwsh"],
-            "high_risk_patterns": ["rm -rf"],
-        },
+    override_dir = tmp_path / "override"
+    policies_dir = override_dir / "policies"
+    policies_dir.mkdir(parents=True)
+    (policies_dir / "hard_gates.yaml").write_text(
+        """policy_id: hard_gates
+enabled: true
+retry_breaker:
+  enabled: true
+  alert_at_attempt: 3
+  ignore_tools:
+    - exec_command
+command_tool_patterns:
+  - bash
+  - exec_command
+  - pwsh
+high_risk_patterns:
+  - "rm -rf"
+""",
+        encoding="utf-8",
     )
+    rt.cfg.profile.override_dir = str(override_dir)
+    rt.policies.invalidate_cache()
     hook = ThinHookProcessor(rt)
 
     out = hook.handle(

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ai_flywheel.adapters.knowledge import KnowledgeSinkAdapter
+from ai_flywheel.adapters.runners.contracts import observation_promotion_missing_fields
 from ai_flywheel.adapters.wiki import (
     CREATE_TARGET_EXISTS,
     UNROUTED_REASON_LABEL,
@@ -47,13 +48,15 @@ def normalize_candidate_mistake(raw: Any) -> dict[str, Any] | None:
     caught_by = str(raw.get("caught_by") or "self")
     if caught_by not in {"user", "tool", "self"}:
         caught_by = "self"
+    raw_truth = raw.get("truth")
+    raw_cause = raw.get("thinking_root_cause")
     return {
         "root_cause_key": key,
         "severity_grade": grade,
         "title": str(raw.get("title") or key),
         "phenomenon": str(raw.get("phenomenon") or ""),
-        "truth": str(raw.get("truth") or ""),
-        "thinking_root_cause": str(raw.get("thinking_root_cause") or ""),
+        "truth": raw_truth.strip() if isinstance(raw_truth, str) else "",
+        "thinking_root_cause": raw_cause.strip() if isinstance(raw_cause, str) else "",
         "caught_by": caught_by,
         "session_key": str(raw.get("session_key") or ""),
     }
@@ -238,6 +241,8 @@ def eligible_promotions(db: FlywheelDB, candidates: list[dict[str, Any]]) -> lis
             str(obs.get("severity_grade") or ""), int(obs.get("occurrence_count") or 1)
         ):
             continue
+        if observation_promotion_missing_fields(obs):
+            continue
         seen.add(key)
         eligible.append(dict(obs))
 
@@ -270,42 +275,52 @@ def eligible_promotions(db: FlywheelDB, candidates: list[dict[str, Any]]) -> lis
                 session_keys = list(dict.fromkeys([*session_keys, candidate["session_key"]]))
         if not qualifies_for_promotion(grade, count):
             continue
+        projected = {
+            "obs_id": obs_id,
+            "root_cause_key": key,
+            "severity_grade": grade,
+            "title": candidate["title"] or (existing or {}).get("title") or key,
+            "phenomenon": candidate["phenomenon"] or (existing or {}).get("phenomenon") or "",
+            "truth": candidate["truth"] or (existing or {}).get("truth") or "",
+            "thinking_root_cause": candidate["thinking_root_cause"]
+            or (existing or {}).get("thinking_root_cause")
+            or "",
+            "caught_by": candidate["caught_by"],
+            "occurrence_count": count,
+            "session_keys": session_keys,
+            "status": "observing",
+            "is_candidate": True,
+        }
+        if observation_promotion_missing_fields(projected):
+            continue
         seen.add(key)
-        eligible.append(
-            {
-                "obs_id": obs_id,
-                "root_cause_key": key,
-                "severity_grade": grade,
-                "title": candidate["title"] or (existing or {}).get("title") or key,
-                "phenomenon": candidate["phenomenon"] or (existing or {}).get("phenomenon") or "",
-                "truth": candidate["truth"] or (existing or {}).get("truth") or "",
-                "thinking_root_cause": candidate["thinking_root_cause"]
-                or (existing or {}).get("thinking_root_cause")
-                or "",
-                "caught_by": candidate["caught_by"],
-                "occurrence_count": count,
-                "session_keys": session_keys,
-                "status": "observing",
-                "is_candidate": True,
-            }
-        )
+        eligible.append(projected)
     return eligible
 
 
 def link_rule_to_observation(db: FlywheelDB, rule_id: str, obs_id: Any, root_cause_key: Any) -> str | None:
     """Link a freshly registered rule to the mistake observation it came from.
 
-    The rule carries either the observation id or the root cause key; both are
-    accepted, because a model plan may know the key but not the generated id.
-    Returns the observation id that was promoted, if any.
+    When both ``obs_id`` and ``root_cause_key`` are supplied, they must resolve to the
+    same observation; otherwise linking is refused so a mismatched payload cannot promote
+    an unrelated observation. Returns the observation id that was promoted, if any.
     """
-    target_obs_id = str(obs_id).strip() if obs_id else ""
-    if not target_obs_id:
-        key = normalize_root_cause_key(str(root_cause_key or ""))
+    obs_by_id = db.get_mistake_observation(str(obs_id).strip()) if obs_id and str(obs_id).strip() else None
+    key = normalize_root_cause_key(str(root_cause_key or ""))
+    obs_by_key = db.get_mistake_observation_by_root_cause_key(key) if key else None
+    if obs_id and str(obs_id).strip():
+        if obs_by_id is None:
+            return None
         if key:
-            existing = db.get_mistake_observation_by_root_cause_key(key)
-            if existing:
-                target_obs_id = str(existing.get("obs_id") or "")
+            if normalize_root_cause_key(str(obs_by_id.get("root_cause_key") or "")) != key:
+                return None
+            if obs_by_key is not None and obs_by_key.get("obs_id") != obs_by_id.get("obs_id"):
+                return None
+        target_obs_id = str(obs_by_id.get("obs_id") or "")
+    elif obs_by_key is not None:
+        target_obs_id = str(obs_by_key.get("obs_id") or "")
+    else:
+        return None
     if not target_obs_id:
         return None
     updated = db.update_mistake_observation_status(target_obs_id, "promoted", promoted_rule_id=rule_id)

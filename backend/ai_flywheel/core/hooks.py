@@ -48,6 +48,27 @@ READONLY_CMD_PREFIXES = (
 RETRY_COUNTER_TTL_SECONDS = 3600.0
 RETRY_COUNTER_MAX_ENTRIES = 4096
 
+#: The retry alert threshold when the policy names none.
+DEFAULT_RETRY_ALERT_AT = 3
+
+
+def retry_alert_threshold(breaker: dict[str, Any]) -> int:
+    """The attempt at which the retry-loop breaker speaks up.
+
+    ``alert_at_attempt`` is the single authority. ``max_same_cause_retries`` is kept only
+    for readers of older configurations: when it is the only threshold given, the alert
+    fires on the attempt after the last allowed retry (``max + 1``). A threshold that
+    cannot be read falls back to the default, so a bad value never silences the breaker.
+    """
+    try:
+        raw = breaker.get("alert_at_attempt")
+        if raw is None:
+            legacy = breaker.get("max_same_cause_retries")
+            raw = DEFAULT_RETRY_ALERT_AT if legacy is None else int(legacy) + 1
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        return DEFAULT_RETRY_ALERT_AT
+
 
 class ThinHookProcessor:
     """Fail-open hook receiver for Codex and Claude Code thin forwarders.
@@ -190,6 +211,12 @@ class ThinHookProcessor:
         if not tool_name or tool_name in READONLY_TOOLS:
             return {"continue": True}
 
+        hard_gates = self.runtime.policies.get_hard_gates()
+        # The top-level switch is the master switch of the observational gates: off means
+        # no high-risk observation and no retry observation (the hook stays fail-open).
+        if not hard_gates.get("enabled", True):
+            return {"continue": True}
+
         # A shell tool carries its command in the tool input; a dict input must be
         # unwrapped before the read-only command prefixes can be matched.
         if isinstance(tool_input, dict):
@@ -202,8 +229,9 @@ class ThinHookProcessor:
         input_str = str(tool_input)
         lower_input = input_str.strip().lower()
 
-        hard_gates = self.runtime.policies.get_hard_gates()
         breaker = hard_gates.get("retry_breaker", {})
+        if not isinstance(breaker, dict):
+            breaker = {}
         extra_ignore = breaker.get("ignore_tools") if isinstance(breaker, dict) else None
         benign = is_benign_tool(tool_name, extra_ignore if isinstance(extra_ignore, list) else None)
 
@@ -214,8 +242,10 @@ class ThinHookProcessor:
         #    ``git status && rm -rf /`` or a permissive ``ignore_tools`` entry can
         #    never silence a risky command. Only command-execution tools match.
         if is_command_tool(tool_name, hard_gates.get("command_tool_patterns")):
-            for pattern in hard_gates.get("high_risk_patterns", []):
-                if str(pattern).lower() in lower_input:
+            patterns = hard_gates.get("high_risk_patterns")
+            for pattern in patterns if isinstance(patterns, list) else []:
+                pat = str(pattern).strip().lower()
+                if pat and pat in lower_input:
                     msg = f"检测到高危命令模式 `{pattern}`（工具: {tool_name}），请先核对范围、备份与授权边界。"
                     warnings.append(f"[ai-flywheel·高危观察] {msg}")
                     self.runtime.receipts.report_signal(
@@ -235,14 +265,17 @@ class ThinHookProcessor:
         # 2. Retry-loop breaker (default alert at >= 3 identical attempts in same turn).
         #    Read-only commands (with no high-risk hit) and benign observation tools are exempt.
         if not benign and not (is_readonly_cmd and not warnings) and breaker.get("enabled", True):
-            alert_at = int(breaker.get("alert_at_attempt", 3))
+            alert_at = retry_alert_threshold(breaker)
             fp = canonical_hash({"tool": tool_name, "input": input_str[:500]})[:16]
             counter_key = f"{client}:{session_id}:{turn_id}:{tool_name}:{fp}"
             count = self._bump_retry_counter(counter_key)
             if count >= alert_at:
+                # The hook sees the same tool and the same input again; it cannot see why the
+                # last call failed, so it says exactly that instead of claiming a known cause.
                 msg = (
-                    f"同一工具 `{tool_name}` 相同输入在本轮已连续尝试 {count} 次，"
-                    "触发反偷懒死循环保护：请停止盲目重试，改为检查根因、解释器或换用专用方案。"
+                    f"同一工具 `{tool_name}` 相同输入在本轮已连续尝试 {count} 次（提醒阈值 {alert_at}），"
+                    "触发反偷懒死循环保护：相同输入不会带来新信息，请先核对上一次的结果与根因，"
+                    "或换用不同输入 / 专用方案。"
                 )
                 warnings.append(f"[ai-flywheel·死循环保护] {msg}")
                 self.runtime.receipts.report_signal(

@@ -1,4 +1,4 @@
-"""Tests for hook noise filtering, normalized retro grouping, and profile-aware advisory."""
+"""Tests for hook noise filtering, normalized retro grouping, and evidence-graded advisory."""
 from __future__ import annotations
 
 import shutil
@@ -52,13 +52,8 @@ def test_retry_loop_normalization_merges_attempt_3_and_attempt_4():
     assert normalize_retro_summary(item_a.summary) == normalize_retro_summary(item_b.summary)
 
 
-def test_advisory_classifies_noise_vs_high_risk_vs_evidence_redline():
-    prefs = {
-        "non_negotiables": [
-            "根因优先：先查清为什么，不做治标不治本的临时绕过",
-            "先读权威源再动手，禁止凭印象臆测现有实现",
-        ]
-    }
+def test_advisory_classifies_noise_vs_high_risk_and_grades_by_signal_kind():
+    """The advisory reads the signal kind and its evidence fields, never a summary keyword."""
     plan_loop = RetroItem(
         retro_id="r1",
         session_key="claude-code:s1",
@@ -98,20 +93,46 @@ def test_advisory_classifies_noise_vs_high_risk_vs_evidence_redline():
         summary="更正先前一条未经验证的断言，经实测证据推翻",
     )
 
-    adv_plan = advise_retro_item(plan_loop, user_prefs=prefs)
+    adv_plan = advise_retro_item(plan_loop)
     assert adv_plan["verdict"] == "ignore"
     assert adv_plan["attempt"] == 4
 
-    adv_edit = advise_retro_item(edit_sql, user_prefs=prefs)
+    adv_edit = advise_retro_item(edit_sql)
     assert adv_edit["verdict"] == "ignore"
     assert "编辑误报" in adv_edit["verdict_label"]
 
-    adv_bash = advise_retro_item(bash_rm, user_prefs=prefs)
+    adv_bash = advise_retro_item(bash_rm)
     assert adv_bash["verdict"] == "review"
 
-    adv_fact = advise_retro_item(fact_fix, user_prefs=prefs)
-    assert adv_fact["verdict"] == "keep"
-    assert "权威源" in adv_fact["matched_preference"]
+    # A custom clue whose summary merely contains evidence words is a prompt to look, not a
+    # finding: it is never graded high-value, and no red line is linked to it.
+    adv_fact = advise_retro_item(fact_fix)
+    assert adv_fact["verdict"] == "review"
+    assert "人工核对" in adv_fact["verdict_label"]
+    assert adv_fact["matched_preference"] == ""
+
+    # An explicit missing-evidence signal is the finding itself.
+    missing = RetroItem(
+        retro_id="r5",
+        session_key="generic:s1",
+        client="generic",
+        kind=SignalKind.MISSING_EVIDENCE,
+        severity="high",
+        summary="请列出证据字段名供参考",
+    )
+    assert advise_retro_item(missing)["verdict"] == "keep"
+
+    # A recurrence that names no rule and carries no evidence field cannot be checked yet.
+    bare_recurrence = RetroItem(
+        retro_id="r6",
+        session_key="generic:s1",
+        client="generic",
+        kind=SignalKind.RULE_RECURRENCE,
+        severity="high",
+        summary="同一个坑又踩了一次",
+    )
+    assert advise_retro_item(bare_recurrence)["verdict"] == "review"
+    assert advise_retro_item(bare_recurrence.model_copy(update={"rule_id": "rule-demo"}))["verdict"] == "keep"
 
 
 def test_pre_tool_hook_suppresses_benign_tools_and_text_edit_high_risk(tmp_path: Path):
@@ -184,7 +205,9 @@ def test_site_retro_endpoint_attaches_profile_advisory(tmp_path: Path):
         assert adv["group_key"] == "retry_loop::bash"
         assert adv["verdict"] == "review"
         assert adv["attempt"] == 3
-        assert "根因" in adv["matched_preference"]
+        # No keyword match against the personal red lines: a clue carries no field that
+        # could confirm which preference applies, so the association stays empty.
+        assert adv["matched_preference"] == ""
 
 
 def test_retry_loop_attempts_in_same_turn_deduplicate_to_single_retro_item(tmp_path: Path):

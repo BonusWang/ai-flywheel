@@ -294,8 +294,16 @@ def build_mcp_server(runtime: FlywheelRuntime) -> MCPServer:
 
     @mcp.resource("flywheel://policies/active")
     def resource_active_policies() -> str:
-        """All active flywheel methodology policies (anti-laziness, loop contract, hard gates, user preferences)."""
-        return json.dumps(runtime.policies.list_policies(), ensure_ascii=False, indent=2)
+        """Configuration view of the loaded policies, each with the runtime modules that read it.
+
+        `_runtime_consumers` names what actually reads a policy; an empty list means the file
+        is loaded as configuration but drives no runtime behaviour.
+        """
+        policies = {
+            pid: {**doc, "_runtime_consumers": runtime.policies.runtime_consumers(pid)}
+            for pid, doc in runtime.policies.list_policies().items()
+        }
+        return json.dumps(policies, ensure_ascii=False, indent=2)
 
     @mcp.resource("flywheel://rules/active")
     def resource_active_rules() -> str:

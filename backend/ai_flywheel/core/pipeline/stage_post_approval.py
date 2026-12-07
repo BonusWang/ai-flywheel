@@ -13,12 +13,17 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ai_flywheel.adapters.runners import normalize_rule_payload
+from ai_flywheel.adapters.runners.contracts import (
+    concrete_check_items,
+    observation_promotion_missing_fields,
+)
 from ai_flywheel.adapters.wiki import (
     UPDATE_NO_NEW_CONTENT,
     WIKI_INDEX_SIDE_EFFECT_KIND,
     approved_registration_matches,
     approved_wiki_index_registration_matches,
 )
+from ai_flywheel.core.activation import rule_content_version
 from ai_flywheel.core.pipeline.constants import LANDING_FAILED_REASON
 from ai_flywheel.core.pipeline.git_commit import commit_p04_written_files
 from ai_flywheel.core.pipeline.helpers import (
@@ -46,6 +51,7 @@ from ai_flywheel.models import (
     is_incident_write,
     utc_now_iso,
 )
+from ai_flywheel.storage.db import normalize_root_cause_key
 
 logger = logging.getLogger(__name__)
 
@@ -191,13 +197,23 @@ class PostApprovalStagesMixin:
         """Settle the precedent-rule verdicts P02 produced as candidates.
 
         P02 only ever wrote the verdicts into its node payload; P04 is the stage that may
-        change a rule. A verdict counts only for a rule P02 actually offered, judged against
-        a session of this batch that is still in it. One violation downgrades the rule
-        through ``mark_rule_recurrence``. Otherwise one pass with evidence, from a session
-        that is not the rule's own origin session, advances the natural pass count by one
-        per batch and promotes an ``unverified_active`` rule to ``verified_active``. A rule
-        that left the active set while the batch waited for approval is reported and left
-        alone.
+        change a rule. A verdict counts only for a rule P02 actually offered, judged
+        against a session of this batch that is still in it, **and against the version of
+        the rule that session was shown** — which must still be the one in force. The
+        verdict was reached on the checks the session was given, so it says nothing about
+        a rule revised since: a verdict with no recorded version is reported as
+        ``skipped_version_unknown``, one whose version is no longer current as
+        ``skipped_version_mismatch``; each leaves the rule untouched and an audit event.
+
+        Of the verdicts that count, one violation **with evidence** downgrades the rule
+        through ``mark_rule_recurrence``. A violation whose ``evidence`` is empty is a
+        claim, not a finding: it is reported as ``skipped_violation_without_evidence`` and
+        audited, and otherwise ignored — it neither downgrades the rule nor keeps a pass
+        with evidence, or a violation with evidence, from another session of the same batch
+        from settling. Such a pass, from a session that is not the rule's own origin
+        session, advances the natural pass count by one per batch and promotes an
+        ``unverified_active`` rule to ``verified_active``. A rule that left the active set
+        while the batch waited for approval is reported and left alone.
         """
         offered = {
             str(rule_id)
@@ -216,6 +232,17 @@ class PostApprovalStagesMixin:
             if str(rid)
         }
         offered |= set(offered_sessions.keys())
+        # The version of each rule that each offered session was shown, as P02 read it off
+        # the preflight receipts. A payload that carries none was written before versions
+        # were recorded: it then has no version for any verdict, and none of them settles.
+        recorded_versions: dict[str, dict[str, str]] = {}
+        raw_versions = p02_payload.get("preflight_rule_versions")
+        if isinstance(raw_versions, dict):
+            for rid, sessions in raw_versions.items():
+                if str(rid) and isinstance(sessions, dict):
+                    recorded_versions[str(rid)] = {
+                        str(sk): str(version) for sk, version in sessions.items() if str(sk)
+                    }
         by_rule: dict[str, list[dict[str, Any]]] = {}
         for entry in p02_payload.get("rule_evaluations") or []:
             if not isinstance(entry, dict):
@@ -248,10 +275,81 @@ class PostApprovalStagesMixin:
                     {"rule_id": rule_id, "action": "skipped_inactive", "status": rule.status.value}
                 )
                 continue
+
+            # A verdict was reached on the checks the session was shown, so it counts only
+            # while the rule still reads as it did then.
+            current_version = rule_content_version(rule)
+            judged: list[dict[str, Any]] = []
+            version_unknown: list[dict[str, Any]] = []
+            version_stale: list[dict[str, Any]] = []
+            for entry in entries:
+                recorded = recorded_versions.get(rule_id, {}).get(str(entry.get("session_key") or ""))
+                if not recorded:
+                    version_unknown.append(entry)
+                elif recorded != current_version:
+                    version_stale.append(entry)
+                else:
+                    judged.append(entry)
+            if version_unknown:
+                self.db.append_audit_event(
+                    entity_type="rule",
+                    entity_id=rule_id,
+                    event_type="rule_p02_rule_version_unknown",
+                    actor="p04_write",
+                    summary=f"规则 {rule_id} 的审查判定没有会话所见版本的记录，保持原状态",
+                    payload={
+                        "run_id": run.run_id,
+                        "session_keys": list(dict.fromkeys(str(e.get("session_key") or "") for e in version_unknown)),
+                        "current_version": current_version,
+                    },
+                )
+                effects.append({"rule_id": rule_id, "action": "skipped_version_unknown"})
+            if version_stale:
+                self.db.append_audit_event(
+                    entity_type="rule",
+                    entity_id=rule_id,
+                    event_type="rule_p02_rule_version_mismatch",
+                    actor="p04_write",
+                    summary=f"规则 {rule_id} 在会话看到之后已被修订，旧版本的审查判定不改变现行规则",
+                    payload={
+                        "run_id": run.run_id,
+                        "session_keys": list(dict.fromkeys(str(e.get("session_key") or "") for e in version_stale)),
+                        "current_version": current_version,
+                        "recorded_versions": {
+                            str(e.get("session_key") or ""): recorded_versions.get(rule_id, {}).get(
+                                str(e.get("session_key") or "")
+                            )
+                            for e in version_stale
+                        },
+                    },
+                )
+                effects.append({"rule_id": rule_id, "action": "skipped_version_mismatch"})
+            if not judged:
+                continue
+            entries = judged
+
             violated = [e for e in entries if str(e.get("verdict") or "") == "violated"]
-            if violated:
-                # A violation wins over any pass in the same batch.
-                first = violated[0]
+            # A violation wins over any pass in the same batch — but only when it says what
+            # in the session shows it. An empty evidence field is a claim, not a finding:
+            # the rule keeps its status and the batch records why. It is set aside on its
+            # own; a verdict with evidence from another session still settles below.
+            evidenced = [e for e in violated if str(e.get("evidence") or "").strip()]
+            unevidenced = [e for e in violated if not str(e.get("evidence") or "").strip()]
+            if unevidenced:
+                self.db.append_audit_event(
+                    entity_type="rule",
+                    entity_id=rule_id,
+                    event_type="rule_p02_violation_without_evidence",
+                    actor="p04_write",
+                    summary=f"规则 {rule_id} 被判违反但未附会话证据，保持原状态",
+                    payload={
+                        "run_id": run.run_id,
+                        "session_keys": [str(e.get("session_key") or "") for e in unevidenced],
+                    },
+                )
+                effects.append({"rule_id": rule_id, "action": "skipped_violation_without_evidence"})
+            if evidenced:
+                first = evidenced[0]
                 session_key = str(first.get("session_key") or "")
                 evidence = str(first.get("evidence") or "")
                 prev_status = rule.status.value
@@ -449,13 +547,15 @@ class PostApprovalStagesMixin:
             self._ensure_lock(run)
             for candidate in mistake_candidates:
                 self._ensure_lock(run)
+                raw_truth = candidate.get("truth")
+                raw_cause = candidate.get("thinking_root_cause")
                 obs, _created = self.db.upsert_mistake_observation(
                     root_cause_key=str(candidate.get("root_cause_key") or ""),
                     title=str(candidate.get("title") or ""),
                     severity_grade=str(candidate.get("severity_grade") or "yellow_caught"),
                     phenomenon=str(candidate.get("phenomenon") or ""),
-                    truth=str(candidate.get("truth") or ""),
-                    thinking_root_cause=str(candidate.get("thinking_root_cause") or ""),
+                    truth=raw_truth.strip() if isinstance(raw_truth, str) else "",
+                    thinking_root_cause=raw_cause.strip() if isinstance(raw_cause, str) else "",
                     caught_by=str(candidate.get("caught_by") or "self"),
                     session_key=str(candidate.get("session_key") or ""),
                 )
@@ -642,11 +742,135 @@ class PostApprovalStagesMixin:
                         deferred_receipts.append(res)
                 elif item.target_kind == "flywheel_rule":
                     normalized_payload = normalize_rule_payload(item)
-                    obs_id = normalized_payload.pop("obs_id", None)
-                    root_cause_key = normalized_payload.pop("root_cause_key", None)
+                    raw_obs_id = normalized_payload.pop("obs_id", None)
+                    raw_rc_key = normalized_payload.pop("root_cause_key", None)
+                    obs_id_str = str(raw_obs_id).strip() if raw_obs_id else ""
+                    rc_key_norm = normalize_root_cause_key(str(raw_rc_key or "")) if raw_rc_key else ""
+                    # Strictly resolve linked mistake observations before P04 registers a rule:
+                    # - if obs_id is supplied it must resolve to an existing observation;
+                    # - if both obs_id and root_cause_key are supplied they must agree on the same observation;
+                    # - validation, registration and observation promotion all reuse that single resolved record.
+                    obs_by_id = self.db.get_mistake_observation(obs_id_str) if obs_id_str else None
+                    obs_by_key = self.db.get_mistake_observation_by_root_cause_key(rc_key_norm) if rc_key_norm else None
+                    if obs_id_str and obs_by_id is None:
+                        self.db.append_audit_event(
+                            entity_type="workflow_run",
+                            entity_id=run.run_id,
+                            event_type="p04_promotion_blocked_invalid_link",
+                            actor="p04_write",
+                            summary=f"P04 阻止规则注册：指定的观察 ID {obs_id_str} 不存在",
+                            payload={
+                                "run_id": run.run_id,
+                                "obs_id": obs_id_str,
+                                "root_cause_key": rc_key_norm or None,
+                                "title": item.title,
+                                "reason": "obs_id_not_found",
+                            },
+                        )
+                        write_receipts.append(
+                            {
+                                "title": item.title,
+                                "written": False,
+                                "reason_code": "observation_link_not_found",
+                                "observation_id": obs_id_str,
+                            }
+                        )
+                        continue
+                    if obs_by_id is not None and rc_key_norm:
+                        id_rc_norm = normalize_root_cause_key(str(obs_by_id.get("root_cause_key") or ""))
+                        if id_rc_norm != rc_key_norm or (
+                            obs_by_key is not None and obs_by_key.get("obs_id") != obs_by_id.get("obs_id")
+                        ):
+                            self.db.append_audit_event(
+                                entity_type="workflow_run",
+                                entity_id=run.run_id,
+                                event_type="p04_promotion_blocked_link_mismatch",
+                                actor="p04_write",
+                                summary=(
+                                    f"P04 阻止规则注册：观察 ID {obs_id_str} 与根因键 {rc_key_norm} 指向不同观察"
+                                ),
+                                payload={
+                                    "run_id": run.run_id,
+                                    "obs_id": obs_id_str,
+                                    "obs_root_cause_key": id_rc_norm,
+                                    "payload_root_cause_key": rc_key_norm,
+                                    "key_matched_obs_id": obs_by_key.get("obs_id") if obs_by_key else None,
+                                    "title": item.title,
+                                },
+                            )
+                            write_receipts.append(
+                                {
+                                    "title": item.title,
+                                    "written": False,
+                                    "reason_code": "observation_link_mismatch",
+                                    "observation_id": obs_id_str,
+                                    "root_cause_key": rc_key_norm,
+                                }
+                            )
+                            continue
+                    resolved_obs = obs_by_id or obs_by_key
+                    if resolved_obs is not None:
+                        obs_missing = observation_promotion_missing_fields(resolved_obs)
+                        if obs_missing:
+                            self.db.append_audit_event(
+                                entity_type="mistake_observation",
+                                entity_id=str(resolved_obs["obs_id"]),
+                                event_type="p04_promotion_blocked_incomplete",
+                                actor="p04_write",
+                                summary=f"P04 阻止将不完整观察 {resolved_obs['obs_id']} 晋升为规则（缺少：{', '.join(obs_missing)}）",
+                                payload={
+                                    "run_id": run.run_id,
+                                    "missing_fields": obs_missing,
+                                    "title": item.title,
+                                },
+                            )
+                            write_receipts.append(
+                                {
+                                    "title": item.title,
+                                    "written": False,
+                                    "reason_code": "observation_not_promotable",
+                                    "missing_fields": obs_missing,
+                                    "observation_id": str(resolved_obs["obs_id"]),
+                                }
+                            )
+                            continue
+                        if not concrete_check_items(normalized_payload.get("checklist")):
+                            normalized_payload["checklist"] = concrete_check_items(resolved_obs.get("truth"))
+                        if not concrete_check_items(normalized_payload.get("forbidden_routes")):
+                            normalized_payload["forbidden_routes"] = concrete_check_items(
+                                resolved_obs.get("thinking_root_cause")
+                            )
+                        effective_rc_key = str(resolved_obs.get("root_cause_key") or "") or None
+                    else:
+                        if not concrete_check_items(normalized_payload.get("checklist")):
+                            self.db.append_audit_event(
+                                entity_type="workflow_run",
+                                entity_id=run.run_id,
+                                event_type="p04_rule_blocked_missing_checks",
+                                actor="p04_write",
+                                summary=f"P04 阻止空检查项规则注册：{item.title}",
+                                payload={
+                                    "run_id": run.run_id,
+                                    "title": item.title,
+                                    "raw_checklist": normalized_payload.get("checklist") or [],
+                                },
+                            )
+                            write_receipts.append(
+                                {
+                                    "title": item.title,
+                                    "written": False,
+                                    "reason_code": "rule_missing_concrete_checks",
+                                }
+                            )
+                            continue
+                        effective_rc_key = rc_key_norm or None
                     req = CreateRuleRequest.model_validate(normalized_payload)
-                    rule = self.activation.register_rule(req, root_cause_key=root_cause_key)
-                    promoted_obs = link_rule_to_observation(self.db, rule.rule_id, obs_id, root_cause_key)
+                    rule = self.activation.register_rule(req, root_cause_key=effective_rc_key)
+                    promoted_obs = (
+                        link_rule_to_observation(self.db, rule.rule_id, resolved_obs["obs_id"], effective_rc_key)
+                        if resolved_obs is not None
+                        else None
+                    )
                     created_rules.append(rule.rule_id)
                     write_receipts.append(
                         {

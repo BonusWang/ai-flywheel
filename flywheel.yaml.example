@@ -296,4 +296,3 @@ safety_valves:
   # auto` runs as `smart` instead of approving on its own.
   auto_approve_writes: false
   git_closure_enabled: false
-  public_export_strip_paths: true

@@ -24,7 +24,9 @@ from ai_flywheel.adapters.runners.contracts import (
     _ascii_slug,
     _clean_title,
     _slugify,
+    concrete_check_items,
     normalize_rule_payload,
+    observation_promotion_missing_fields,
 )
 from ai_flywheel.adapters.runners.normalizers import empty_domain_signals
 from ai_flywheel.adapters.wiki.router import RoutingCandidates
@@ -96,16 +98,24 @@ class DryRunHeuristicRunner(BaseWorkflowRunner):
                 )
                 grade = "red_silent" if is_red else "yellow_caught"
                 caught_by = "user" if is_red else "self"
-                rc_seed = str(sess.metadata.get("root_cause_key") or "").strip() if isinstance(sess.metadata, dict) else ""
+                meta = sess.metadata if isinstance(sess.metadata, dict) else {}
+                rc_seed = str(meta.get("root_cause_key") or "").strip()
                 rc_key = rc_seed or _ascii_slug(f"{sess.project}-{title}", fallback=f"issue-{_slugify(title)[:24]}")
+                # A keyword heuristic cannot infer a real root cause or verification truth on its own;
+                # only propagate concrete non-empty strings explicitly supplied on session metadata,
+                # never filler slogans or non-string objects/numbers.
+                raw_truth = meta.get("truth")
+                raw_cause = meta.get("thinking_root_cause")
+                truth = raw_truth.strip() if isinstance(raw_truth, str) else ""
+                thinking_root_cause = raw_cause.strip() if isinstance(raw_cause, str) else ""
                 mistakes.append(
                     {
                         "root_cause_key": rc_key,
                         "severity_grade": grade,
                         "title": title,
                         "phenomenon": summary[:180],
-                        "truth": "需核对前置条件并用真实命令验证",
-                        "thinking_root_cause": "未先核查边界条件或沿用未经验证的假设",
+                        "truth": truth,
+                        "thinking_root_cause": thinking_root_cause,
                         "caught_by": caught_by,
                         "session_key": sess.session_key,
                     }
@@ -276,7 +286,7 @@ class DryRunHeuristicRunner(BaseWorkflowRunner):
                     action="register_rule",
                     title=f"先例防线：{title[:40]}",
                     summary="基于复盘线索新增试运行避坑规则（后续自然任务实测后自动晋升已生效）",
-                    content_preview=f"触发词: {', '.join(triggers)}\n必查项: 复核同类根因并保留真实运行证据",
+                    content_preview=f"触发词: {', '.join(triggers)}\n必查项: 回顾经验卡 {rel_path}，核对根因与前置条件",
                     rule_payload={
                         "title": f"先例防线：{title[:40]}",
                         "domain": "engineering",
@@ -284,9 +294,10 @@ class DryRunHeuristicRunner(BaseWorkflowRunner):
                         "triggers": triggers or ["debug"],
                         "checklist": [
                             f"回顾经验卡 {rel_path}，核对根因与前置条件",
-                            "执行真实验证并提交结构化回执",
                         ],
-                        "forbidden_routes": ["跳过验证或盲目重试超过 2 次"],
+                        # No forbidden route: a keyword planner knows nothing about how the
+                        # lesson was missed, and a generic sentence would read like one.
+                        "forbidden_routes": [],
                         "source_pointers": [rel_path],
                         "origin_session_key": item["session_key"],
                     },
@@ -306,6 +317,8 @@ class DryRunHeuristicRunner(BaseWorkflowRunner):
                 rule_title = f"避坑规则：{obs_title[:36]}"
                 if rc_key in existing_rc_keys or rule_title.lower() in existing_titles:
                     continue
+                if observation_promotion_missing_fields(obs):
+                    continue
                 is_red = obs.get("severity_grade") == "red_silent"
                 reason_tag = (
                     "🔴 高危沉默错误直通试运行规则"
@@ -315,6 +328,10 @@ class DryRunHeuristicRunner(BaseWorkflowRunner):
                 tokens = re.findall(r"[a-zA-Z0-9_-]{3,}|[一-鿿]{2,6}", obs_title)
                 triggers = list(dict.fromkeys(tokens))[:5] or ["debug"]
                 sess_list = obs.get("session_keys") or []
+                # What the observation actually established, never a filler sentence: a
+                # keyword planner has no root cause to state, and says so by leaving it empty.
+                checklist = concrete_check_items(obs.get("truth"))
+                forbidden = concrete_check_items(obs.get("thinking_root_cause"))
                 rule_pw = PlannedWrite(
                     target_kind="flywheel_rule",
                     relative_path=None,
@@ -324,18 +341,15 @@ class DryRunHeuristicRunner(BaseWorkflowRunner):
                     content_preview=(
                         f"晋升依据: {reason_tag}\n"
                         f"思维根因: {obs.get('thinking_root_cause') or '待补充'}\n"
-                        f"检查项: {obs.get('truth') or '执行前核对前置条件并真实验证'}"
+                        f"检查项: {'；'.join(checklist) if checklist else '（观察未记录具体检查项）'}"
                     ),
                     rule_payload={
                         "title": rule_title,
                         "domain": "engineering",
                         "projects": ["generic"],
                         "triggers": triggers,
-                        "checklist": [
-                            obs.get("truth") or "执行前核对前置条件与边界假设",
-                            "保留真实运行证据并提交结构化回执",
-                        ],
-                        "forbidden_routes": [obs.get("thinking_root_cause") or "跳过前置核查直接盲改"],
+                        "checklist": checklist,
+                        "forbidden_routes": forbidden,
                         "source_pointers": sess_list[:3],
                         "origin_session_key": sess_list[0] if sess_list else None,
                         "root_cause_key": rc_key,

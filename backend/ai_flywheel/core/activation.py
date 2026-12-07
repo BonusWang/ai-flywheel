@@ -5,6 +5,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from ai_flywheel.adapters.runners.contracts import (
+    concrete_check_items,
+    observation_promotion_missing_fields,
+)
 from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.markdown_utils import parse_frontmatter_file
 from ai_flywheel.core.policies import PolicyEngine
@@ -26,6 +30,7 @@ from ai_flywheel.storage.fs_store import ImmutableFileStore, canonical_hash
 #: The one prefix a promoted rule title carries.
 RULE_TITLE_PREFIX = "避坑规则："
 _RULE_TITLE_PREFIX_RE = re.compile(r"^(?:避坑规则\s*[:：]\s*)+")
+
 #: Punctuation, whitespace and hyphens: the structural breaks of a title.
 _PHRASE_BREAK_RE = re.compile(
     r"[\s,，。.;；:：、/\\|()（）\[\]【】<>《》\"'“”‘’!?！？·~`@#$%^&*+=\-]+"
@@ -72,6 +77,63 @@ def derive_phrase_triggers(title: str, *, limit: int = _PHRASE_MAX_COUNT) -> lis
                 phrases.append(phrase)
     # ``sorted`` is stable: equal-length phrases keep their first-seen order.
     return sorted(phrases, key=len, reverse=True)[:limit]
+
+
+#: How much of a newly injected rule the compact context spells out. A receipt records
+#: exactly these lists: a later review judges a session against what it was shown.
+SHOWN_CHECK_LIMIT = 3
+SHOWN_FORBIDDEN_ROUTE_LIMIT = 2
+
+#: The parts of a rule a session is told about, and so the parts a review judges it on.
+_RULE_CONTENT_FIELDS = ("title", "checklist", "forbidden_routes")
+
+
+def rule_content_version(rule: RuleRecord | dict[str, Any]) -> str:
+    """A short fingerprint of what a rule says: its title, must-checks and forbidden routes.
+
+    Two rules with the same fingerprint read the same to a session. A rule revised in
+    any of the three gets another one, whatever its integer ``version`` says: that one is
+    bumped by a revision through the engine, not by every write to the record. A
+    preflight receipt stores it for each rule it injects, so a later review can tell
+    whether the session saw the rule as it reads now.
+    """
+    if isinstance(rule, RuleRecord):
+        content = {field: getattr(rule, field) for field in _RULE_CONTENT_FIELDS}
+    else:
+        content = {
+            field: (
+                [str(item) for item in rule.get(field)]  # type: ignore[union-attr]
+                if isinstance(rule.get(field), list)
+                else str(rule.get(field) or "")
+            )
+            for field in _RULE_CONTENT_FIELDS
+        }
+    return canonical_hash(content)[:12]
+
+
+class ObservationPromotionError(ValueError):
+    """An observation that has not established enough to become a rule.
+
+    ``missing_fields`` names what is missing, in this order: ``truth`` when the
+    observation states no check that can be run, ``thinking_root_cause`` when its root
+    cause is still to be investigated or only a generic sentence. The observation stays
+    ``observing`` and no rule is registered.
+    """
+
+    code = "observation_not_promotable"
+
+    def __init__(self, obs_id: str, missing_fields: list[str]) -> None:
+        self.obs_id = obs_id
+        self.missing_fields = list(missing_fields)
+        labels = {
+            "truth": "可核对的检查项（事实沉淀）",
+            "thinking_root_cause": "具体的根因",
+        }
+        super().__init__(
+            "错题观察还没有沉淀到可以升级为规则的程度，缺少："
+            + "、".join(labels.get(field, field) for field in self.missing_fields)
+            + "。请先补全观察：根因待查或只有通用表述的观察不会生成规则"
+        )
 
 
 class ActivationEngine:
@@ -171,12 +233,21 @@ class ActivationEngine:
         # what the same session was already told in an earlier turn.
         policy_card = self.policies.render_anti_laziness_card(mode)
         prefs_card = self.policies.render_user_preferences_card()
+        prefs_hash = canonical_hash({"user_preferences_card": prefs_card})[:16]
         session_key = f"{req.client}:{req.session_id}" if req.session_id else ""
         history = self.db.list_session_preflight_history(session_key) if session_key else []
         prior_modes = {str(entry.get("anti_laziness_mode") or "") for entry in history}
         prior_rule_ids = {
             rid for entry in history for rid in (entry.get("matched_rule_ids") or [])
         }
+        # The card the session was told *last*: read from the newest receipt that carries
+        # one, with no page limit. Comparing with "every card it was ever told" would
+        # stay silent after an A → B change, and then miss A → B → A.
+        last_prefs_hash = (
+            str((self.db.get_latest_preflight_preferences(session_key) or {}).get("user_preferences_hash") or "")
+            if session_key
+            else ""
+        )
         matched_rules = self.match_rules(req.task, req.project)
         for rule in matched_rules:
             self.db.increment_rule_hit(rule.rule_id)
@@ -212,7 +283,10 @@ class ActivationEngine:
         compact_policy_card = policy_card
         compact_prefs_card = prefs_card
         if is_continuation:
-            compact_prefs_card = ""
+            # The session was told the preferences card before, but a card whose content
+            # changed since (a YAML or web edit, or a change back to an earlier one) is
+            # news: inject the current one again.
+            compact_prefs_card = prefs_card if prefs_hash != last_prefs_hash else ""
             if mode == "execution" and "execution" not in prior_modes:
                 # First upgrade from baseline to execution: add only the execution rules.
                 compact_policy_card = self.policies.render_anti_laziness_card(
@@ -222,6 +296,17 @@ class ActivationEngine:
                 compact_policy_card = ""
         new_rules = [r for r in matched_rules if r.rule_id not in prior_rule_ids]
 
+        # What this turn tells the session about each newly injected rule, kept as the
+        # receipt's record of it: the version it was shown at, and exactly the checks and
+        # forbidden routes it was given.
+        injected_rules: dict[str, dict[str, Any]] = {}
+        for rule in new_rules:
+            injected_rules[rule.rule_id] = {
+                "rule_version": rule_content_version(rule),
+                "shown_checks": list(rule.checklist[:SHOWN_CHECK_LIMIT]),
+                "shown_forbidden_routes": list(rule.forbidden_routes[:SHOWN_FORBIDDEN_ROUTE_LIMIT]),
+            }
+
         compact_lines: list[str] = []
         if compact_policy_card:
             compact_lines.append(compact_policy_card)
@@ -230,12 +315,13 @@ class ActivationEngine:
         if new_rules:
             compact_lines.append("[命中先例规则]")
             for r in new_rules:
+                shown = injected_rules[r.rule_id]
                 badge = "已验证" if r.status == RuleStatus.VERIFIED_ACTIVE else "待自然验证"
                 compact_lines.append(f"- ({r.rule_id} · {badge}) {r.title}")
-                if r.checklist:
-                    compact_lines.append("  必查: " + " | ".join(r.checklist[:3]))
-                if r.forbidden_routes:
-                    compact_lines.append("  禁用路线: " + " | ".join(r.forbidden_routes[:2]))
+                if shown["shown_checks"]:
+                    compact_lines.append("  必查: " + " | ".join(shown["shown_checks"]))
+                if shown["shown_forbidden_routes"]:
+                    compact_lines.append("  禁用路线: " + " | ".join(shown["shown_forbidden_routes"]))
                 for dis in (open_dissents.get(r.rule_id) or [])[:2]:
                     scope = f"（条件: {dis['condition_scope']}）" if dis.get("condition_scope") else ""
                     compact_lines.append(f"  ⚠️ 已知分歧/例外: {dis['counter_claim'][:120]}{scope}")
@@ -268,7 +354,11 @@ class ActivationEngine:
             "project": req.project,
             "task_fingerprint": task_fp,
             "anti_laziness_mode": mode,
+            "user_preferences_hash": prefs_hash,
             "matched_rule_ids": [r.rule_id for r in matched_rules],
+            # The rules the compact context expanded in this turn, with the version and
+            # the checks each was shown at: the evidence a later review is judged against.
+            "injected_rules": injected_rules,
             "policy_deduped": is_continuation,
             "suggested_skills": [s["name"] for s in suggested_skills],
             "knowledge_pointers": [h["doc_path"] for h in knowledge_hits],
@@ -411,13 +501,25 @@ class ActivationEngine:
         """Promote one mistake observation into a trial rule.
 
         The promotion is one decision, not four: the triggers are read off the
-        observation, the rule is registered, the observation is marked
-        ``promoted`` and the move is audited. Returns ``None`` when the
-        observation does not exist.
+        observation, the rule is registered, the observation is marked ``promoted`` and
+        the move is audited. The checklist and forbidden routes are what the observation
+        actually established.
+
+        An observation is promoted only when it established both: a root cause that is
+        concrete — stated, not pending investigation, and more than a generic sentence —
+        and at least one check that can be run. Otherwise ``ObservationPromotionError`` is
+        raised before anything is written: the observation stays ``observing`` and no rule
+        is created, because a rule without a check has nothing to verify and nothing to
+        enforce. Returns ``None`` when the observation does not exist.
         """
         obs = self.db.get_mistake_observation(obs_id)
         if not obs:
             return None
+        checklist = concrete_check_items(obs.get("truth"))
+        forbidden_routes = concrete_check_items(obs.get("thinking_root_cause"))
+        missing_fields = observation_promotion_missing_fields(obs)
+        if missing_fields:
+            raise ObservationPromotionError(obs_id, missing_fields)
         base_title = _RULE_TITLE_PREFIX_RE.sub("", str(obs["title"] or "").strip())
         triggers = derive_phrase_triggers(base_title) or ["review"]
         sess_keys = obs.get("session_keys") or []
@@ -426,11 +528,8 @@ class ActivationEngine:
             domain="engineering",
             projects=["generic"],
             triggers=triggers,
-            checklist=[
-                obs.get("truth") or "执行前核对前置条件并真实验证",
-                "保留真实运行证据并提交结构化回执",
-            ],
-            forbidden_routes=[obs.get("thinking_root_cause") or "跳过前置核查直接盲改"],
+            checklist=checklist,
+            forbidden_routes=forbidden_routes,
             source_pointers=sess_keys[:3],
             origin_session_key=sess_keys[0] if sess_keys else None,
         )
@@ -444,7 +543,11 @@ class ActivationEngine:
             event_type="manual_promoted",
             actor=actor,
             summary=f"手动将错题「{obs['title']}」升级为试运行规则 {rule.rule_id}",
-            payload={"rule_id": rule.rule_id},
+            payload={
+                "rule_id": rule.rule_id,
+                "check_count": len(checklist),
+                "forbidden_route_count": len(forbidden_routes),
+            },
         )
         return (updated or obs), rule
 

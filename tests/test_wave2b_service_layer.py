@@ -357,7 +357,8 @@ def test_the_observation_promotion_lives_in_the_engine(tmp_path: Path):
         root_cause_key="cache-invalidation",
         title="构建缓存失效导致部署报错",
         severity_grade="yellow_caught",
-        truth="先清缓存再验证",
+        truth="部署前先清构建缓存并验证产物哈希",
+        thinking_root_cause="沿用旧构建缓存未校验产物一致性",
     )
     assert created
 

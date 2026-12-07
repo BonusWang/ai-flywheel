@@ -351,7 +351,7 @@ class SessionRepoMixin:
         with self.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT receipt_id, anti_laziness_mode, matched_rule_ids_json, created_at
+                SELECT receipt_id, anti_laziness_mode, matched_rule_ids_json, payload_json, created_at
                 FROM preflight_receipts
                 WHERE client = ? AND session_id = ?
                 ORDER BY created_at ASC, receipt_id ASC
@@ -365,6 +365,10 @@ class SessionRepoMixin:
                 matched = json.loads(row["matched_rule_ids_json"] or "[]")
             except (TypeError, ValueError):
                 matched = []
+            try:
+                payload = json.loads(row["payload_json"] or "{}")
+            except (TypeError, ValueError):
+                payload = {}
             history.append(
                 {
                     "receipt_id": str(row["receipt_id"]),
@@ -372,6 +376,11 @@ class SessionRepoMixin:
                     "matched_rule_ids": [str(rid) for rid in matched if str(rid).strip()]
                     if isinstance(matched, list)
                     else [],
+                    # What the preferences card said when this turn was injected, so a
+                    # continuation turn can tell whether the card has changed since.
+                    "user_preferences_hash": str(payload.get("user_preferences_hash") or "")
+                    if isinstance(payload, dict)
+                    else "",
                     "created_at": str(row["created_at"] or ""),
                 }
             )
@@ -412,6 +421,111 @@ class SessionRepoMixin:
             if rule_ids:
                 result[raw_key] = rule_ids
         return result
+
+    def get_latest_preflight_preferences(self, session_key: str) -> dict[str, Any] | None:
+        """The newest preflight receipt of one session that carries a preferences-card hash (read-only).
+
+        A continuation turn compares the card it would inject now with the card the
+        session was told *last*, which is the one in the newest receipt before it — not
+        one of the earlier ones. So this reads the single newest such receipt straight
+        from the store, with no row limit: an old receipt is never "the last one" merely
+        because a page cut the newer ones off. A key without a client part, or a session
+        without such a receipt, yields ``None``.
+        """
+        key = str(session_key or "")
+        client, separator, session_id = key.partition(":")
+        if not separator or not client or not session_id:
+            return None
+        with self.connect() as conn:
+            # `rowid` breaks a tie between two receipts of the same second: the one
+            # stored later is the newer.
+            row = conn.execute(
+                """
+                SELECT receipt_id, created_at,
+                       CASE WHEN json_valid(payload_json)
+                            THEN json_extract(payload_json, '$.user_preferences_hash') END AS prefs_hash
+                FROM preflight_receipts
+                WHERE client = ? AND session_id = ?
+                  AND COALESCE(CASE WHEN json_valid(payload_json)
+                                    THEN json_extract(payload_json, '$.user_preferences_hash') END, '') != ''
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT 1
+                """,
+                (client, session_id),
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "receipt_id": str(row["receipt_id"]),
+            "user_preferences_hash": str(row["prefs_hash"] or ""),
+            "created_at": str(row["created_at"] or ""),
+        }
+
+    def list_session_shown_rules(
+        self, session_keys: list[str]
+    ) -> dict[str, dict[str, dict[str, Any]]]:
+        """What each session was actually shown of each precedent rule, per session key (read-only).
+
+        Every preflight receipt records under ``injected_rules`` the rules the compact
+        context expanded in that turn: for each, a fingerprint of the rule's content
+        (``rule_version``) and the must-checks and forbidden routes the session was given
+        (``shown_checks``, ``shown_forbidden_routes``). A reviewer judging a session
+        against a rule needs exactly that — the checks the session saw, at the version it
+        saw — rather than the rule's text as it reads today.
+
+        For a rule a session was shown more than once the newest record wins, and no row
+        limit applies: a session with a long history keeps the record of every rule it was
+        ever shown. A record without a version is not returned, because it cannot say
+        what the session saw. A session without such a record is absent from the result.
+        """
+        shown: dict[str, dict[str, dict[str, Any]]] = {}
+        for raw_key in dict.fromkeys(str(key or "") for key in session_keys):
+            client, separator, session_id = raw_key.partition(":")
+            if not separator or not client or not session_id:
+                continue
+            with self.connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT receipt_id, payload_json, created_at FROM preflight_receipts
+                    WHERE client = ? AND session_id = ?
+                    ORDER BY created_at DESC, rowid DESC
+                    """,
+                    (client, session_id),
+                ).fetchall()
+            records: dict[str, dict[str, Any]] = {}
+            for row in rows:
+                try:
+                    payload = json.loads(row["payload_json"] or "{}")
+                except (TypeError, ValueError):
+                    continue
+                injected = payload.get("injected_rules") if isinstance(payload, dict) else None
+                if not isinstance(injected, dict):
+                    continue
+                for raw_rule_id, entry in injected.items():
+                    rule_id = str(raw_rule_id or "").strip()
+                    version = str(entry.get("rule_version") or "").strip() if isinstance(entry, dict) else ""
+                    if not rule_id or not version or rule_id in records:
+                        continue
+                    records[rule_id] = {
+                        "rule_version": version,
+                        "shown_checks": [
+                            str(item) for item in (entry.get("shown_checks") or []) if str(item or "").strip()
+                        ]
+                        if isinstance(entry.get("shown_checks"), list)
+                        else [],
+                        "shown_forbidden_routes": [
+                            str(item)
+                            for item in (entry.get("shown_forbidden_routes") or [])
+                            if str(item or "").strip()
+                        ]
+                        if isinstance(entry.get("shown_forbidden_routes"), list)
+                        else [],
+                        "receipt_id": str(row["receipt_id"]),
+                        "created_at": str(row["created_at"] or ""),
+                    }
+            if records:
+                shown[raw_key] = records
+        return shown
 
     # ---------------- Exact counts ----------------
     # The publication layer reports how many things there are. Counting a page

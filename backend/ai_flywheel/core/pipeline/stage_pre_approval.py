@@ -28,6 +28,7 @@ from ai_flywheel.adapters.wiki import (
     ROUTE_DECLARED,
     ROUTE_EVIDENCE,
 )
+from ai_flywheel.core.activation import rule_content_version
 from ai_flywheel.core.pipeline.constants import (
     LANDING_FAILED_REASON,
     PLAN_SOURCE_LABELS,
@@ -431,42 +432,82 @@ class PreApprovalStagesMixin:
 
         return admitted
 
-    def _preflight_rules_for_review(
+    def _offered_preflight_rules(
         self, admitted: list[tuple[SessionRecord, str]]
-    ) -> list[dict[str, Any]]:
-        """The active precedent rules the sessions sent to review were shown before they ran.
+    ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
+        """The precedent rules this batch may judge, with the version each session was shown.
 
-        Reads the preflight receipts of the sessions the reviewer will actually see
-        (`P02_MAX_SESSIONS` first) and keeps only rules that still exist and are still
-        active. The result is the compact list the prompt carries; a session without a
-        receipt, or a rule that was retired meanwhile, contributes nothing. Read-only.
+        Reads what the preflight receipts recorded for the sessions the reviewer will
+        actually see (`P02_MAX_SESSIONS` first): for every rule a session was shown, the
+        fingerprint of the rule's content at that moment and the must-checks and forbidden
+        routes it was given. A pairing of rule and session is offered only when the rule
+        still exists, is still active, and reads today exactly as it read when the session
+        saw it. A session that saw another version of the rule is left out of the entry: a
+        verdict on a superseded text says nothing about the rule in force. A receipt
+        without a version cannot be compared and is not offered.
+
+        Returns the entries (``rule_id``, ``title``, the shown ``checklist`` and
+        ``forbidden_routes``, ``session_keys``) and, per rule, the version recorded for
+        each offered session. Rules come in first-appearance order and sessions in sent
+        order. Read-only: P02 writes nothing.
         """
         sent_keys = [session.session_key for session, _ in admitted[:P02_MAX_SESSIONS]]
-        matched = self.db.list_preflight_matched_rule_ids(sent_keys)
-        if not matched:
-            return []
+        shown = self.db.list_session_shown_rules(sent_keys)
+        if not shown:
+            return [], {}
+        order: list[str] = []
         sessions_by_rule: dict[str, list[str]] = {}
-        for session_key, rule_ids in matched.items():
-            for rule_id in rule_ids:
-                sessions_by_rule.setdefault(rule_id, []).append(session_key)
+        for session_key in sent_keys:
+            for rule_id in shown.get(session_key, {}):
+                if rule_id not in sessions_by_rule:
+                    sessions_by_rule[rule_id] = []
+                    order.append(rule_id)
+                sessions_by_rule[rule_id].append(session_key)
         active_statuses = {RuleStatus.UNVERIFIED_ACTIVE, RuleStatus.VERIFIED_ACTIVE}
         rules_by_id = {rule.rule_id: rule for rule in self.db.list_rules()}
         entries: list[dict[str, Any]] = []
-        for rule_id, session_keys in sessions_by_rule.items():
+        versions: dict[str, dict[str, str]] = {}
+        for rule_id in order:
             rule = rules_by_id.get(rule_id)
             if rule is None or rule.status not in active_statuses:
+                continue
+            current_version = rule_content_version(rule)
+            offered_sessions: list[str] = []
+            first_shown: dict[str, Any] | None = None
+            for session_key in sessions_by_rule[rule_id]:
+                record = shown[session_key][rule_id]
+                if record["rule_version"] != current_version:
+                    continue
+                offered_sessions.append(session_key)
+                versions.setdefault(rule_id, {})[session_key] = record["rule_version"]
+                if first_shown is None:
+                    first_shown = record
+            if not offered_sessions or first_shown is None:
                 continue
             entries.append(
                 {
                     "rule_id": rule.rule_id,
                     "title": rule.title,
-                    "checklist": list(rule.checklist),
-                    "forbidden_routes": list(rule.forbidden_routes),
-                    "session_keys": session_keys,
+                    # What the sessions were shown, which is the current text: the
+                    # version matched, so the reviewer judges what they actually saw.
+                    "checklist": list(first_shown["shown_checks"]),
+                    "forbidden_routes": list(first_shown["shown_forbidden_routes"]),
+                    "session_keys": offered_sessions,
                 }
             )
             if len(entries) >= P02_PREFLIGHT_RULES_LIMIT:
                 break
+        offered_ids = {entry["rule_id"] for entry in entries}
+        offered_versions = {
+            rule_id: sessions for rule_id, sessions in versions.items() if rule_id in offered_ids
+        }
+        return entries, offered_versions
+
+    def _preflight_rules_for_review(
+        self, admitted: list[tuple[SessionRecord, str]]
+    ) -> list[dict[str, Any]]:
+        """The rule entries of `_offered_preflight_rules`, without the version map."""
+        entries, _versions = self._offered_preflight_rules(admitted)
         return entries
 
     def _run_p02_review(
@@ -501,7 +542,7 @@ class PreApprovalStagesMixin:
         # The active precedent rules the sessions sent to review were shown before they ran:
         # P02 asks the reviewer to judge them against the dialogue. Still read-only — the
         # verdicts are candidates in the node payload until P04 settles them.
-        preflight_rules = self._preflight_rules_for_review(admitted)
+        preflight_rules, preflight_rule_versions = self._offered_preflight_rules(admitted)
         if _accepts_keyword_argument(runner.review_sessions, "preflight_rules"):
             review_kwargs["preflight_rules"] = preflight_rules
         try:
@@ -534,6 +575,10 @@ class PreApprovalStagesMixin:
             for entry in preflight_rules
             if entry.get("rule_id")
         }
+        # The version of each rule that each offered session was shown, read off the
+        # preflight receipts. P04 compares it with the rule in force when it settles the
+        # verdicts: a rule revised in between is left alone.
+        review_findings["preflight_rule_versions"] = preflight_rule_versions
         review_findings["eligible_promotions"] = promotion_ready
         review_findings["sent_session_keys"] = sent_session_keys
         review_findings["candidate_mistake_count"] = len(mistake_candidates)

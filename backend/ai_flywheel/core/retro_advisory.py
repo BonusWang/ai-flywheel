@@ -1,9 +1,15 @@
-"""Deterministic, profile-aware grouping and concise advisory for live retro clues.
+"""Deterministic grouping and evidence-graded advisory for live retro clues.
 
 Normalizes dynamic attempt counts so repeated retry-loop alerts for the same tool
-collapse into a single group, and derives a concise 1-line action recommendation
-aligned with the user's ``user_preferences`` (including private ``override_dir``
-redlines) and ``hard_gates`` configuration — at zero token cost.
+collapse into a single group, and derives a concise 1-line action recommendation from the
+signal's own kind and evidence fields plus the ``hard_gates`` configuration — at zero token
+cost.
+
+Two things this module deliberately does not do: it never grades a clue "high value" because
+its summary contains a broad word such as 证据 / 根因 / 验证 (a keyword is a prompt to look,
+not a finding), and it never links a clue to a personal red line by matching words in
+``user_preferences.non_negotiables`` — a retro item carries no field that could confirm which
+preference applies, so ``matched_preference`` stays empty.
 """
 from __future__ import annotations
 
@@ -219,26 +225,48 @@ def build_retro_group_key(item: RetroItem) -> str:
     return f"{kind}::{norm}"
 
 
-def _match_user_redline(user_prefs: dict[str, Any], keywords: tuple[str, ...]) -> str:
-    """Pick the highest-priority personal non-negotiable redline matching keywords in order."""
-    non_neg = user_prefs.get("non_negotiables") or []
-    if not isinstance(non_neg, list):
-        return ""
-    lines = [str(line or "").strip() for line in non_neg if str(line or "").strip()]
-    for kw in keywords:
-        for text in lines:
-            if kw in text.lower():
-                return text
-    return ""
+def _has_evidence_fields(item: RetroItem) -> bool:
+    """True when the clue carries something that can be checked: a rule id or evidence detail."""
+    if str(item.rule_id or "").strip():
+        return True
+    detail = item.detail if isinstance(item.detail, dict) else {}
+    for key in ("evidence", "outcome_id", "check", "check_name", "pattern", "attempt"):
+        value = detail.get(key)
+        if isinstance(value, str) and value.strip():
+            return True
+        if isinstance(value, (list, tuple)) and any(str(entry or "").strip() for entry in value):
+            return True
+        if isinstance(value, int) and not isinstance(value, bool):
+            return True
+    return False
+
+
+#: Broad words that suggest a clue is about evidence or root causes. They never make a clue
+#: high-value on their own: an ordinary summary can contain any of them.
+EVIDENCE_KEYWORDS: tuple[str, ...] = (
+    "未经验证",
+    "更正",
+    "推翻",
+    "实测",
+    "断言",
+    "证据",
+    "权威",
+    "根因",
+    "复发",
+)
 
 
 def advise_retro_item(
     item: RetroItem,
-    user_prefs: dict[str, Any] | None = None,
     hard_gates: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Generate a concise, profile-aligned action recommendation for a retro clue."""
-    prefs = user_prefs if isinstance(user_prefs, dict) else {}
+    """Generate a concise, evidence-based action recommendation for a retro clue.
+
+    The recommendation comes from the signal's own kind and evidence fields and from the
+    ``hard_gates`` configuration. It takes no user preferences on purpose: a retro item
+    carries no field that could confirm which preference applies, so ``matched_preference``
+    is always empty.
+    """
     gates = hard_gates if isinstance(hard_gates, dict) else {}
     breaker_cfg = gates.get("retry_breaker") if isinstance(gates.get("retry_breaker"), dict) else {}
     extra_ignore = breaker_cfg.get("ignore_tools") if isinstance(breaker_cfg.get("ignore_tools"), list) else []
@@ -288,7 +316,6 @@ def advise_retro_item(
 
     # 3. Genuine execution-tool high-risk alert
     if kind == SignalKind.HIGH_RISK_TOOL.value:
-        redline = _match_user_redline(prefs, ("授权", "边界", "高危", "风险", "备份", "验证"))
         return {
             "group_key": group_key,
             "normalized_summary": norm_summary,
@@ -297,12 +324,11 @@ def advise_retro_item(
             "verdict_label": "建议核对边界",
             "recommended_action": "resolved",
             "reason": "执行工具命中高危模式，确认授权范围与备份后标已处理。",
-            "matched_preference": redline,
+            "matched_preference": "",
         }
 
     # 4. Genuine execution-tool retry loop
     if kind == SignalKind.RETRY_LOOP.value:
-        redline = _match_user_redline(prefs, ("根因", "绕过", "盲", "验证", "检查"))
         return {
             "group_key": group_key,
             "normalized_summary": norm_summary,
@@ -311,29 +337,11 @@ def advise_retro_item(
             "verdict_label": "建议查根因",
             "recommended_action": "resolved",
             "reason": "执行工具同输入反复重试，确认是否为环境/脚本坑后决定留存或忽略。",
-            "matched_preference": redline,
+            "matched_preference": "",
         }
 
-    # 5. High-value verification / evidence / recurrence signals
-    evidence_markers = ("未经验证", "更正", "推翻", "实测", "断言", "证据", "权威", "根因", "复发")
-    if kind in {SignalKind.MISSING_EVIDENCE.value, SignalKind.RULE_RECURRENCE.value} or any(
-        kw in summary_low for kw in evidence_markers
-    ):
-        redline = _match_user_redline(prefs, ("权威", "臆测", "验证", "证据", "检查", "根因"))
-        return {
-            "group_key": group_key,
-            "normalized_summary": norm_summary,
-            "attempt": attempt,
-            "verdict": "keep",
-            "verdict_label": "高价值 · 建议留存",
-            "recommended_action": "promote",
-            "reason": "命中实证/权威源纠偏信号，可点击「转入错题观察池」直接沉淀，或保持待处理随下次批次自动带入。",
-            "matched_preference": redline,
-        }
-
-    # 6. Blocker or general custom signal
+    # 5. Blocker: a specific kind, graded by the kind itself.
     if kind == SignalKind.BLOCKER.value:
-        redline = _match_user_redline(prefs, ("风险", "不确定", "阻塞", "根因"))
         return {
             "group_key": group_key,
             "normalized_summary": norm_summary,
@@ -342,7 +350,52 @@ def advise_retro_item(
             "verdict_label": "建议核对阻塞",
             "recommended_action": "resolved",
             "reason": "执行受阻记录，若已形成解法可保留沉淀，否则直接忽略。",
-            "matched_preference": redline,
+            "matched_preference": "",
+        }
+
+    # 6. An explicit missing-evidence or recurrence signal: the kind is the finding.
+    is_missing_evidence = kind == SignalKind.MISSING_EVIDENCE.value
+    is_evidenced_recurrence = kind == SignalKind.RULE_RECURRENCE.value and _has_evidence_fields(item)
+    if is_missing_evidence or is_evidenced_recurrence:
+        what = "缺证" if is_missing_evidence else "规则复发"
+        return {
+            "group_key": group_key,
+            "normalized_summary": norm_summary,
+            "attempt": attempt,
+            "verdict": "keep",
+            "verdict_label": "高价值 · 建议留存",
+            "recommended_action": "promote",
+            "reason": (
+                f"收到明确的{what}信号（{kind}），建议留存：可点击「转入错题观察池」直接沉淀，"
+                "或保持待处理随下次批次自动带入。"
+            ),
+            "matched_preference": "",
+        }
+
+    # 7. A recurrence signal with no rule and no evidence field cannot be checked yet.
+    if kind == SignalKind.RULE_RECURRENCE.value:
+        return {
+            "group_key": group_key,
+            "normalized_summary": norm_summary,
+            "attempt": attempt,
+            "verdict": "review",
+            "verdict_label": "建议核对证据",
+            "recommended_action": "resolved",
+            "reason": "信号类型为规则复发，但未携带规则或证据字段：先核对是哪条规则、证据在哪里，再决定留存或忽略。",
+            "matched_preference": "",
+        }
+
+    # 8. Any other clue whose summary merely contains an evidence word: look, do not conclude.
+    if any(kw in summary_low for kw in EVIDENCE_KEYWORDS):
+        return {
+            "group_key": group_key,
+            "normalized_summary": norm_summary,
+            "attempt": attempt,
+            "verdict": "review",
+            "verdict_label": "关键词命中 · 建议人工核对",
+            "recommended_action": "resolved",
+            "reason": "摘要出现实证类关键词，但信号类型不是缺证或复发：先人工核对是否值得留存，无复用价值可直接忽略。",
+            "matched_preference": "",
         }
 
     return {

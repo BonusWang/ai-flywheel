@@ -155,9 +155,11 @@ def _render_preflight_rules(rules: list[dict[str, Any]] | None) -> list[dict[str
 
     At most `P02_PREFLIGHT_RULES_LIMIT` entries, each with what a reviewer needs to judge
     whether the session honoured the rule: its id, a short title, the must-checks, the
-    forbidden routes and the sessions it was injected into. Every text goes through the
-    same privacy helpers as the rest of the prompt; an entry without a usable rule id is
-    skipped, because there is no id to hand back.
+    forbidden routes and the sessions it was injected into. The checklist and the
+    forbidden routes are the ones the listed sessions were actually given, as the
+    preflight receipts recorded them; they are carried as they are and not cut down
+    again. Every text goes through the same privacy helpers as the rest of the prompt; an
+    entry without a usable rule id is skipped, because there is no id to hand back.
     """
     entries: list[dict[str, Any]] = []
     for rule in rules or []:
@@ -185,8 +187,8 @@ def _render_preflight_rules(rules: list[dict[str, Any]] | None) -> list[dict[str
                 "title": " ".join(
                     mask_credential_shapes(strip_private_tags(str(rule.get("title") or ""))).split()
                 )[:P02_PREFLIGHT_RULE_TITLE_CHARS],
-                "checklist": _texts(rule.get("checklist"), P02_PREFLIGHT_RULE_ITEM_CHARS)[:5],
-                "forbidden_routes": _texts(rule.get("forbidden_routes"), P02_PREFLIGHT_RULE_ITEM_CHARS)[:3],
+                "checklist": _texts(rule.get("checklist"), P02_PREFLIGHT_RULE_ITEM_CHARS),
+                "forbidden_routes": _texts(rule.get("forbidden_routes"), P02_PREFLIGHT_RULE_ITEM_CHARS),
                 "session_keys": session_keys[:P02_MAX_SESSIONS],
             }
         )
@@ -237,10 +239,10 @@ def _build_p02_prompt(
     passes none gets `P02_SESSION_TEXT_LIMIT`. ``existing_observations`` is the observing
     mistake pool, when the caller read one: a non-empty list adds a compact block that asks
     the reviewer to reuse an existing ``root_cause_key`` for a recurrence. ``preflight_rules``
-    is the active precedent rules the sessions were shown before they ran, when the caller
-    read them: a non-empty list adds the rule-check instruction and the ``rule_evaluations``
-    output. A caller that passes none, or an empty list, for either gets the prompt without
-    that block, byte for byte.
+    is the precedent rules this batch's preflight receipts recorded for the sessions, when the
+    caller read them: a non-empty list adds the rule-check instruction and the
+    ``rule_evaluations`` output. A caller that passes none, or an empty list, for either gets
+    the prompt without that block, byte for byte.
     """
     limit = P02_SESSION_TEXT_LIMIT if session_char_limit is None else max(1, int(session_char_limit))
     payload = [_p02_session_entry(s, t, limit) for s, t in sessions[:P02_MAX_SESSIONS]]
@@ -261,15 +263,20 @@ def _build_p02_prompt(
     )
     preflight_rule_entries = _render_preflight_rules(preflight_rules)
     preflight_rules_note = (
-        "PREFLIGHT RULE CHECK: \"preflight_rules\" in the input lists the active precedent rules that were "
-        "injected into these sessions before they ran (rule_id, title, checklist, forbidden_routes, "
-        "session_keys). For every listed rule, judge from the dialogue whether the session honoured it, and "
-        "return one entry per (rule_id, session_key) in the top-level \"rule_evaluations\" array: \"rule_id\" "
-        "(copied verbatim), \"session_key\" (copied verbatim, one of that rule's session_keys), \"verdict\" "
-        "(\"passed\" | \"violated\" | \"not_applicable\") and \"evidence\" (what in the session shows it). Use "
-        "\"passed\" only with concrete evidence that the checklist was followed; use \"violated\" when the "
-        "session took a forbidden route or skipped a must-check; use \"not_applicable\" when the task never "
-        "touched the rule's subject. Never invent a rule_id that is not listed.\n"
+        "PREFLIGHT RULE CHECK: \"preflight_rules\" in the input lists the precedent rules this batch's preflight "
+        "receipts recorded for these sessions (rule_id, title, checklist, forbidden_routes, session_keys). The "
+        "receipts prove WHICH rules each session was shown, and the checklist and forbidden_routes of an entry are "
+        "exactly the ones its listed sessions were given, at the version of the rule they saw: judge each listed "
+        "session against those and nothing else. For every listed rule, judge from the dialogue whether each of its "
+        "listed sessions honoured it, and return one entry per (rule_id, session_key) in the top-level "
+        "\"rule_evaluations\" array: \"rule_id\" (copied verbatim), \"session_key\" (copied verbatim, one of that "
+        "rule's session_keys), \"verdict\" (\"passed\" | \"violated\" | \"not_applicable\") and \"evidence\" (what in "
+        "the session shows it). Use \"passed\" only when the dialogue shows a concrete compliant action for a "
+        "listed must-check, and \"violated\" only when it shows a listed forbidden route or a skipped listed "
+        "must-check; in both cases quote the session evidence. Use \"not_applicable\" when the task never touched "
+        "the rule's subject, and also when the evidence is insufficient — a receipt hit alone, or an excerpt that "
+        "omits the relevant part — writing in \"evidence\" that the evidence is insufficient. Never invent a "
+        "rule_id that is not listed.\n"
         if preflight_rule_entries
         else ""
     )
@@ -435,6 +442,8 @@ def _p03_incident_text(routing_candidates: RoutingCandidates | None) -> str:
         '"## 定性" (what kind of incident it is and how severe), "## 事实核验" (what was checked and found, each '
         'fact as verified), "## 根因" (why it happened), "## 治本规则" (the rule or the change that removes the '
         'cause) and "## 证据指针" (where the evidence lives: session keys, paths, log names — never a credential). '
+        "These five sections are the whole body: do not append the generic note sections "
+        '("## 适用前提与失效条件", "## 分歧与反例") to an incident card. '
         "State only what the session shows: where the root cause is not established, say so instead of guessing, and "
         "leave a section you cannot fill empty rather than inventing it. "
         "An incident page is a sensitive write: it is flagged for a human approval.\n"
@@ -737,7 +746,11 @@ def _build_p03_prompt(
         f"{hand_distilled_note}"
         "Allowed target_kind values:\n"
         f'1. "knowledge_doc": relative_path under "{default_doc_prefix}{today}-slug.md", action="create|update", '
-        "content_preview=the complete structured markdown body of the document (see DOCUMENT DEPTH) with frontmatter "
+        "content_preview=the complete structured markdown body of the document (see DOCUMENT DEPTH). "
+        "STRUCTURE BY PAGE TYPE: when the item is routed to a Wiki page type that declares its own structure "
+        "(for example an incident page, a T5 practice card, a T5b lite card, a project-domain page or a card "
+        "template), content_preview follows that type's own schema only and MUST NOT append the generic note "
+        "sections named below. Only a generic note with no page type of its own carries frontmatter "
         f"including freshness_tier (volatile|evolving|evergreen), last_verified: {today}, valid_until, "
         f'and sections "## 适用前提与失效条件" and "## 分歧与反例"{knowledge_doc_routing}.\n'
         '2. "flywheel_rule": ONLY emit for items in eligible_promotions (either red_silent or occurrence_count>=3). '

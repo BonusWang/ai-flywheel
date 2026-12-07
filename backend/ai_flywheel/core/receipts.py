@@ -62,8 +62,15 @@ class ReceiptService:
             logging.getLogger("ai_flywheel.receipts").exception("state change hook failed")
 
     def validate_outcome_request(self, req: RecordOutcomeRequest) -> None:
-        gates = self.policies.get_hard_gates().get("outcome_gate", {})
-        require_rule_evidence = gates.get("require_evidence_for_applied_rules", True)
+        hard_gates = self.policies.get_hard_gates()
+        gates = hard_gates.get("outcome_gate", {})
+        if not isinstance(gates, dict):
+            gates = {}
+        # The one configurable switch, and only while the top-level gate is on. The two
+        # invariants below are not switches: no configuration turns them off.
+        require_rule_evidence = bool(hard_gates.get("enabled", True)) and bool(
+            gates.get("require_evidence_for_applied_rules", True)
+        )
 
         # 1. Submission-time hard gate for applied_rule_ids
         if require_rule_evidence and req.applied_rule_ids:
@@ -84,14 +91,14 @@ class ReceiptService:
                         f"Check for rule '{rid}' requires non-empty evidence."
                     )
 
-        # 2. Cannot claim `real` verification without evidence
+        # 2. Fixed invariant: cannot claim `real` verification without evidence
         for chk in req.checks:
             if chk.kind == VerificationKind.REAL and chk.result == CheckResult.PASS and not chk.evidence:
                 raise OutcomeGateError(
                     f"Check '{chk.name}' claims real verification pass without evidence."
                 )
 
-        # 3. Overall status == success requires all required checks to pass
+        # 3. Fixed invariant: overall status == success requires all required checks to pass
         if req.status == OutcomeStatus.SUCCESS:
             required_checks = [c for c in req.checks if c.required]
             for chk in required_checks:

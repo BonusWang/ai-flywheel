@@ -206,7 +206,9 @@ def seed_demo_data(
         )
     )
 
-    # 4. Run a real preflight + natural outcome to promote r1 to verified_active
+    # 4. Demo preflight + a synthetic outcome. The receipt is demo data, so it is filed as
+    #    `synthetic` with a non-real check: it never promotes a rule, never renews a card's
+    #    freshness and never counts as natural acceptance.
     pf = activation.preflight_activate(
         PreflightRequest(
             task="修复 MCP 并发锁并做真实接口验证",
@@ -223,16 +225,16 @@ def seed_demo_data(
             session_id="demo-session-01",
             turn_id="turn-1",
             preflight_receipt_id=pf.receipt_id,
-            origin=OutcomeOrigin.NATURAL,
+            origin=OutcomeOrigin.SYNTHETIC,
             status=OutcomeStatus.SUCCESS,
-            summary="完成锁释放修复并通过真实接口 + 单元测试验证",
+            summary="演示数据：合成回执，未执行真实接口或测试验证",
             checks=[
                 OutcomeCheck(
-                    name="真实接口与锁释放验证",
+                    name="演示检查项（合成）",
                     result=CheckResult.PASS,
-                    kind=VerificationKind.REAL,
+                    kind=VerificationKind.STATIC,
                     required=True,
-                    evidence=["pytest tests/test_workflow.py -> 8 passed", "POST /api/site/runs -> 200 OK"],
+                    evidence=["演示种子固定字符串，非真实运行输出"],
                     rule_id=r1.rule_id,
                 )
             ],
@@ -262,17 +264,18 @@ def seed_demo_data(
         note="示例：在 claude-code 会话中再次触发内联脚本重试告警，需补充 Windows 引号检查项",
     )
 
-    # 6. Sample completed P00-P07 Workflow Run so visualizer shines immediately
+    # 6. Sample completed P00-P07 Workflow Run so visualizer shines immediately.
+    #    Every summary below describes demo data: nothing was really reviewed, written or verified.
     t0 = now - timedelta(hours=16)
     node_specs = [
-        ("P00_PREPARE", "准备与对账", "prepare-worker", "策略校验通过，扫描 1 个新会话，P0 优先级排序完成"),
-        ("P01_BEGIN", "独占启动", "lock-worker", "取得独占锁与准入预算（1/10 会话，18,420 chars）"),
-        ("P02_REVIEW", "全文审查", "review-worker", "完成 1 个会话单元事实盘点，提取 2 项有效交付与 1 项验证证据"),
-        ("P03_ROUTE_PLAN", "路由与写入计划", "merge-worker", "查重命中 1 条规则，规划 1 篇知识经验卡（Write-Set=1 ≤ 8）"),
-        ("P04_WRITE_VERIFY", "受控写入与验收", "writer-worker", "写入 lessons/2026-11-verify-before-claim.md 并完成 SHA-256 回读核验"),
-        ("P05_SETTLE", "台账与队列结算", "settlement-worker", "推进 rule-real-verify-first 晋升 verified_active，幂等回写会话队列"),
-        ("P06_REPORT", "机器报告与摘要", "report-worker", "生成机器运行报告并刷新个人站统一读取层投影"),
-        ("P07_DELIVER", "交付与终态释锁", "delivery-worker", "发布至本地个人站摘要流，校验 8 节点终态全部 PASS 后释放运行锁"),
+        ("P00_PREPARE", "准备与对账", "prepare-worker", "演示数据：策略校验通过，扫描 1 个新会话，P0 优先级排序完成"),
+        ("P01_BEGIN", "独占启动", "lock-worker", "演示数据：取得独占锁与准入预算（1/10 会话，18,420 chars）"),
+        ("P02_REVIEW", "全文审查", "review-worker", "演示数据：1 个会话单元的事实盘点，未调用真实模型"),
+        ("P03_ROUTE_PLAN", "路由与写入计划", "merge-worker", "演示数据：查重命中 1 条规则，规划 1 篇知识经验卡（Write-Set=1 ≤ 8）"),
+        ("P04_WRITE_VERIFY", "受控写入与验收", "writer-worker", "演示数据：未执行真实写入与回读核验"),
+        ("P05_SETTLE", "台账与队列结算", "settlement-worker", "演示数据：合成回执不参与规则晋升，幂等回写会话队列"),
+        ("P06_REPORT", "机器报告与摘要", "report-worker", "演示数据：生成机器运行报告并刷新统一读取层投影"),
+        ("P07_DELIVER", "交付与终态释锁", "delivery-worker", "演示数据：8 节点终态全部 PASS 后释放运行锁"),
     ]
     demo_nodes = []
     for idx, (nid, name, actor, summary) in enumerate(node_specs):
@@ -317,11 +320,11 @@ def seed_demo_data(
             )
         ],
         digest_markdown=(
-            "## AI Flywheel 运行日报（run-demo-001）\n\n"
+            "## AI Flywheel 运行日报（run-demo-001 · 演示数据）\n\n"
             "- **流程状态**：PASS（8/8 节点通过，锁已释放）\n"
             "- **处理会话**：`codex:demo-session-01`\n"
-            "- **规则演进**：`rule-real-verify-first` 由 `unverified_active` 自动晋升为 `verified_active`\n"
-            "- **沉淀产物**：`lessons/2026-11-verify-before-claim.md`（回读校验 PASS）\n"
+            "- **规则演进**：回执为合成数据（synthetic），`rule-real-verify-first` 保持 `unverified_active`\n"
+            "- **沉淀产物**：`lessons/2026-11-verify-before-claim.md`（演示数据，未执行真实写入与回读）\n"
         ),
         lock_released=True,
         started_at=t0.isoformat(),

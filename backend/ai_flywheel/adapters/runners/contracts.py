@@ -261,7 +261,7 @@ def _ascii_slug(text: str, fallback: str = "custom-workflow") -> str:
 
 def _coerce_str_list(val: Any) -> list[str]:
     if isinstance(val, list):
-        return [str(x).strip() for x in val if str(x).strip()]
+        return [x.strip() for x in val if isinstance(x, str) and x.strip()]
     if isinstance(val, str) and val.strip():
         return [s.strip() for s in re.split(r"[\n;；]+", val) if s.strip()]
     return []
@@ -292,6 +292,90 @@ def _session_keys(value: Any) -> list[str]:
     return []
 
 
+# ---------------- what may be called a rule check ----------------
+
+#: The marker a root cause that has not been established carries. Text holding it states
+#: that something is still to be investigated, so it can never become a check or a route.
+PENDING_ROOT_CAUSE_MARKER = "根因待查"
+
+#: The generic sentences older builds wrote into a rule when its source carried no check.
+#: None of them names a condition, an object or a pass criterion, so an entry that is exactly
+#: one of them is filler. An entry that adds something on top of these words states a check
+#: and is kept.
+GENERIC_CHECK_SENTENCES: frozenset[str] = frozenset(
+    {
+        "执行前核对前置条件并真实验证",
+        "执行前核对前置条件与边界假设",
+        "需核对前置条件并用真实命令验证",
+        "保留真实运行证据并提交结构化回执",
+        "执行真实验证并提交结构化回执",
+        "执行前复核相关先例并做真实验证",
+        "执行前真实验证",
+        "需核查根因并固化验证/边界规则",
+        "跳过前置核查直接盲改",
+        "未先核查边界条件或沿用未经验证的假设",
+    }
+)
+
+_FILLER_EDGE_RE = re.compile(r"^[\s\-•*·、，,。；;．.]+|[\s\-•*·、，,。；;．.]+$")
+
+
+def _as_sentence(value: Any) -> str:
+    """A text without the bullet marks and punctuation around it, to compare with a filler sentence."""
+    return _FILLER_EDGE_RE.sub("", str(value or "")).strip()
+
+
+def is_pending_root_cause(text: Any) -> bool:
+    """True when the text says the root cause has not been established yet."""
+    return PENDING_ROOT_CAUSE_MARKER in str(text or "")
+
+
+def concrete_check_items(values: Any) -> list[str]:
+    """The entries that say something concrete enough to be a rule check or a forbidden route.
+
+    Empty text, a root cause still to be investigated and the generic sentences older builds
+    used as filler are dropped. What remains is what the source actually stated; nothing is
+    put in their place, so a missing check stays visible as missing.
+    """
+    items: list[str] = []
+    for value in values if isinstance(values, (list, tuple)) else [values]:
+        if not isinstance(value, str):
+            continue
+        text = value.strip()
+        if not text or is_pending_root_cause(text):
+            continue
+        sentence = _as_sentence(text)
+        if sentence in GENERIC_CHECK_SENTENCES:
+            continue
+        # A scope annotation describes where a rule applies, not a verifiable check action.
+        if sentence.startswith(("适用范围：", "适用范围:")):
+            continue
+        if text not in items:
+            items.append(text)
+    return items
+
+
+def observation_promotion_missing_fields(obs: dict[str, Any] | None) -> list[str]:
+    """Fields an observation still lacks before it may be promoted into an active rule.
+
+    Shared by manual promotion, P02/P03 automatic candidate selection, heuristic planning
+    and P04 rule registration so no path can turn a pending-root-cause or slogan-only
+    observation into an active rule.
+    """
+    if not isinstance(obs, dict):
+        return ["truth", "thinking_root_cause"]
+    checklist = concrete_check_items(obs.get("truth"))
+    forbidden_routes = concrete_check_items(obs.get("thinking_root_cause"))
+    return [
+        field
+        for field, established in (
+            ("truth", checklist),
+            ("thinking_root_cause", forbidden_routes),
+        )
+        if not established
+    ]
+
+
 def normalize_rule_payload(item: PlannedWrite) -> dict[str, Any]:
     """Normalize LLM or heuristic rule_payload so CreateRuleRequest validation never crashes in P04."""
     raw = dict(item.rule_payload) if isinstance(item.rule_payload, dict) else {}
@@ -320,8 +404,8 @@ def normalize_rule_payload(item: PlannedWrite) -> dict[str, Any]:
             entry = f"{prefix}{extra.strip()}"
             if entry not in checklist:
                 checklist.append(entry)
-    if not checklist and item.summary:
-        checklist.append(item.summary.strip())
+    # No fallback: a rule without a stated check gets an empty checklist, which the core
+    # card shows as missing. A generic sentence here would read like a real check.
 
     forbidden = _coerce_str_list(
         raw.get("forbidden_routes") or raw.get("forbidden") or raw.get("avoid") or raw.get("donts")
@@ -340,7 +424,7 @@ def normalize_rule_payload(item: PlannedWrite) -> dict[str, Any]:
         "domain": domain,
         "projects": projects,
         "triggers": triggers[:8],
-        "checklist": checklist[:10] or ["执行前复核相关先例并做真实验证"],
+        "checklist": checklist[:10],
         "forbidden_routes": forbidden[:8],
         "applicable_skills": _coerce_str_list(raw.get("applicable_skills")),
         "source_pointers": source_pointers,

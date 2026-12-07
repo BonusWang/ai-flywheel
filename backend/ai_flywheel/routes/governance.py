@@ -3,10 +3,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from ai_flywheel.core.activation import ObservationPromotionError
 from ai_flywheel.core.governance import (
     GovernanceConflictError,
     GovernanceNotFoundError,
@@ -106,12 +107,20 @@ def build_governance_router(rt: FlywheelRuntime) -> APIRouter:
 
     @router.put("/api/site/policies/{policy_id}")
     def update_policy(policy_id: str, patch: dict[str, Any]) -> dict[str, Any]:
-        updated = rt.policies.update_policy(policy_id, patch)
+        try:
+            updated = rt.policies.update_policy(policy_id, patch)
+        except ValueError as exc:
+            # A key outside the editable contract, or a value that does not fit its
+            # field, is a rejected request and not a server error: nothing is written
+            # and the client is told which field is wrong and what is allowed.
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"status": "updated", "policy": updated}
 
     @router.post("/api/site/policies/{policy_id}/reset")
     def reset_policy(policy_id: str) -> dict[str, Any]:
         restored = rt.policies.reset_policy(policy_id)
+        if restored is None:
+            raise HTTPException(status_code=404, detail=f"未知策略 '{policy_id}'：没有策略文件声明这个 policy_id")
         return {"status": "reset", "policy": restored}
 
     # ---- Interactive Preflight / Outcome / Signal Endpoints ----
@@ -181,8 +190,24 @@ def build_governance_router(rt: FlywheelRuntime) -> APIRouter:
         return {"updated": rt.governance.bulk_restore_observations(body.obs_ids)}
 
     @router.post("/api/site/observations/{obs_id}/promote")
-    def site_promote_observation(obs_id: str) -> dict[str, Any]:
-        promoted = rt.activation.promote_observation(obs_id)
+    def site_promote_observation(obs_id: str) -> Response:
+        # The two shapes are a success object and a 422 body of our own; a `Response`
+        # annotation keeps FastAPI from deriving one response model for both.
+        try:
+            promoted = rt.activation.promote_observation(obs_id)
+        except ObservationPromotionError as exc:
+            # 422 with a body the console can read field by field: `code` names the
+            # refusal and `missing_fields` lists what the observation still lacks.
+            # `detail` stays a plain string, because that is what the console's error
+            # helper shows. Nothing was written: the observation stays `observing`.
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "detail": str(exc),
+                    "code": exc.code,
+                    "missing_fields": exc.missing_fields,
+                },
+            )
         if not promoted:
             raise HTTPException(status_code=404, detail="Observation not found")
         updated, rule = promoted

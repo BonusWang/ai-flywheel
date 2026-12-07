@@ -120,6 +120,8 @@ def test_dissents_enriched_and_bulk_governance_endpoints(tmp_path: Path) -> None
         root_cause_key="minor-typo",
         severity_grade="green_minor",
         title="Minor typo",
+        truth="提交前核对公开路由返回状态码",
+        thinking_root_cause="未核对接口返回结构就直接合入",
     )
     obs2, _ = rt.db.upsert_mistake_observation(
         root_cause_key="second-minor",

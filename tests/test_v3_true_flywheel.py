@@ -141,7 +141,11 @@ def test_two_track_mistake_promotion_rule_of_three_and_red_fast_track(rt: Flywhe
                 project="demo",
                 summary=f"第 {i} 次自查发现报错并修复",
                 content="报错后本地测试自查修复",
-                metadata={"root_cause_key": "missing-null-guard"},
+                metadata={
+                    "root_cause_key": "missing-null-guard",
+                    "truth": "入口参数判空并补充空值边界单测",
+                    "thinking_root_cause": "修改校验逻辑时漏检空值分支",
+                },
             )
         )
         run = rt.orchestrator.start_run(trigger="test", phase="daily", auto_approve_override=True)
@@ -162,7 +166,11 @@ def test_two_track_mistake_promotion_rule_of_three_and_red_fast_track(rt: Flywhe
             project="demo",
             summary="第 3 次同样根因报错",
             content="第三次遇到同样报错并修复",
-            metadata={"root_cause_key": "missing-null-guard"},
+            metadata={
+                "root_cause_key": "missing-null-guard",
+                "truth": "入口参数判空并补充空值边界单测",
+                "thinking_root_cause": "修改校验逻辑时漏检空值分支",
+            },
         )
     )
     run3 = rt.orchestrator.start_run(trigger="test", phase="daily", auto_approve_override=True)
@@ -181,7 +189,11 @@ def test_two_track_mistake_promotion_rule_of_three_and_red_fast_track(rt: Flywhe
             project="demo",
             summary="用户发现静默失败导致数据丢失",
             content="线上静默失败，未校验返回值",
-            metadata={"root_cause_key": "silent-swallow-error"},
+            metadata={
+                "root_cause_key": "silent-swallow-error",
+                "truth": "写接口必须检查并透传错误返回值",
+                "thinking_root_cause": "捕获异常后静默返回成功掩盖写入失败",
+            },
         )
     )
     run4 = rt.orchestrator.start_run(trigger="test", phase="daily", auto_approve_override=True)
