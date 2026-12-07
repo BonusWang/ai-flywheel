@@ -61,3 +61,10 @@ TBD - created by archiving change feat-data-foundation-and-modeling. Update Purp
 - **WHEN** 在全新数据库或已有 v4 旧库（`schema_migrations` 已含版本 `4` 但缺少新列）上初始化 `FlywheelDB`
 - **THEN** `distill_queue` 必须包含 `parent_session_key` 与 `is_subagent` 列及索引 `idx_distill_queue_parent`，且逐表列集合与 `docs/schema.sql` 完全一致
 
+### Requirement: 队列已结算状态标签不夸大产物完成
+内置字典中队列状态 `processed` 的中文标签 SHALL 为"已回顾结算"，其说明 SHALL 表述为"已回顾并完成队列结算，是否生成文档以 P04 写入记录为准"，MUST NOT 表述为"已沉淀"。
+
+#### Scenario: 字典返回校准后的标签
+- **WHEN** 读取内置字典的 `queue_status` 项
+- **THEN** `processed` 的 `label_zh` MUST 为"已回顾结算"
+
