@@ -67,7 +67,7 @@ const LABELS: Record<string, string> = {
   SKIPPED: '已跳过',
   pending: '待整理',
   in_progress: '整理中',
-  processed: '已沉淀',
+  processed: '已回顾结算',
   open: '待处理',
   resolved: '已处理',
   dismissed: '已忽略',

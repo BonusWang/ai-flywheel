@@ -85,7 +85,7 @@ export const ApprovalDrawer: React.FC<{
             onConfirm={onReject}
             title="放弃本批所有写入计划，会话将退回待整理队列"
             className="h-8 px-3 rounded-[var(--radius-control)] border border-line-strong bg-surface text-[12px] text-ink-2 hover:border-hot/50 hover:text-hot disabled:opacity-50"
-            confirmClassName="h-8 px-3 rounded-[var(--radius-control)] border border-hot bg-hot text-white text-[12px] font-semibold"
+            confirmClassName="h-8 px-3 rounded-[var(--radius-control)] border border-hot bg-hot text-hot-contrast text-[12px] font-semibold"
           />
           <button
             type="button"

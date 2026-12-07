@@ -127,7 +127,7 @@ export const QueueGroupRow: React.FC<{
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span
-                className={`inline-flex h-[20px] items-center gap-1 rounded-full border px-2 text-[11px] font-semibold ${statusToneClass(
+                className={`inline-flex h-[20px] items-center gap-1 rounded-full border px-2 text-[11px] font-medium ${statusToneClass(
                   primaryItem.status
                 )}`}
               >

@@ -50,7 +50,7 @@ export const Badge: React.FC<{
 }> = ({ children, className = '', mono = false, title }) => (
   <span
     title={title}
-    className={`inline-flex h-[19px] max-w-[260px] items-center truncate rounded-[var(--radius-mark)] border px-1.5 text-[11px] font-medium ${
+    className={`inline-flex h-[19px] max-w-[260px] items-center truncate rounded-[var(--radius-mark)] border px-1.5 text-[11px] font-normal ${
       mono ? 'mono' : ''
     } ${className || NEUTRAL_BADGE}`}
   >
@@ -60,7 +60,7 @@ export const Badge: React.FC<{
 
 
 export function priorityTone(priority: string): string {
-  if (priority === 'P0_CORE') return 'border-hot bg-hot text-white'
+  if (priority === 'P0_CORE') return 'border-hot bg-hot text-hot-contrast'
   if (priority === 'P1_SIGNAL') return 'border-amber/40 bg-amber-soft text-amber-ink'
   return NEUTRAL_BADGE
 }
@@ -174,7 +174,7 @@ export const QueueRow: React.FC<{
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span
-              className={`inline-flex h-[20px] items-center gap-1 rounded-full border px-2 text-[11px] font-semibold ${statusTone}`}
+              className={`inline-flex h-[20px] items-center gap-1 rounded-full border px-2 text-[11px] font-medium ${statusTone}`}
             >
               {isProcessing && <span className="status-dot-live bg-amber" />}
               {statusLabel}
@@ -229,7 +229,7 @@ export const QueueRow: React.FC<{
                 type="button"
                 onClick={() => onJumpToRun(item.run_id as string)}
                 title={`定位到批次 ${item.run_id}`}
-                className="pressable mono inline-flex h-[19px] items-center rounded-[var(--radius-mark)] border border-accent/35 bg-accent-soft px-1.5 text-[11px] font-medium text-accent-ink hover:border-accent"
+                className="pressable mono inline-flex h-[19px] items-center rounded-[var(--radius-mark)] border border-accent/35 bg-accent-soft px-1.5 text-[11px] text-accent-ink hover:border-accent"
               >
                 批次 {item.run_id.slice(-8)}
               </button>
@@ -300,7 +300,7 @@ export const QueueRow: React.FC<{
               onClick={() => onAction('opt_out')}
               disabled={acting}
               title="标记后，后续同步归档也会永久跳过此会话"
-              className={`${quickBtn} lg:opacity-70 lg:group-hover:opacity-100 focus-visible:opacity-100`}
+              className={quickBtn}
             >
               <UserX className="w-3.5 h-3.5" />
               不再整理
@@ -348,12 +348,12 @@ export const QueueRow: React.FC<{
                         {labelOf(statusLabels, event.from_status, event.from_status || '—')}
                       </span>
                       <span className="text-ink-4">→</span>
-                      <span className="font-medium text-ink-2">
+                      <span className="text-ink-2">
                         {labelOf(statusLabels, event.to_status, event.to_status || '—')}
                       </span>
                     </span>
                   ) : (
-                    <span className="font-medium text-ink-2">{event.event_type}</span>
+                    <span className="text-ink-2">{event.event_type}</span>
                   )}
                   {event.reason_code && (
                     <span className="mono rounded-[var(--radius-mark)] bg-bg-sunk px-1 text-ink-3">

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Layers, Loader2, Plus, RotateCcw, Save } from 'lucide-react'
+import { Eye, Layers, Loader2, Plus, RotateCcw, Save } from 'lucide-react'
 import type { RouteIntent } from '../App'
 import { api } from '../api'
 import { PillTabs } from '../components/PageLayout'
@@ -8,6 +8,7 @@ import { CluesObservationsTab } from '../components/rules/CluesObservationsTab'
 import { CoreCardModal } from '../components/rules/CoreCardModal'
 import { OutcomesLedgerTab } from '../components/rules/OutcomesLedgerTab'
 import { PolicyStudioTab, type PolicyStudioActions } from '../components/rules/PolicyStudioTab'
+import { isWebOverridden, STUDIO_POLICY_IDS } from '../components/rules/policyStudioModel'
 import { RulesListTab } from '../components/rules/RulesListTab'
 import { AnimatedNumber } from '../components/ui/AnimatedNumber'
 import { ConfirmButton } from '../components/ui/ConfirmButton'
@@ -20,12 +21,21 @@ import type {
   KnowledgeDocSummary,
   MistakeObservation,
   OutcomeRecord,
+  PolicySet,
   RetroItem,
   RuleRecord,
   SkillAssetRecord,
 } from '../types'
 
 type RulesTabKey = 'rules' | 'clues' | 'assets' | 'outcomes' | 'guidelines'
+
+/** The width at which the sidebar replaces the mobile top bar and bottom tabs. */
+const DESKTOP_QUERY = '(min-width: 961px)'
+
+const NO_DIRTY_POLICIES: { dirty: boolean; names: string[] } = { dirty: false, names: [] }
+
+/** The page header's height on phones, where the sticky top bar hides anything that scrolls under it. */
+const MOBILE_HEADER_HEIGHT = 56
 
 interface Props {
   refreshToken: number
@@ -60,44 +70,107 @@ export const RulesRetroPage: React.FC<Props> = ({
   const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDocSummary[]>([])
   const [outcomes, setOutcomes] = useState<OutcomeRecord[]>([])
   const [coreCard, setCoreCard] = useState<CoreCardPayload | null>(null)
-  const [policies, setPolicies] = useState<Record<string, any>>({})
+  const [policies, setPolicies] = useState<PolicySet>({})
   const [showCoreCard, setShowCoreCard] = useState(false)
   const [filter, setFilter] = useState<string>('all')
   const [showCreate, setShowCreate] = useState(false)
-  const [policyDirty, setPolicyDirty] = useState(false)
+  const [policyDraft, setPolicyDraft] = useState<{ dirty: boolean; names: string[] }>(NO_DIRTY_POLICIES)
   const [policyBusy, setPolicyBusy] = useState(false)
+  const [previewOpen, setPreviewOpen] = useState(false)
   const policyActionsRef = useRef<PolicyStudioActions | null>(null)
+  const policyDirty = policyDraft.dirty
+  const hasWebOverride = useMemo(
+    () => STUDIO_POLICY_IDS.some((id) => isWebOverridden(policies[id])),
+    [policies]
+  )
+
+  // The header's save button scrolls away with the header: remember when it is out of sight,
+  // so a compact save bar can take its place at the bottom of the screen.
+  const pageHeaderRef = useRef<HTMLElement>(null)
+  const [headerAway, setHeaderAway] = useState(false)
+  useEffect(() => {
+    const header = pageHeaderRef.current
+    if (!header || typeof IntersectionObserver === 'undefined') return
+    let observer: IntersectionObserver | null = null
+    const watch = () => {
+      observer?.disconnect()
+      observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[entries.length - 1]
+          if (entry) setHeaderAway(!entry.isIntersecting)
+        },
+        {
+          threshold: 0,
+          rootMargin: window.matchMedia(DESKTOP_QUERY).matches
+            ? '0px'
+            : `-${MOBILE_HEADER_HEIGHT}px 0px 0px 0px`,
+        }
+      )
+      observer.observe(header)
+    }
+    watch()
+    const desktop = window.matchMedia(DESKTOP_QUERY)
+    desktop.addEventListener('change', watch)
+    return () => {
+      desktop.removeEventListener('change', watch)
+      observer?.disconnect()
+    }
+  }, [])
+
+  const handlePolicyDirty = useCallback(
+    (dirty: boolean, names: string[]) => setPolicyDraft({ dirty, names }),
+    []
+  )
 
   useEffect(() => {
     if (!intent?.nonce) return
     if (intent.rulesTab) setTab(intent.rulesTab)
   }, [intent?.nonce, intent?.rulesTab])
 
+  /**
+   * Every read is stamped with a number and only the newest one may write to the page: a
+   * slower response that was issued earlier is dropped instead of overwriting what a later
+   * read — or a write, which bumps the number too — has already established.
+   */
+  const loadSeqRef = useRef(0)
+  const invalidateReads = useCallback(() => {
+    loadSeqRef.current += 1
+  }, [])
+
   const loadAll = useCallback(async () => {
-    const [rRes, dRes, qRes, pRes, oRes, gRes, sRes, kRes, outRes, ccRes] = await Promise.all([
-      api.listRules(),
-      api.listDissents().catch(() => ({ dissents: [] })),
-      api.listRetro(),
-      api.listPolicies(),
-      api.listObservations(),
-      api.growthMetrics(),
-      api.listSkills().catch(() => ({ skills: [], probed_count: 0 })),
-      api.listKnowledge().catch(() => ({ sink_type: '', root: '', documents: [] })),
-      api.listOutcomes().catch(() => ({ outcomes: [] })),
-      api.coreCard().catch(() => null),
-    ])
-    setRules(rRes.rules)
-    setDissentsByRule(rRes.dissents_by_rule || {})
-    setDissents(dRes.dissents || [])
-    setRetros(qRes.items)
-    setPolicies(pRes.policies)
-    setObservations(oRes.observations)
-    setGrowth(gRes.live)
-    setSkills(sRes.skills)
-    setKnowledgeDocs(kRes.documents)
-    setOutcomes(outRes.outcomes)
-    if (ccRes) setCoreCard(ccRes)
-    setLoadedOnce(true)
+    const seq = (loadSeqRef.current += 1)
+    try {
+      const [rRes, dRes, qRes, pRes, oRes, gRes, sRes, kRes, outRes, ccRes] = await Promise.all([
+        api.listRules(),
+        api.listDissents().catch(() => ({ dissents: [] })),
+        api.listRetro(),
+        api.listPolicies(),
+        api.listObservations(),
+        api.growthMetrics(),
+        api.listSkills().catch(() => ({ skills: [], probed_count: 0 })),
+        api.listKnowledge().catch(() => ({ sink_type: '', root: '', documents: [] })),
+        api.listOutcomes().catch(() => ({ outcomes: [] })),
+        api.coreCard().catch(() => null),
+      ])
+      if (seq !== loadSeqRef.current) return
+      setRules(rRes.rules)
+      setDissentsByRule(rRes.dissents_by_rule || {})
+      setDissents(dRes.dissents || [])
+      setRetros(qRes.items)
+      setPolicies(pRes.policies)
+      setObservations(oRes.observations)
+      setGrowth(gRes.live)
+      setSkills(sRes.skills)
+      setKnowledgeDocs(kRes.documents)
+      setOutcomes(outRes.outcomes)
+      if (ccRes) setCoreCard(ccRes)
+      setLoadedOnce(true)
+    } catch (error: unknown) {
+      // A read that is no longer the newest one must not decide that the page has loaded either.
+      if (seq !== loadSeqRef.current) return
+      setLoadedOnce(true)
+      throw error
+    }
   }, [])
 
   useEffect(() => {
@@ -142,7 +215,10 @@ export const RulesRetroPage: React.FC<Props> = ({
 
   return (
     <div className="mx-auto max-w-[var(--page-max-wide)] space-y-5">
-      <header className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-line">
+      <header
+        ref={pageHeaderRef}
+        className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-line"
+      >
         <div>
           <h1 className="text-[24px] font-semibold leading-[1.3] text-ink">规则与进化</h1>
           <p className="text-[13.5px] text-ink-3 mt-1">
@@ -179,34 +255,52 @@ export const RulesRetroPage: React.FC<Props> = ({
           )}
           {tab === 'guidelines' && (
             <>
+              <button
+                type="button"
+                onClick={() => setPreviewOpen(true)}
+                className="pressable inline-flex items-center gap-1.5 h-8 px-3 rounded-[var(--radius-control)] border border-line bg-surface text-[12.5px] text-ink-2 hover:border-line-strong hover:text-ink"
+              >
+                <Eye className="w-3.5 h-3.5 text-accent" />
+                预览注入文本
+              </button>
+              <ConfirmButton
+                label={
+                  <span className="inline-flex items-center gap-1.5">
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    恢复配置基线
+                  </span>
+                }
+                confirmLabel={policyDirty ? '确认清除网页自定义并放弃未保存修改？' : '确认清除网页自定义？'}
+                title={
+                  !hasWebOverride
+                    ? '当前没有网页自定义，已经在配置基线上'
+                    : policyDirty
+                      ? '清除存在网页自定义的策略覆盖，回到下层的配置基线；本页所有未保存的修改会一并放弃'
+                      : '清除存在网页自定义的策略覆盖，回到下层的配置基线'
+                }
+                disabled={policyBusy || !hasWebOverride}
+                onConfirm={() => policyActionsRef.current?.reset()}
+                className="h-8 px-2.5 rounded-[var(--radius-control)] text-[12.5px] text-ink-3 hover:bg-bg-sunk hover:text-ink disabled:text-ink-4 disabled:hover:bg-transparent disabled:hover:text-ink-4"
+                confirmClassName="h-8 px-3 rounded-[var(--radius-control)] border border-hot bg-hot text-hot-contrast text-[12.5px] font-semibold"
+              />
+              {/* Risk tiers: read-only and restorative on the left, the draft on the right of the hairline. */}
+              <span aria-hidden="true" className="hidden sm:block w-px h-4 bg-line-strong" />
               {policyDirty && (
                 <button
                   type="button"
                   disabled={policyBusy}
                   onClick={() => policyActionsRef.current?.discard()}
-                  className="pressable h-8 px-3 rounded-[var(--radius-control)] border border-line bg-surface text-[12.5px] text-ink-3 hover:text-ink"
+                  className="pressable h-8 px-3 rounded-[var(--radius-control)] border border-line bg-surface text-[12.5px] text-ink-3 hover:border-line-strong hover:text-ink"
                 >
                   放弃修改
                 </button>
               )}
-              <ConfirmButton
-                label={
-                  <span className="inline-flex items-center gap-1.5">
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    恢复默认
-                  </span>
-                }
-                confirmLabel="确认恢复默认？"
-                disabled={policyBusy}
-                onConfirm={() => policyActionsRef.current?.reset()}
-                className="h-8 px-3 rounded-[var(--radius-control)] border border-line bg-surface text-[12.5px] text-ink-3 hover:border-hot/50 hover:text-hot disabled:opacity-50"
-                confirmClassName="h-8 px-3 rounded-[var(--radius-control)] border border-hot bg-hot text-white text-[12.5px] font-semibold"
-              />
               <button
                 type="button"
                 disabled={!policyDirty || policyBusy}
                 onClick={() => policyActionsRef.current?.save()}
-                className="pressable inline-flex items-center gap-1.5 h-8 px-3.5 rounded-[var(--radius-control)] bg-accent text-accent-contrast text-[12.5px] font-medium hover:bg-accent-ink disabled:opacity-45"
+                title="只保存有改动的策略（Ctrl / ⌘ + S）"
+                className="btn-primary-action h-8 px-3.5 rounded-[var(--radius-control)] text-[12.5px]"
               >
                 {policyBusy ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -333,7 +427,7 @@ export const RulesRetroPage: React.FC<Props> = ({
                   }`}
                 >
                   <span>{label}</span>
-                  <span className="num text-[11px] opacity-75">{count}</span>
+                  <span className="num text-[11.5px] text-ink-4">{count}</span>
                 </button>
               )
             })}
@@ -389,11 +483,47 @@ export const RulesRetroPage: React.FC<Props> = ({
         <PolicyStudioTab
           policies={policies}
           onChanged={reload}
-          onDirtyChange={setPolicyDirty}
+          onDirtyChange={handlePolicyDirty}
           onBusyChange={setPolicyBusy}
+          invalidateReads={invalidateReads}
           actionsRef={policyActionsRef}
+          previewOpen={previewOpen}
+          onClosePreview={() => setPreviewOpen(false)}
         />
       </div>
+
+      {/* Compact save bar: only while something is unsaved and the header's own buttons are out of view. */}
+      {tab === 'guidelines' && policyDirty && headerAway && (
+        <div
+          role="region"
+          aria-label="未保存的修改"
+          className="fixed inset-x-3 bottom-[118px] z-40 animate-fade-up lg:inset-x-0 lg:bottom-6 lg:flex lg:justify-center lg:px-6"
+        >
+          <div className="mx-auto flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-[var(--radius-card)] border border-line-strong bg-surface px-4 py-2.5 shadow-[var(--shadow-soft)] lg:w-auto lg:max-w-md">
+            <span className="min-w-0 truncate text-xs font-medium text-amber-ink">
+              未保存：{policyDraft.names.join('、')}
+            </span>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                disabled={policyBusy}
+                onClick={() => policyActionsRef.current?.discard()}
+                className="pressable h-7 px-2.5 rounded-[var(--radius-control)] border border-line bg-surface text-[12px] text-ink-3 hover:border-line-strong hover:text-ink"
+              >
+                放弃
+              </button>
+              <button
+                type="button"
+                disabled={policyBusy}
+                onClick={() => policyActionsRef.current?.save()}
+                className="btn-primary-action h-7 px-3 rounded-[var(--radius-control)] text-[12px]"
+              >
+                {policyBusy ? '保存中…' : '保存修改'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <CoreCardModal
         open={showCoreCard}

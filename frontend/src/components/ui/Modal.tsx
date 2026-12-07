@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 
@@ -32,6 +32,8 @@ const FOCUSABLE_SELECTOR =
  * - Cancels both nested rAF frames cleanly on rapid close.
  * - Stable `onCloseRef` avoids tearing down listeners on parent SSE re-renders.
  * - Traps Tab focus inside the dialog and restores previous focus on close.
+ * - The visible title is the dialog's accessible name (`aria-labelledby`).
+ * - `footer`, when given, stays pinned under the scrolling body for the dialog's own actions.
  */
 export const Modal: React.FC<{
   open: boolean
@@ -41,6 +43,7 @@ export const Modal: React.FC<{
   headerActions?: React.ReactNode
   maxWidthClass?: string
   children: React.ReactNode
+  footer?: React.ReactNode
 }> = ({
   open,
   onClose,
@@ -49,9 +52,11 @@ export const Modal: React.FC<{
   headerActions,
   maxWidthClass = 'max-w-2xl',
   children,
+  footer,
 }) => {
   const [mounted, setMounted] = useState(open)
   const [visible, setVisible] = useState(false)
+  const titleId = useId()
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -139,6 +144,7 @@ export const Modal: React.FC<{
     <div
       role="dialog"
       aria-modal="true"
+      aria-labelledby={titleId}
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4"
     >
       {/* Backdrop */}
@@ -162,7 +168,7 @@ export const Modal: React.FC<{
       >
         <div className="px-5 py-3.5 border-b border-line flex items-center justify-between gap-3 bg-surface-2 shrink-0">
           <div className="min-w-0">
-            <div className="text-[14px] font-semibold text-ink truncate">{title}</div>
+            <div id={titleId} className="text-[14px] font-semibold text-ink truncate">{title}</div>
             {subtitle && <div className="text-[11.5px] text-ink-4 mt-0.5 num">{subtitle}</div>}
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -179,6 +185,9 @@ export const Modal: React.FC<{
           </div>
         </div>
         <div className="p-5 overflow-y-auto overscroll-contain flex-1">{children}</div>
+        {footer && (
+          <div className="shrink-0 border-t border-line bg-surface-2 px-5 py-3">{footer}</div>
+        )}
       </div>
     </div>,
     document.body

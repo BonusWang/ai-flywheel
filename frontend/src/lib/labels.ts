@@ -53,7 +53,7 @@ export const RETRO_KIND_LABELS: Record<string, string> = {
 export const QUEUE_STATUS_LABELS: Record<string, string> = {
   queued: '待整理',
   processing: '处理中',
-  processed: '已沉淀',
+  processed: '已回顾结算',
   excluded: '已移出',
   withdrawn: '已撤回',
   dead_letter: '处理失败',
@@ -72,6 +72,26 @@ export const POLICY_SOURCE_LABELS: Record<string, string> = {
   default: '系统默认',
   profile_override: '个人配置覆盖',
   ui_override: '网页自定义',
+}
+
+/** Policy leaf fields the web layer can override, named for people. */
+export const POLICY_FIELD_LABELS: Record<string, string> = {
+  enabled: '总开关',
+  baseline: '对话基线',
+  'baseline.rules': '对话基线',
+  execution: '执行规矩',
+  'execution.rules': '执行规矩',
+  'execution.trigger_keywords': '触发词',
+  retry_breaker: '重复提醒',
+  'retry_breaker.enabled': '重复提醒开关',
+  'retry_breaker.alert_at_attempt': '重复提醒阈值',
+  high_risk_patterns: '高危观察',
+  outcome_gate: '证据门禁',
+  'outcome_gate.require_evidence_for_applied_rules': '规则证据门禁',
+  address_as: '称呼',
+  expression_style: '沟通表达',
+  thinking_framework: '思考判断',
+  non_negotiables: '协作红线',
 }
 
 export const CLIENT_LABELS: Record<string, string> = {

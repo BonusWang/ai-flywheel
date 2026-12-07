@@ -1,3 +1,4 @@
+import { ApiError, errorMessage } from './lib/errors'
 import type {
   AboutPayload,
   AuditEventRecord,
@@ -19,6 +20,9 @@ import type {
   MistakeObservation,
   OutcomeRecord,
   OverviewResponse,
+  PolicyDocBase,
+  PolicyPatch,
+  PolicySet,
   PreflightResponse,
   QueueAction,
   QueueReTriageChange,
@@ -34,20 +38,56 @@ import type {
   WorkflowRunRecord,
 } from './types'
 
+function recordOf(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+/** A server reason as one line of text: a plain string, or request-validation items joined. */
+function detailText(value: unknown): string {
+  if (typeof value === 'string') return value.trim()
+  if (!Array.isArray(value)) return ''
+  const parts: string[] = []
+  for (const item of value) {
+    const record = recordOf(item)
+    const text = record && typeof record.msg === 'string' ? record.msg : detailText(item)
+    if (text) parts.push(text)
+  }
+  return parts.join('；')
+}
+
+/**
+ * The reason a failed request carries: the server's own `detail` / `error` when it
+ * sent one, otherwise the bare status line.
+ */
+async function failureDetail(res: Response): Promise<string> {
+  const fallback = `HTTP ${res.status}`
+  let raw = ''
+  try {
+    raw = await res.text()
+  } catch (e: unknown) {
+    return `${fallback}（${errorMessage(e, '读取错误响应失败')}）`
+  }
+  let data: unknown = null
+  try {
+    data = raw ? JSON.parse(raw) : null
+  } catch {
+    // Not JSON (a proxy's HTML error page, an empty body): the status line is all there is.
+    return fallback
+  }
+  const body = recordOf(data)
+  const detail = body ? detailText(body.detail) || detailText(body.error) : ''
+  return detail || fallback
+}
+
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
     ...init,
   })
   if (!res.ok) {
-    let msg = `HTTP ${res.status}`
-    try {
-      const data = await res.json()
-      msg = data.detail || data.error || msg
-    } catch {
-      // ignore
-    }
-    throw new Error(msg)
+    throw new ApiError(res.status, await failureDetail(res))
   }
   return res.json() as Promise<T>
 }
@@ -299,20 +339,23 @@ export const api = {
       }
     ),
 
-  listPolicies: () => req<{ policies: Record<string, any> }>('/api/site/policies'),
+  listPolicies: () => req<{ policies: PolicySet }>('/api/site/policies'),
+  /** Save only the fields that changed; the server validates types before writing anything. */
+  updatePolicy: (policyId: string, patch: PolicyPatch) =>
+    req<{ status: string; policy: PolicyDocBase }>(`/api/site/policies/${policyId}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+  resetPolicy: (policyId: string) =>
+    req<{ status: string; policy: PolicyDocBase }>(`/api/site/policies/${policyId}/reset`, {
+      method: 'POST',
+    }),
   listDicts: (dictType?: string) =>
     req<{ dicts: Record<string, DictItem[]>; items: DictItem[]; total: number }>(
       dictType
         ? `/api/site/dicts?dict_type=${encodeURIComponent(dictType)}`
         : '/api/site/dicts'
     ),
-  updatePolicy: (policyId: string, patch: Record<string, any>) =>
-    req<{ policy: any }>(`/api/site/policies/${policyId}`, {
-      method: 'PUT',
-      body: JSON.stringify(patch),
-    }),
-  resetPolicy: (policyId: string) =>
-    req<{ policy: any }>(`/api/site/policies/${policyId}/reset`, { method: 'POST' }),
 
   connectInfo: () => req<ConnectPayload>('/api/site/connect'),
   updateConfig: (patch: Record<string, any>) =>

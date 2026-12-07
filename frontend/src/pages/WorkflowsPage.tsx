@@ -52,7 +52,7 @@ const KPI_STATUSES: Array<{
 }> = [
   { status: 'queued', label: '待整理', dot: 'bg-accent' },
   { status: 'processing', label: '处理中', dot: 'bg-amber' },
-  { status: 'processed', label: '已沉淀', dot: 'bg-ok' },
+  { status: 'processed', label: '已回顾结算', dot: 'bg-ok' },
   { status: 'excluded', label: '已移出', dot: 'bg-ink-4' },
   { status: 'withdrawn', label: '已撤回', dot: 'bg-ink-4' },
   { status: 'dead_letter', label: '处理失败', dot: 'bg-hot' },
@@ -702,7 +702,7 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
                 <span className="text-ink-4">待整理</span>
                 <span className="font-semibold text-ink">{bucket.queued ?? 0}</span>
                 <span className="text-ink-4">/</span>
-                <span className="text-ink-4">已沉淀</span>
+                <span className="text-ink-4">已回顾结算</span>
                 <span className="font-semibold text-ink">{bucket.processed ?? 0}</span>
               </span>
             ))}

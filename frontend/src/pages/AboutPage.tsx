@@ -35,7 +35,7 @@ function Figure({ n, unit }: { n: number; unit: string }) {
       <AnimatedNumber
         value={n}
         format={(val) => formatFigure(val).value}
-        className="text-[30px] font-black leading-none tracking-[-0.03em] text-ink xl:text-[36px]"
+        className="text-[30px] font-semibold leading-none tracking-[-0.03em] text-ink xl:text-[36px]"
       />
       <span className="text-[13px] text-ink-3">
         {f.unit}

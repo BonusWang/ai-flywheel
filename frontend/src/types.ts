@@ -99,7 +99,86 @@ export interface RetroAdvisory {
   verdict_label: string
   recommended_action: 'dismissed' | 'resolved' | 'promote'
   reason: string
+  /**
+   * Always empty: a clue carries nothing that could tie it to one preference. Kept for the response shape.
+   * @deprecated No longer displayed: the backend always answers with an empty string.
+   */
   matched_preference?: string
+}
+
+/** The layer a policy's effective values currently come from (lowest to highest). */
+export type PolicySource = 'default' | 'profile_override' | 'ui_override'
+
+/** Keys every policy document carries, whatever its id. */
+export interface PolicyDocBase {
+  policy_id?: string
+  name?: string
+  version?: string
+  description?: string
+  enabled?: boolean
+  /** The layer in force; an older backend omits it and only `default` applies. */
+  _source?: PolicySource
+  /** Dotted leaf field paths whose value in effect differs from the YAML layers below; an older backend omits it. */
+  _override_fields?: string[]
+  /**
+   * A web override row is stored for this policy, whatever its values — one that merely
+   * repeats the YAML is stored all the same and takes effect again as soon as the YAML
+   * moves. Reset is decided by this, never by `_source`.
+   */
+  _has_ui_override?: boolean
+  /** The dotted leaf field paths that stored row holds; an older backend omits it. */
+  _ui_override_fields?: string[]
+  /** The web override was migrated from a whole-snapshot save, so its fields may be stale copies. */
+  _override_legacy?: boolean
+  /** Runtime modules that read this policy. Only the MCP resource sends it, never the HTTP list. */
+  _runtime_consumers?: string[]
+}
+
+export interface AntiLazinessPolicy extends PolicyDocBase {
+  baseline?: { enabled?: boolean; tag?: string; rules?: string[] }
+  execution?: { enabled?: boolean; tag?: string; trigger_keywords?: string[]; rules?: string[] }
+}
+
+/** One `thinking_framework` entry in its structured form: when it applies, what to do, what "done" means. */
+export interface ThinkingFrameworkEntry {
+  id?: string
+  when?: string
+  action?: string
+  done_when?: string
+}
+
+export interface UserPreferencesPolicy extends PolicyDocBase {
+  address_as?: string
+  expression_style?: string[]
+  /** Plain sentences, or structured entries the preference card renders as one sentence each. */
+  thinking_framework?: Array<string | ThinkingFrameworkEntry>
+  non_negotiables?: string[]
+}
+
+export interface HardGatesPolicy extends PolicyDocBase {
+  retry_breaker?: {
+    enabled?: boolean
+    /** The one authoritative alert threshold; absent only on an older policy file. */
+    alert_at_attempt?: number
+    /** Kept for readers that predate `alert_at_attempt`. */
+    max_same_cause_retries?: number
+    mode?: string
+    ignore_tools?: string[]
+  }
+  high_risk_patterns?: string[]
+  command_tool_patterns?: string[]
+  outcome_gate?: { require_evidence_for_applied_rules?: boolean }
+}
+
+/** A sparse policy update: only the fields that actually changed, nested one level at a time. */
+export type PolicyPatch = Record<string, unknown>
+
+/** Every policy document keyed by id; only the built-in three have a known shape. */
+export interface PolicySet {
+  anti_laziness?: AntiLazinessPolicy
+  user_preferences?: UserPreferencesPolicy
+  hard_gates?: HardGatesPolicy
+  [policyId: string]: PolicyDocBase | undefined
 }
 
 export interface RetroItem {

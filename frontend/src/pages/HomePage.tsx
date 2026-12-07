@@ -593,7 +593,7 @@ export const HomePage: React.FC<Props> = ({ overview, onNavigate }) => {
                     <div className="flex items-center gap-2">
                       <span className="text-[13.5px] font-medium text-ink truncate">{d.title}</span>
                       {d.is_expired && (
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-soft text-amber-ink text-[10.5px] font-semibold shrink-0">
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-soft text-amber-ink text-[11.5px] font-semibold shrink-0">
                           <span className="size-1.5 rounded-full bg-amber" />
                           待复核
                         </span>
@@ -603,7 +603,7 @@ export const HomePage: React.FC<Props> = ({ overview, onNavigate }) => {
                   </div>
                   <div className="flex items-center gap-2 shrink-0 text-[11.5px] text-ink-4 num">
                     {d.freshness_tier && (
-                      <span className="chip text-[10.5px]">
+                      <span className="chip text-[11.5px]">
                         {FRESHNESS_TIER_SHORT[d.freshness_tier] || d.freshness_tier}
                       </span>
                     )}

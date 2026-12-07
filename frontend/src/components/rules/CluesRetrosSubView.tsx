@@ -164,7 +164,7 @@ export const CluesRetrosSubView: React.FC<Props> = ({
                 )
               }
               className="h-8 px-2.5 rounded-[var(--radius-control)] border border-line bg-surface text-ink-3 text-[12px] hover:border-hot/50 hover:text-hot disabled:opacity-50"
-              confirmClassName="h-8 px-2.5 rounded-[var(--radius-control)] border border-hot bg-hot text-white text-[12px] font-semibold"
+              confirmClassName="h-8 px-2.5 rounded-[var(--radius-control)] border border-hot bg-hot text-hot-contrast text-[12px] font-semibold"
             />
           )}
         </div>
@@ -372,11 +372,6 @@ export const CluesRetrosSubView: React.FC<Props> = ({
               <Collapse open={expanded} lazy>
                 <div className="ml-8 mt-2 rounded-[var(--radius-tile)] bg-bg-sunk/60 border border-line-soft p-3 text-[12px] text-ink-3 space-y-1.5">
                   <p className="text-ink-2">{item.summary}</p>
-                  {group.advisory?.matched_preference && (
-                    <p className="text-[11.5px] text-accent">
-                      关联个人红线：{group.advisory.matched_preference}
-                    </p>
-                  )}
                   <div className="flex flex-wrap gap-3 text-[11.5px] text-ink-4 mono">
                     {item.tool_name && <span>工具：{item.tool_name}</span>}
                     <span>合并条数：{group.count}</span>

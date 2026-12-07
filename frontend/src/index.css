@@ -33,6 +33,7 @@
   --color-accent-contrast: var(--accent-contrast);
   --color-hot: var(--hot);
   --color-hot-soft: var(--hot-soft);
+  --color-hot-contrast: var(--hot-contrast);
   --color-amber: var(--amber);
   --color-amber-ink: var(--amber-ink);
   --color-amber-soft: var(--amber-soft);
@@ -81,7 +82,8 @@
   --ink: #202a30;
   --ink-2: #303c42;
   --ink-3: #59656b;
-  --ink-4: #657176;
+  /* Secondary text and placeholders: >= 4.5:1 on white, paper and the sunk grey. */
+  --ink-4: #556167;
   --line: #dfe4e1;
   --line-strong: #d1d9d5;
   --line-soft: #e9ede9;
@@ -92,6 +94,8 @@
   --accent-contrast: #ffffff;
   --hot: #b3402a;
   --hot-soft: rgba(179, 64, 42, 0.08);
+  /* Text on `--hot`: 5.70:1 in light, where white on it would do; see the dark value below. */
+  --hot-contrast: #ffffff;
   --amber: #b8873a;
   --amber-ink: #7c5a24;
   --amber-soft: rgba(184, 135, 58, 0.1);
@@ -131,6 +135,8 @@
   --accent-contrast: #0b1114;
   --hot: #d86a52;
   --hot-soft: rgba(216, 106, 82, 0.12);
+  /* White on this `--hot` is 3.44:1; the dark ink gives 5.53:1. */
+  --hot-contrast: #0b1114;
   --amber: #d3b26a;
   --amber-ink: #d3b26a;
   --amber-soft: rgba(211, 178, 106, 0.12);
@@ -348,6 +354,187 @@ html.theme-transitioning .well {
     border-color: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-softer);
   }
+  .field-input::placeholder {
+    color: var(--ink-4);
+    opacity: 1;
+  }
+  .field-input.field-input-error,
+  .field-input.field-input-error:focus {
+    border-color: var(--hot);
+    box-shadow: 0 0 0 3px var(--hot-soft);
+  }
+
+  /* Primary action: teal only while it can be pressed. Disabled falls back to neutral
+     paper at full opacity, in light and dark alike, instead of a faded accent. */
+  .btn-primary-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border: 1px solid transparent;
+    background: var(--accent);
+    color: var(--accent-contrast);
+    font-weight: 500;
+    transition:
+      transform var(--dur-instant) var(--ease-press),
+      background-color var(--dur-fast) var(--ease-out-quint),
+      border-color var(--dur-fast) var(--ease-out-quint),
+      color var(--dur-fast) var(--ease-out-quint);
+  }
+  .btn-primary-action:hover:not(:disabled) {
+    background: var(--accent-ink);
+  }
+  .btn-primary-action:active:not(:disabled) {
+    transform: scale(0.975);
+  }
+  .btn-primary-action:disabled {
+    background: var(--bg-sunk);
+    color: var(--ink-3);
+    border-color: var(--line);
+    opacity: 1;
+  }
+
+  /* Policy studio sub-tabs: the selected tab carries a 2px accent rule that sits on the
+     tablist's hairline (or the row's hairline once the status line moves beside it). */
+  .studio-subtab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.5rem 0.125rem;
+    font-size: 13.5px;
+    color: var(--ink-3);
+    white-space: nowrap;
+    transition: color var(--dur-fast) var(--ease-out-quint);
+  }
+  .studio-subtab:hover {
+    color: var(--ink);
+  }
+  .studio-subtab[aria-selected="true"] {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .studio-subtab[aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--accent);
+  }
+
+  /* Policy studio ruled rows: one sheet, hairline rules, no nested boxes. */
+  .studio-rule-row {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 0.625rem;
+    padding: 0.625rem 0.5rem;
+    border-bottom: 1px solid var(--line-soft);
+    border-radius: var(--radius-mark);
+    transition:
+      background-color var(--dur-fast) var(--ease-out-quint),
+      border-color var(--dur-fast) var(--ease-out-quint),
+      box-shadow var(--dur-fast) var(--ease-out-quint);
+  }
+  .studio-rule-row:hover {
+    background: var(--bg-sunk);
+    border-bottom-color: transparent;
+  }
+  .studio-rule-row:focus-within {
+    background: var(--bg-sunk);
+    border-bottom-color: transparent;
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  .studio-rule-num {
+    flex: none;
+    width: 1.25rem;
+    font-size: 13px;
+    line-height: 1.6;
+    padding-top: 2.4px;
+    color: var(--ink-4);
+    user-select: none;
+  }
+  .studio-rule-textarea {
+    flex: 1 1 0%;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font-weight: 400;
+    font-size: 16px;
+    line-height: 1.6;
+    resize: none;
+    overflow: hidden;
+  }
+  .studio-rule-textarea::placeholder {
+    color: var(--ink-4);
+    opacity: 1;
+  }
+  .studio-rule-textarea:focus-visible {
+    outline: none;
+  }
+  .studio-row-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+    padding-top: 1px;
+    opacity: 0;
+    transition: opacity var(--dur-fast) var(--ease-out-quint);
+  }
+  .studio-rule-row:hover .studio-row-actions,
+  .studio-rule-row:focus-within .studio-row-actions {
+    opacity: 1;
+  }
+  .studio-row-delete {
+    color: var(--ink-4);
+    transition:
+      color var(--dur-fast) var(--ease-out-quint),
+      background-color var(--dur-fast) var(--ease-out-quint);
+  }
+  .studio-row-delete:hover,
+  .studio-row-delete:focus-visible,
+  .studio-row-delete:active {
+    color: var(--hot);
+    background: var(--hot-soft);
+  }
+  /* A red line: the 2px warm-red rule hugs the body text and shares its left edge
+     with the column title and the "add" link. */
+  .studio-rule-row-redline {
+    padding-left: 0.875rem;
+  }
+  .studio-rule-row-redline::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 12px;
+    bottom: 12px;
+    width: 2px;
+    border-radius: 2px;
+    background: var(--hot);
+  }
+  .studio-rule-row-redline:focus-within {
+    box-shadow: inset 0 0 0 1px var(--hot);
+  }
+  @media (min-width: 640px) {
+    .studio-rule-num {
+      font-size: 12px;
+      padding-top: 1.2px;
+    }
+    .studio-rule-textarea {
+      font-size: 13.5px;
+    }
+  }
+  /* Touch screens have no hover: the row actions stay visible. */
+  @media (hover: none) {
+    .studio-row-actions {
+      opacity: 1;
+    }
+  }
 }
 
 @keyframes flywheel-fade-up {
@@ -454,5 +641,16 @@ html.theme-transitioning .well {
   }
   .status-dot-ring::after {
     display: none !important;
+  }
+}
+
+/* Mobile form controls: iOS Safari zooms the page when a focused input is set below
+   16px. Kept outside the cascade layers on purpose, so it wins over per-element
+   `text-[12px]`-style utilities; desktop (>= 640px) keeps its compact sizes. */
+@media (max-width: 639px) {
+  input.field-input,
+  select.field-input,
+  textarea.field-input {
+    font-size: 16px;
   }
 }

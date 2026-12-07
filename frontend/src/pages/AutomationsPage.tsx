@@ -550,19 +550,17 @@ export const AutomationsPage: React.FC<Props> = ({
         {/* Live Status Strip */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-tile)] border border-line-soft bg-bg-sunk/70 px-4 py-3 text-[12.5px]">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="inline-flex items-center gap-2 font-semibold text-ink">
-              <span
-                className={`size-2 rounded-full ${
-                  isRunning ? 'bg-ok' : sched?.enabled ? 'bg-amber' : 'bg-ink-4'
-                }`}
-              />
-              <span>
-                {isRunning
-                  ? '运行中'
-                  : sched?.enabled && !sched.role_active
-                    ? '后台服务未常驻（仅保存排程设置）'
-                    : '已暂停'}
-              </span>
+            {/* Quiet by default: the page header keeps the one live status indicator. */}
+            <span
+              className={`font-medium ${
+                isRunning ? 'text-ink' : sched?.enabled ? 'text-amber-ink' : 'text-ink-3'
+              }`}
+            >
+              {isRunning
+                ? '按排程自动运行'
+                : sched?.enabled && !sched.role_active
+                  ? '后台服务未常驻（仅保存排程设置）'
+                  : '已暂停'}
             </span>
             <span className="text-ink-3">
               · {sched?.human_schedule}
@@ -625,8 +623,8 @@ export const AutomationsPage: React.FC<Props> = ({
           </button>
         </div>
 
-        {/* Visual Schedule Editor */}
-        <div className="rounded-[var(--radius-tile)] border border-line-soft bg-bg-sunk/55 p-4 space-y-3.5">
+        {/* Visual Schedule Editor: a sunk panel, so it needs no border of its own on light paper. */}
+        <div className="rounded-[var(--radius-tile)] bg-bg-sunk/55 p-4 space-y-3.5 dark:border dark:border-line-soft">
           <div className="flex flex-wrap items-end gap-3">
             <div>
               <label className="block text-[11.5px] font-medium text-ink-3 mb-1">触发频率</label>
@@ -697,7 +695,7 @@ export const AutomationsPage: React.FC<Props> = ({
                 type="button"
                 disabled={!cronDirty || savingSchedule}
                 onClick={handleSaveCron}
-                className="pressable h-9 inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-4 text-[12.5px] font-semibold text-accent-contrast hover:bg-accent-ink disabled:opacity-45"
+                className="btn-primary-action h-9 gap-1.5 rounded-[var(--radius-control)] px-4 text-[12.5px]"
               >
                 {savingSchedule ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -742,9 +740,9 @@ export const AutomationsPage: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* 2-Column KPI Tiles */}
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="rounded-[var(--radius-tile)] border border-line bg-surface p-4 sm:p-5">
+        {/* 2 KPI readings on the sheet itself, split by one hairline instead of two boxed tiles. */}
+        <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+          <div className="p-1">
             <div className="text-[12px] font-medium text-ink-3">
               今日整理状态（{metrics?.today_date || '—'}）
             </div>
@@ -760,7 +758,7 @@ export const AutomationsPage: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="rounded-[var(--radius-tile)] border border-line bg-surface p-4 sm:p-5">
+          <div className="border-t border-line-soft p-1 sm:border-l sm:border-t-0 sm:pl-6">
             <div className="text-[12px] font-medium text-ink-3">累计定时整理统计</div>
             <div className="mt-2 text-[22px] font-bold tracking-tight num text-amber-ink">
               <AnimatedNumber value={metrics?.total_scheduled_passed ?? 0} /> 次通过 / 共{' '}
@@ -779,7 +777,7 @@ export const AutomationsPage: React.FC<Props> = ({
           const activeDream = dreamResult || dreamStatus?.preview
           const latestEv = dreamStatus?.latest_event
           return (
-            <div className="rounded-[var(--radius-tile)] border border-line bg-bg-sunk/40 p-4 sm:p-5 space-y-3">
+            <div className="rounded-[var(--radius-tile)] bg-bg-sunk/40 p-4 space-y-3 sm:p-5 dark:border dark:border-line-soft">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-2">

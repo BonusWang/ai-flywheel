@@ -70,7 +70,7 @@ export const ConfirmButton: React.FC<{
   }
 
   const defaultConfirmCls =
-    'border-hot bg-hot text-white hover:opacity-95 shadow-[var(--shadow-card)]'
+    'border-hot bg-hot text-hot-contrast hover:opacity-95 shadow-[var(--shadow-card)]'
 
   return (
     <button

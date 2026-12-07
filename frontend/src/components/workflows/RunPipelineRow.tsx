@@ -75,7 +75,7 @@ export const RunPipelineRow: React.FC<{
               #{String(batchNo).padStart(2, '0')}
             </span>
             {isLatest && (
-              <span className="px-1.5 py-0.2 rounded-[var(--radius-mark)] bg-ok text-ok-contrast text-[10.5px] font-semibold">
+              <span className="chip text-[11px] font-medium text-ink-3">
                 最新
               </span>
             )}
