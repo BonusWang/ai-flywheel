@@ -243,6 +243,8 @@ runner:
     review_reasoning_effort: ""
     plan_model: ""
     plan_reasoning_effort: ""
+    # JSON 输出模式：auto（默认，自动附加 response_format 并在端点不支持时降级记忆）| json_object | off
+    json_mode: auto
   cli:
     # Example for local Codex / Claude CLI:
     # command: "claude"

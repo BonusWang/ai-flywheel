@@ -376,6 +376,10 @@ export interface CallTelemetry {
   prompt_tokens?: number | null
   completion_tokens?: number | null
   reasoning_tokens?: number | null
+  /** Prompt tokens the gateway served from its own prefix cache (a different cache from `cache_hit`). */
+  cached_tokens?: number | null
+  /** The endpoint refused `response_format` and the call was sent again without it. */
+  json_mode_downgraded?: boolean
   cache_hit?: boolean
 }
 

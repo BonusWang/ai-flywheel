@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import dataclass, field
 from typing import Any
 
 from ai_flywheel.models import (
@@ -17,6 +18,22 @@ from ai_flywheel.models import (
     SignalKind,
 )
 from ai_flywheel.storage.db.schema import _load_json_list, _load_json_map
+
+
+@dataclass(frozen=True)
+class SessionPreflightState:
+    """The preflight history of one session, as `get_session_preflight_state` reads it.
+
+    `prior_modes` and `prior_rule_ids` come from the oldest receipts only (the history page),
+    `last_prefs_hash` from the newest receipt that carries one, and `already_surfaced` is
+    every knowledge pointer the session was pushed.
+    """
+
+    has_history: bool = False
+    prior_modes: set[str] = field(default_factory=set)
+    prior_rule_ids: set[str] = field(default_factory=set)
+    last_prefs_hash: str = ""
+    already_surfaced: set[str] = field(default_factory=set)
 
 
 class SessionRepoMixin:
@@ -460,6 +477,76 @@ class SessionRepoMixin:
             "user_preferences_hash": str(row["prefs_hash"] or ""),
             "created_at": str(row["created_at"] or ""),
         }
+
+    def get_session_preflight_state(self, session_key: str, limit: int = 200) -> SessionPreflightState:
+        """What a session's earlier preflight receipts say, read in one pass (read-only).
+
+        `preflight_activate` asks three questions of the same rows — what the session was
+        already told (the modes and rules of its oldest ``limit`` receipts), the preferences
+        card it was told *last* (the newest receipt carrying a hash, with no row limit), and
+        every knowledge pointer it was pushed — and used to read them one by one. This walks
+        the session's receipts once and answers all three by the rules of
+        `list_session_preflight_history`, `get_latest_preflight_preferences` and
+        `list_session_preflight_knowledge_pointers`, which other callers keep using. A key
+        without a client part or a session id yields the empty state.
+        """
+        client, separator, session_id = str(session_key or "").partition(":")
+        if not separator or not client or not session_id:
+            return SessionPreflightState()
+        with self.connect() as conn:
+            # `rowid` is what `get_latest_preflight_preferences` breaks a tie with: of two
+            # receipts of the same second, the one stored later is the newer.
+            rows = conn.execute(
+                """
+                SELECT rowid, receipt_id, anti_laziness_mode, matched_rule_ids_json, payload_json, created_at
+                FROM preflight_receipts
+                WHERE client = ? AND session_id = ?
+                ORDER BY created_at ASC, receipt_id ASC
+                """,
+                (client, session_id),
+            ).fetchall()
+        if not rows:
+            return SessionPreflightState()
+
+        max_history = max(1, int(limit))
+        prior_modes: set[str] = set()
+        prior_rule_ids: set[str] = set()
+        already_surfaced: set[str] = set()
+        # `(created_at, rowid)` of the newest receipt carrying a preferences hash, and that hash.
+        newest: tuple[str, int] | None = None
+        last_prefs_hash = ""
+        for index, row in enumerate(rows):
+            if index < max_history:
+                prior_modes.add(str(row["anti_laziness_mode"] or ""))
+                try:
+                    matched = json.loads(row["matched_rule_ids_json"] or "[]")
+                except (TypeError, ValueError):
+                    matched = []
+                if isinstance(matched, list):
+                    prior_rule_ids.update(str(rid) for rid in matched if str(rid).strip())
+            try:
+                payload = json.loads(row["payload_json"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            value = payload.get("user_preferences_hash")
+            if value is not None and str(value) != "":
+                stamp = (str(row["created_at"] or ""), int(row["rowid"]))
+                if newest is None or stamp > newest:
+                    newest, last_prefs_hash = stamp, str(value)
+            pointers = payload.get("knowledge_pointers")
+            for pointer in pointers if isinstance(pointers, list) else []:
+                text = str(pointer or "").strip()
+                if text:
+                    already_surfaced.add(text)
+        return SessionPreflightState(
+            has_history=True,
+            prior_modes=prior_modes,
+            prior_rule_ids=prior_rule_ids,
+            last_prefs_hash=last_prefs_hash,
+            already_surfaced=already_surfaced,
+        )
 
     def list_session_shown_rules(
         self, session_keys: list[str]

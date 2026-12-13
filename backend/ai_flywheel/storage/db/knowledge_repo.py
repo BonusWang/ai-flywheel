@@ -27,6 +27,10 @@ _PREFLIGHT_LOW_ACTION_PAGE_TYPES: frozenset[str] = frozenset(
     }
 )
 
+# Paths per `DELETE ... WHERE doc_path IN (...)` on the FTS table: far below SQLite's bound on
+# host parameters, and few enough statements that a whole-table replacement stays cheap.
+_FTS_DELETE_CHUNK = 500
+
 
 def _ascii_word_present(term: str, haystack: str) -> bool:
     """Whole-word boundary match for ASCII tokens so 3-char words never hit mid-word substrings."""
@@ -68,6 +72,58 @@ class KnowledgeRepoMixin:
                 ],
             )
         return len(docs)
+
+    def update_knowledge_fts_incremental(
+        self,
+        upserts: list[dict[str, str]],
+        deletes: list[str],
+    ) -> None:
+        """Replace the rows of ``upserts`` and drop those of ``deletes``, in one transaction.
+
+        Every path is removed before anything is inserted, so a document that changed is
+        replaced and never duplicated. Nothing else in the table is touched.
+        """
+        delete_paths = list(dict.fromkeys([*deletes, *(d["doc_path"] for d in upserts)]))
+        with self.connect() as conn:
+            # `doc_path` is an UNINDEXED column of the FTS table: each DELETE statement walks the
+            # whole table, so all paths go into as few statements as the parameter limit allows.
+            for start in range(0, len(delete_paths), _FTS_DELETE_CHUNK):
+                chunk = delete_paths[start : start + _FTS_DELETE_CHUNK]
+                placeholders = ",".join("?" * len(chunk))
+                conn.execute(f"DELETE FROM knowledge_fts WHERE doc_path IN ({placeholders})", chunk)
+            if upserts:
+                conn.executemany(
+                    """
+                    INSERT INTO knowledge_fts (
+                        doc_path, title_index, description_index, body, body_index,
+                        tags_index, project_id, page_type, status,
+                        title_raw, description_raw, tags_raw
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            d["doc_path"],
+                            d.get("title_index", d.get("title", "")),
+                            d.get("description_index", d.get("description", "")),
+                            d.get("body", ""),
+                            d.get("body_index", d.get("search_text", "")),
+                            d.get("tags_index", d.get("tags", "")),
+                            d.get("project_id", ""),
+                            d.get("page_type", ""),
+                            d.get("status", ""),
+                            d.get("title_raw", d.get("title", "")),
+                            d.get("description_raw", d.get("description", "")),
+                            d.get("tags_raw", d.get("tags", "")),
+                        )
+                        for d in upserts
+                    ],
+                )
+
+    def count_knowledge_fts(self) -> int:
+        """How many rows the knowledge index holds."""
+        with self.connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM knowledge_fts").fetchone()
+        return int(row["cnt"]) if row else 0
 
     def search_knowledge_fts(
         self,
@@ -397,15 +453,37 @@ class KnowledgeRepoMixin:
         valid_until: str | None = None,
         freshness_state: str = "fresh",
     ) -> None:
-        if not doc_path:
-            return
+        self.upsert_knowledge_freshness_many(
+            [(doc_path, freshness_tier, last_verified_at, valid_until, freshness_state)]
+        )
+
+    def upsert_knowledge_freshness_many(
+        self,
+        rows: list[tuple[str, str, str | None, str | None, str]],
+    ) -> None:
+        """`upsert_knowledge_freshness` for many documents, in one transaction.
+
+        Each row is ``(doc_path, freshness_tier, last_verified_at, valid_until, freshness_state)``
+        and is read exactly as the single call reads it; a row without a ``doc_path`` is skipped.
+        The index sync stamps every dated document on every pass, and writing them all in one
+        transaction is what keeps that from costing a commit per document.
+        """
         now = self._now_iso()
-        tier = freshness_tier if freshness_tier in {"volatile", "evolving", "evergreen"} else "evolving"
-        verified = last_verified_at or shanghai_today_ymd()
-        until = valid_until or compute_valid_until(tier, verified)
-        state = freshness_state if freshness_state in {"fresh", "needs_recheck", "superseded", "archived"} else "fresh"
+        values: list[tuple[str, str, str, str, str, str, str]] = []
+        for doc_path, freshness_tier, last_verified_at, valid_until, freshness_state in rows:
+            if not doc_path:
+                continue
+            tier = freshness_tier if freshness_tier in {"volatile", "evolving", "evergreen"} else "evolving"
+            verified = last_verified_at or shanghai_today_ymd()
+            until = valid_until or compute_valid_until(tier, verified)
+            state = (
+                freshness_state if freshness_state in {"fresh", "needs_recheck", "superseded", "archived"} else "fresh"
+            )
+            values.append((doc_path, tier, verified, until, state, now, now))
+        if not values:
+            return
         with self.connect() as conn:
-            conn.execute(
+            conn.executemany(
                 """
                 INSERT INTO knowledge_card_metrics (
                     doc_path, freshness_tier, last_verified_at, valid_until, freshness_state, created_at, updated_at
@@ -417,7 +495,7 @@ class KnowledgeRepoMixin:
                     freshness_state = excluded.freshness_state,
                     updated_at = excluded.updated_at
                 """,
-                (doc_path, tier, verified, until, state, now, now),
+                values,
             )
 
     def refresh_knowledge_freshness(self, doc_paths: list[str], verified_date_ymd: str) -> list[str]:

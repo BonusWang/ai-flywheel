@@ -15,13 +15,18 @@ from typing import Any
 
 from ai_flywheel.adapters.runners import (
     P02_MAX_SESSIONS,
+    PLAN_SOURCE_CLI,
+    PLAN_SOURCE_MODEL,
+    PLAN_SOURCE_SHORT_CIRCUIT,
     REVIEW_SOURCE_UNDECLARED,
     PlanUnavailableError,
     ReviewUnavailableError,
 )
+from ai_flywheel.adapters.runners.contracts import PlanDiagnostics, PlanOutcome
 from ai_flywheel.adapters.runners.prompts import (
     P02_EXISTING_OBSERVATIONS_LIMIT,
     P02_PREFLIGHT_RULES_LIMIT,
+    p03_has_writable_input,
 )
 from ai_flywheel.adapters.runners.normalizers import normalize_rule_evaluations
 from ai_flywheel.adapters.wiki import (
@@ -96,6 +101,20 @@ def _accepts_keyword_argument(callable_obj: Any, name: str) -> bool:
     return name in parameters or any(
         parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
     )
+
+
+def _p03_nothing_to_plan(run: WorkflowRunRecord, review_findings: dict[str, Any]) -> bool:
+    """Whether P03 may answer an empty plan without asking the planner.
+
+    True only when a model or a CLI reviewed the batch — a dry run goes to the local planner,
+    which costs nothing, and a runner that does not say where its review came from is not
+    taken at its word — and that review holds nothing a write plan item can come from.
+    """
+    if run.runner_mode == "dry_run":
+        return False
+    if review_findings.get("review_source") not in (PLAN_SOURCE_MODEL, PLAN_SOURCE_CLI):
+        return False
+    return not p03_has_writable_input(review_findings)
 
 
 def _empty_archive_sync_report() -> dict[str, Any]:
@@ -664,7 +683,12 @@ class PreApprovalStagesMixin:
         simulate_fail_node: str | None,
     ) -> list[PlannedWrite]:
         t0 = self._enter_stage(run, tracker, "P03_ROUTE_PLAN", simulate_fail_node, "Simulated P03 failure")
-        existing_rules = self.db.list_rules()
+        p03_rule_statuses = {
+            RuleStatus.VERIFIED_ACTIVE,
+            RuleStatus.UNVERIFIED_ACTIVE,
+            RuleStatus.NEEDS_REVISION,
+        }
+        existing_rules = [r for r in self.db.list_rules() if r.status in p03_rule_statuses]
         max_ws = min(
             self.cfg.workflow.max_writes_per_run,
             self.cfg.knowledge_sink.max_write_set,
@@ -683,26 +707,34 @@ class PreApprovalStagesMixin:
         routing_candidates = (
             self.knowledge.wiki_gate.routing_candidates() if self.knowledge.wiki_gate.applicable else None
         )
-        if routing_candidates is not None:
-            # The planner cannot fit rows into a table it has never seen: the domain pages the
-            # review signalled lend it their section layout before the plan is written.
-            self.knowledge.wiki_gate.sketch_domain_pages(
-                routing_candidates, domain_signal_names(review_findings.get("findings"))
+        if _p03_nothing_to_plan(run, review_findings):
+            # Nothing in the review can become a write, so the plan is empty whatever a planner
+            # would answer: the model is not asked for an empty plan.
+            plan_outcome = PlanOutcome(
+                planned_writes=[],
+                diagnostics=PlanDiagnostics(source=PLAN_SOURCE_SHORT_CIRCUIT),
             )
-        try:
-            plan_outcome = runner.plan_writes_detailed(
-                review_findings,
-                existing_rules,
-                max_write_set=max_ws,
-                default_doc_prefix=default_prefix,
-                existing_skills=existing_skills,
-                phase=resolved_phase,
-                routing_candidates=routing_candidates,
-            )
-        except PlanUnavailableError as exc:
-            # The configured planner produced nothing usable: fail the run, never swap in another planner.
-            self._trace_unavailable_plan(run, exc)
-            raise
+        else:
+            if routing_candidates is not None:
+                # The planner cannot fit rows into a table it has never seen: the domain pages the
+                # review signalled lend it their section layout before the plan is written.
+                self.knowledge.wiki_gate.sketch_domain_pages(
+                    routing_candidates, domain_signal_names(review_findings.get("findings"))
+                )
+            try:
+                plan_outcome = runner.plan_writes_detailed(
+                    review_findings,
+                    existing_rules,
+                    max_write_set=max_ws,
+                    default_doc_prefix=default_prefix,
+                    existing_skills=existing_skills,
+                    phase=resolved_phase,
+                    routing_candidates=routing_candidates,
+                )
+            except PlanUnavailableError as exc:
+                # The configured planner produced nothing usable: fail the run, never swap in another planner.
+                self._trace_unavailable_plan(run, exc)
+                raise
         planned_writes = plan_outcome.planned_writes
         plan_info = plan_outcome.diagnostics
         # A session the client hand-distilled had its knowledge written up by hand. The
@@ -971,19 +1003,42 @@ class PreApprovalStagesMixin:
             if taken_out_skipped
             else ""
         )
+        # The plan was not asked of a planner but read off an empty-handed review: the node
+        # says so, and claims no deduplication or routing that did not happen.
+        short_circuited = plan_info.source == PLAN_SOURCE_SHORT_CIRCUIT
         self._finish_node(
             run,
             "P03_ROUTE_PLAN",
             t0,
             summary=(
                 f"计划来源：{PLAN_SOURCE_LABELS.get(plan_info.source, plan_info.source)}；"
-                f"查重比对 {len(existing_rules)} 条规则与 {len(existing_skills)} 个技能，"
-                f"整理出 {len(planned_writes)} 项建议（含 {skill_plans} 项 Skill 封装/优化）"
-                f"{dropped_note}{unrouted_note}{capacity_note}{domain_note}{incident_note}{deferred_note}{governance_note}{taken_out_note}"
+                + (
+                    "审查未产出可写入的内容（值得沉淀的发现、可晋升观察、事件与重复流程均为空），写入计划为空"
+                    if short_circuited
+                    else f"查重比对 {len(existing_rules)} 条规则与 {len(existing_skills)} 个技能，"
+                    f"整理出 {len(planned_writes)} 项建议（含 {skill_plans} 项 Skill 封装/优化）"
+                    f"{dropped_note}{unrouted_note}{capacity_note}{domain_note}{incident_note}{deferred_note}{governance_note}{taken_out_note}"
+                )
             ),
             internal_checks=[
-                {"name": "规则与技能查重", "status": "PASS"},
-                {"name": "Skill 路由判定", "status": "PASS", "detail": {"skill_plans": skill_plans}},
+                *(
+                    [
+                        {
+                            "name": "零信号短路判定",
+                            "status": "PASS",
+                            "detail": {
+                                "review_source": review_findings.get("review_source"),
+                                "findings": len(review_findings.get("findings") or []),
+                                "planner_called": False,
+                            },
+                        }
+                    ]
+                    if short_circuited
+                    else [
+                        {"name": "规则与技能查重", "status": "PASS"},
+                        {"name": "Skill 路由判定", "status": "PASS", "detail": {"skill_plans": skill_plans}},
+                    ]
+                ),
                 {
                     "name": "单批数量上限校验",
                     "status": "PASS",

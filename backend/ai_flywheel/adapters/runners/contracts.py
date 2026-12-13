@@ -29,6 +29,9 @@ from ai_flywheel.models import (
 PLAN_SOURCE_MODEL = "model"
 PLAN_SOURCE_CLI = "cli"
 PLAN_SOURCE_HEURISTIC = "heuristic"
+# The plan of a batch the review gave nothing to write: empty by construction, so no planner
+# (and no model call) produced it.
+PLAN_SOURCE_SHORT_CIRCUIT = "short_circuit_empty"
 
 SUPPORTED_TARGET_KINDS = ("knowledge_doc", "flywheel_rule", "skill_improvement")
 

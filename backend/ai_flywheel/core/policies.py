@@ -451,6 +451,7 @@ class PolicyEngine:
         self._yaml_cache: dict[Path, tuple[int, int, dict[str, Any]]] = {}
         self._ui_overrides_cache: tuple[float, dict[str, dict[str, Any]]] | None = None
         self._ui_override_gen = 0
+        self._rendered_card_cache: dict[tuple[Any, ...], tuple[Any, str]] = {}
         # A web update is read-merge-write on one row: two requests for the same policy
         # must take turns, or the later write would drop the field the earlier one saved.
         self._write_lock = threading.Lock()
@@ -493,6 +494,38 @@ class PolicyEngine:
         with self._cache_lock:
             self._ui_override_gen += 1
             self._ui_overrides_cache = None
+            self._rendered_card_cache.clear()
+
+    def _policy_render_signature(self) -> tuple[Any, ...]:
+        """Lightweight signature of policy YAML files and UI override cache generation."""
+        dirs: list[Path] = [self.cfg.default_profile_path / "policies"]
+        if self.cfg.override_profile_path:
+            dirs.append(self.cfg.override_profile_path / "policies")
+            dirs.append(self.cfg.override_profile_path)
+        file_sigs: list[tuple[str, int, int]] = []
+        for directory in dirs:
+            if not directory.exists() or not directory.is_dir():
+                continue
+            for path in sorted(directory.glob("*.yaml")):
+                try:
+                    st = path.stat()
+                except OSError:
+                    continue
+                file_sigs.append((str(path), st.st_mtime_ns, st.st_size))
+        now = time.monotonic()
+        with self._cache_lock:
+            cached = self._ui_overrides_cache
+            if cached is not None and (now - cached[0]) < UI_OVERRIDE_CACHE_TTL_SECONDS:
+                ui_token: Any = (self._ui_override_gen, cached[0])
+            else:
+                ui_token = None
+        if ui_token is None:
+            # Refresh UI override cache once so consecutive renders hit the cache.
+            self._get_ui_overrides()
+            with self._cache_lock:
+                cached = self._ui_overrides_cache
+                ui_token = (self._ui_override_gen, cached[0] if cached is not None else -1.0)
+        return (tuple(file_sigs), ui_token)
 
     # ---------------- the site profile ----------------
 
@@ -951,25 +984,35 @@ class PolicyEngine:
         return "baseline"
 
     def render_anti_laziness_card(self, mode: str, *, include_baseline: bool = True) -> str:
+        cache_key = ("anti_laziness", mode, bool(include_baseline))
+        sig = self._policy_render_signature()
+        with self._cache_lock:
+            cached = self._rendered_card_cache.get(cache_key)
+            if cached is not None and cached[0] == sig:
+                return cached[1]
         policy = self.get_policy("anti_laziness") or {}
         if not policy.get("enabled", True):
-            return ""
-        lines: list[str] = []
-        if include_baseline:
-            baseline = policy.get("baseline", {})
-            if isinstance(baseline, dict) and baseline.get("enabled", True):
-                tag = baseline.get("tag", "[反偷懒·基线]")
-                rules = "；".join(_string_list(baseline.get("rules")))
-                if rules:
-                    lines.append(f"{tag} {rules}")
-        if mode == "execution":
-            execution = policy.get("execution", {})
-            if isinstance(execution, dict) and execution.get("enabled", True):
-                tag = execution.get("tag", "[反偷懒·执行]")
-                rules = "；".join(_string_list(execution.get("rules")))
-                if rules:
-                    lines.append(f"{tag} {rules}")
-        return "\n".join(lines)
+            rendered = ""
+        else:
+            lines: list[str] = []
+            if include_baseline:
+                baseline = policy.get("baseline", {})
+                if isinstance(baseline, dict) and baseline.get("enabled", True):
+                    tag = baseline.get("tag", "[反偷懒·基线]")
+                    rules = "；".join(_string_list(baseline.get("rules")))
+                    if rules:
+                        lines.append(f"{tag} {rules}")
+            if mode == "execution":
+                execution = policy.get("execution", {})
+                if isinstance(execution, dict) and execution.get("enabled", True):
+                    tag = execution.get("tag", "[反偷懒·执行]")
+                    rules = "；".join(_string_list(execution.get("rules")))
+                    if rules:
+                        lines.append(f"{tag} {rules}")
+            rendered = "\n".join(lines)
+        with self._cache_lock:
+            self._rendered_card_cache[cache_key] = (sig, rendered)
+        return rendered
 
     def render_user_preferences_card(self) -> str:
         """The three-dimension collaboration card: address, expression, thinking, red lines.
@@ -977,29 +1020,39 @@ class PolicyEngine:
         Every list is read defensively: a malformed value stored by an older build reads
         as an empty section instead of being joined character by character.
         """
+        cache_key = ("user_preferences",)
+        sig = self._policy_render_signature()
+        with self._cache_lock:
+            cached = self._rendered_card_cache.get(cache_key)
+            if cached is not None and cached[0] == sig:
+                return cached[1]
         prefs = self.get_policy("user_preferences") or {}
         if not prefs.get("enabled", True):
-            return ""
-        parts: list[str] = []
-        address = prefs.get("address_as")
-        if isinstance(address, str) and address.strip():
-            parts.append(f"[协作对象] 称呼：{address.strip()}")
-        styles = _string_list(prefs.get("expression_style"))
-        if styles:
-            parts.append("[表达偏好] " + "；".join(styles))
-        thinking = prefs.get("thinking_framework")
-        thinking_lines = (
-            [_render_thinking_entry(entry) for entry in thinking]
-            if isinstance(thinking, list)
-            else []
-        )
-        thinking_lines = [line for line in thinking_lines if line]
-        if thinking_lines:
-            parts.append("[思考判断] " + "；".join(thinking_lines))
-        redlines = _string_list(prefs.get("non_negotiables"))
-        if redlines:
-            parts.append("[协作红线] " + "；".join(redlines))
-        return "\n".join(parts)
+            rendered = ""
+        else:
+            parts: list[str] = []
+            address = prefs.get("address_as")
+            if isinstance(address, str) and address.strip():
+                parts.append(f"[协作对象] 称呼：{address.strip()}")
+            styles = _string_list(prefs.get("expression_style"))
+            if styles:
+                parts.append("[表达偏好] " + "；".join(styles))
+            thinking = prefs.get("thinking_framework")
+            thinking_lines = (
+                [_render_thinking_entry(entry) for entry in thinking]
+                if isinstance(thinking, list)
+                else []
+            )
+            thinking_lines = [line for line in thinking_lines if line]
+            if thinking_lines:
+                parts.append("[思考判断] " + "；".join(thinking_lines))
+            redlines = _string_list(prefs.get("non_negotiables"))
+            if redlines:
+                parts.append("[协作红线] " + "；".join(redlines))
+            rendered = "\n".join(parts)
+        with self._cache_lock:
+            self._rendered_card_cache[cache_key] = (sig, rendered)
+        return rendered
 
     def runtime_consumers(self, policy_id: str) -> list[str]:
         """The runtime modules that read this policy (empty when nothing does)."""

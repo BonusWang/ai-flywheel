@@ -777,3 +777,83 @@ def _build_p03_prompt(
         + "}]}\n\n"
         + json.dumps(payload, ensure_ascii=False)
     )
+
+
+# How each stage prompt opens. A stage prompt is the only text that is split for prefix
+# caching: the format-repair request, and anything else a runner sends, goes out as it came in.
+P02_STAGE_PROMPT_HEAD = "You are the P02 Review Worker of AI Flywheel.\n"
+P03_STAGE_PROMPT_HEAD = "You are the P03 Route & Write-Plan Worker of AI Flywheel.\n"
+_STAGE_PROMPT_HEADS = (P02_STAGE_PROMPT_HEAD, P03_STAGE_PROMPT_HEAD)
+
+# What stands in for the current date inside the cached instructions; the user message says
+# what the date is.
+TODAY_PLACEHOLDER = "<TODAY>"
+
+DEFAULT_WORKER_SYSTEM_PROMPT = (
+    "You are an AI Flywheel workflow worker. "
+    "Return strictly valid JSON with no markdown prose outside JSON."
+)
+
+
+def p03_has_writable_input(review_findings: dict[str, Any]) -> bool:
+    """Whether anything in a review can become a write plan item.
+
+    These are exactly the inputs `_build_p03_prompt` hands the planner: the findings it keeps,
+    the eligible promotions, the events and the repeated workflows. With none of them the plan
+    is empty whatever the planner is asked. A finding the prompt keeps is one whose `worthy`
+    is anything but `False`. An entry of a shape the prompt cannot read counts as input: the
+    planner is then shown what it was always shown, and refuses it the way it always did.
+    """
+    findings = review_findings.get("findings", [])
+    if not isinstance(findings, list) or any(
+        not isinstance(finding, dict) or finding.get("worthy", True) is not False for finding in findings
+    ):
+        return True
+    if review_findings.get("eligible_promotions") or review_findings.get("repeated_workflows"):
+        return True
+    events = review_findings.get("events")
+    if not events:
+        return False
+    return not isinstance(events, (list, tuple)) or any(isinstance(event, dict) for event in events)
+
+
+def split_prompt_for_prefix_cache(
+    prompt: str,
+    *,
+    base_system_prompt: str = DEFAULT_WORKER_SYSTEM_PROMPT,
+    today: str | None = None,
+) -> tuple[str, str] | None:
+    """Split a stage prompt into a cacheable ``system`` message and a per-batch ``user`` message.
+
+    Both stage prompts are instructions followed, after a blank line, by the batch's own JSON
+    input. The instructions change only when the product or the mounted Wiki does, so they go
+    into ``system`` behind the runner's own line: a prefix a gateway can serve from its cache
+    across batches. The input goes into ``user`` with nothing of the batch before it. The
+    current date is part of the P03 instructions (the path and the frontmatter of a new
+    document) and would move the prefix once a day: there it is replaced by `TODAY_PLACEHOLDER`,
+    and the user message opens with what the date is.
+
+    Returns ``None`` for any other text, a stage prompt included when its JSON does not read:
+    that is sent exactly as it came in.
+    """
+    if not prompt.startswith(_STAGE_PROMPT_HEADS):
+        return None
+    index = prompt.rfind("\n\n{")
+    if index == -1:
+        return None
+    instructions, payload_text = prompt[:index], prompt[index + 2 :]
+    try:
+        payload = json.loads(payload_text)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    date_header = ""
+    today_ymd = today if today is not None else shanghai_today_ymd()
+    if today_ymd and today_ymd in instructions:
+        instructions = instructions.replace(today_ymd, TODAY_PLACEHOLDER)
+        date_header = (
+            f"Today's date (Asia/Shanghai) is {today_ymd}. "
+            f"Where the instructions say {TODAY_PLACEHOLDER}, they mean this date.\n\n"
+        )
+    return f"{base_system_prompt}\n\n{instructions}", f"{date_header}{payload_text}"

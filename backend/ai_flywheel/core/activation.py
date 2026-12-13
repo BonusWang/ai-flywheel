@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -136,6 +137,14 @@ class ObservationPromotionError(ValueError):
         )
 
 
+#: How long the rules `match_rules` read may serve the calls that follow without going back
+#: to the store. A write made through this store drops them at once (`FlywheelDB.rules_generation`).
+#: A write made by another process on the same SQLite file — a stdio MCP server next to the
+#: serve process — is picked up within this bound, where a fresh read on every call picked it
+#: up at once.
+ACTIVE_RULES_CACHE_TTL_SECONDS = 5.0
+
+
 class ActivationEngine:
     """Context activation, skill probing, and two-tier rule revalidation lifecycle."""
 
@@ -150,40 +159,93 @@ class ActivationEngine:
         self.db = db
         self.fs_store = fs_store
         self.policies = policies
+        # What the Skill probe last read (signature -> parsed entries) and what `match_rules`
+        # last read (store generation, monotonic time, rules). Both are plain attributes: a
+        # reader that races a writer either sees the previous whole entry or the next one.
+        self._skills_cache: tuple[tuple[Any, ...], list[dict[str, Any]]] | None = None
+        self._active_rules_cache: tuple[int, float, list[RuleRecord]] | None = None
 
-    def probe_local_skills(self) -> list[dict[str, Any]]:
-        """Read-only filesystem probe for user-configured Skill directories (no registry state)."""
-        discovered: list[dict[str, Any]] = []
-        seen: set[str] = set()
+    def _skills_signature(self) -> tuple[tuple[Any, ...], list[Path]]:
+        """What decides whether the parsed Skills are still current, plus the files they come from.
+
+        The signature carries every configured directory and, for each, the `(mtime_ns, size)`
+        of the directory and of each `*/SKILL.md` under it. Reading and parsing a SKILL.md is
+        the expensive part of the probe; this only stats. A directory that does not exist is
+        part of the signature too, so one that appears is noticed.
+        """
+        signature: list[Any] = []
+        skill_files: list[Path] = []
         for raw_dir in self.cfg.capabilities.skills_dirs:
             root = self.cfg.resolve_path(raw_dir)
-            if not root.exists() or not root.is_dir():
+            try:
+                root_stat = root.stat()
+            except OSError:
+                signature.append((str(root), None))
                 continue
+            if not root.is_dir():
+                signature.append((str(root), None))
+                continue
+            files: list[tuple[str, int, int]] = []
             for skill_md in sorted(root.glob("*/SKILL.md")):
-                fm = parse_frontmatter_file(skill_md)
-                name = str(fm.get("name") or skill_md.parent.name)
-                if name in seen:
+                try:
+                    stat = skill_md.stat()
+                except OSError:
                     continue
-                seen.add(name)
-                discovered.append(
-                    {
-                        "name": name,
-                        "description": str(fm.get("description") or "").strip(),
-                        "path": str(skill_md),
-                    }
-                )
-        return discovered
+                files.append((str(skill_md), stat.st_mtime_ns, stat.st_size))
+                skill_files.append(skill_md)
+            signature.append((str(root), root_stat.st_mtime_ns, root_stat.st_size, tuple(files)))
+        return tuple(signature), skill_files
+
+    def probe_local_skills(self) -> list[dict[str, Any]]:
+        """Read-only filesystem probe for user-configured Skill directories (no registry state).
+
+        The SKILL.md files are read and parsed only when one of them, or the set of them,
+        changed since the last probe; an unchanged set answers from memory.
+        """
+        signature, skill_files = self._skills_signature()
+        cached = self._skills_cache
+        if cached is not None and cached[0] == signature:
+            return [dict(entry) for entry in cached[1]]
+        discovered: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for skill_md in skill_files:
+            fm = parse_frontmatter_file(skill_md)
+            name = str(fm.get("name") or skill_md.parent.name)
+            if name in seen:
+                continue
+            seen.add(name)
+            discovered.append(
+                {
+                    "name": name,
+                    "description": str(fm.get("description") or "").strip(),
+                    "path": str(skill_md),
+                }
+            )
+        self._skills_cache = (signature, discovered)
+        return [dict(entry) for entry in discovered]
+
+    def _active_rules(self) -> list[RuleRecord]:
+        """The rules in force, shared read-only between calls; `match_rules` copies what it returns."""
+        cached = self._active_rules_cache
+        if (
+            cached is not None
+            and cached[0] == self.db.rules_generation
+            and (time.monotonic() - cached[1]) < ACTIVE_RULES_CACHE_TTL_SECONDS
+        ):
+            return cached[2]
+        rules = self.db.list_active_rules()
+        # The generation is read after the rows: a write that landed while they were read
+        # moves it, and the next call reads again instead of serving rows older than that write.
+        self._active_rules_cache = (self.db.rules_generation, time.monotonic(), rules)
+        return rules
 
     def match_rules(self, task: str, project: str = "generic") -> list[RuleRecord]:
         """Match active rules (`unverified_active` and `verified_active`) against task text."""
         lower_task = task.lower()
         lower_proj = (project or "generic").lower()
-        active_statuses = {RuleStatus.UNVERIFIED_ACTIVE, RuleStatus.VERIFIED_ACTIVE}
         scored: list[tuple[int, RuleRecord]] = []
 
-        for rule in self.db.list_rules():
-            if rule.status not in active_statuses:
-                continue
+        for rule in self._active_rules():
             rule_projects = [p.lower() for p in rule.projects]
             if lower_proj != "generic" and "generic" not in rule_projects and lower_proj not in rule_projects:
                 continue
@@ -204,7 +266,8 @@ class ActivationEngine:
                 scored.append((score, rule))
 
         scored.sort(key=lambda x: x[0], reverse=True)
-        return [r for _, r in scored[:5]]
+        # The cached rules are shared: a caller gets its own copies and may change them.
+        return [rule.model_copy(deep=True) for _, rule in scored[:5]]
 
     def suggest_skills(self, task: str, matched_rules: list[RuleRecord]) -> list[dict[str, Any]]:
         skills = self.probe_local_skills()
@@ -235,29 +298,22 @@ class ActivationEngine:
         prefs_card = self.policies.render_user_preferences_card()
         prefs_hash = canonical_hash({"user_preferences_card": prefs_card})[:16]
         session_key = f"{req.client}:{req.session_id}" if req.session_id else ""
-        history = self.db.list_session_preflight_history(session_key) if session_key else []
-        prior_modes = {str(entry.get("anti_laziness_mode") or "") for entry in history}
-        prior_rule_ids = {
-            rid for entry in history for rid in (entry.get("matched_rule_ids") or [])
-        }
-        # The card the session was told *last*: read from the newest receipt that carries
-        # one, with no page limit. Comparing with "every card it was ever told" would
-        # stay silent after an A → B change, and then miss A → B → A.
-        last_prefs_hash = (
-            str((self.db.get_latest_preflight_preferences(session_key) or {}).get("user_preferences_hash") or "")
-            if session_key
-            else ""
-        )
+        # What the session's earlier receipts say (the modes and rules it was already
+        # injected, the preferences card it was told last, the knowledge it was pushed):
+        # one read of the session's receipts answers all three. Without a session id it
+        # is the empty state.
+        session_state = self.db.get_session_preflight_state(session_key)
+        has_history = session_state.has_history
+        prior_modes = session_state.prior_modes
+        prior_rule_ids = session_state.prior_rule_ids
+        last_prefs_hash = session_state.last_prefs_hash
+        already_surfaced = set(session_state.already_surfaced)
         matched_rules = self.match_rules(req.task, req.project)
-        for rule in matched_rules:
-            self.db.increment_rule_hit(rule.rule_id)
+        # One transaction counts every hit; the returned records carry the counted value, so
+        # no rule is read back. The timestamp is "" (nothing counted) when no rule matched.
+        hit_now = self.db.increment_rule_hits([rule.rule_id for rule in matched_rules])
         suggested_skills = self.suggest_skills(req.task, matched_rules)
         knowledge_silenced = not extract_preflight_signal_terms(req.task)
-        already_surfaced = (
-            set(self.db.list_session_preflight_knowledge_pointers(session_key))
-            if session_key
-            else set()
-        )
         knowledge_hits = self.db.search_knowledge_fts(
             req.task,
             limit=4,
@@ -266,7 +322,13 @@ class ActivationEngine:
             project=req.project,
         )
         open_dissents = self.db.get_open_dissents_by_targets([r.rule_id for r in matched_rules])
-        freshness_map = self.db.get_knowledge_freshness_map([str(h.get("doc_path", "")) for h in knowledge_hits])
+        # An empty path list would read every card metric there is; with no hit there is
+        # nothing to look up.
+        freshness_map = (
+            self.db.get_knowledge_freshness_map([str(h.get("doc_path", "")) for h in knowledge_hits])
+            if knowledge_hits
+            else {}
+        )
 
         # Enrich knowledge hits with freshness status & demote expired cards behind fresh ones
         for hit in knowledge_hits:
@@ -279,7 +341,7 @@ class ActivationEngine:
         knowledge_hits.sort(key=lambda h: 1 if h.get("is_expired") else 0)
 
         # ---- incremental injection: what this turn's compact context still owes the session
-        is_continuation = bool(history)
+        is_continuation = has_history
         compact_policy_card = policy_card
         compact_prefs_card = prefs_card
         if is_continuation:
@@ -384,8 +446,18 @@ class ActivationEngine:
             receipt_payload["created_at"],
         )
 
-        # Refresh rule records with incremented hit counts
-        refreshed_rules = [self.db.get_rule(r.rule_id) or r for r in matched_rules]
+        # The records as the count above left them: one hit more, stamped with the same time.
+        # Read off the matched records instead of the store, so no rule is fetched again.
+        refreshed_rules = (
+            [
+                rule.model_copy(
+                    update={"hit_count": rule.hit_count + 1, "last_hit_at": hit_now, "updated_at": hit_now}
+                )
+                for rule in matched_rules
+            ]
+            if hit_now
+            else matched_rules
+        )
         return PreflightResponse(
             receipt_id=receipt_id,
             receipt_hash=receipt_hash,

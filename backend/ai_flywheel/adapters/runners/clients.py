@@ -15,6 +15,7 @@ import contextvars
 import json
 import logging
 import subprocess
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -49,6 +50,7 @@ from ai_flywheel.adapters.runners.prompts import (
     _build_p02_prompt,
     _build_p03_prompt,
     _existing_skill_sections,
+    split_prompt_for_prefix_cache,
 )
 from ai_flywheel.adapters.wiki.router import RoutingCandidates
 from ai_flywheel.config import ApiRunnerConfig, FlywheelConfig
@@ -60,6 +62,30 @@ logger = logging.getLogger(__name__)
 # The two stages that call a model; their names also head their cache file names.
 P02_STAGE = "p02_review"
 P03_STAGE = "p03_plan"
+
+# The `(endpoint, model)` pairs known not to take `response_format={"type":"json_object"}`,
+# as this process found out. Under `json_mode = auto` the parameter is left out for a pair in
+# here from then on, so each is asked about it once.
+_NO_JSON_MODE_TARGETS: set[tuple[str, str]] = set()
+# The statuses an endpoint answers with when it does not take a parameter.
+_JSON_MODE_REJECTED_STATUSES = (400, 422)
+# The real `httpx.post`. A test replaces `httpx.post` with a stand-in for the gateway; that
+# stand-in is called exactly as `httpx.post` was, and only the real function is replaced by
+# the runner's own client.
+_ORIGINAL_HTTPX_POST = httpx.post
+
+
+def _names_json_mode(response: httpx.Response) -> bool:
+    """Whether an error response says itself that `response_format` / `json_object` is the problem.
+
+    Only the parameter's name is looked for, and nothing of the body is kept: an error body
+    can echo the request, and with it the batch.
+    """
+    try:
+        text = (response.text or "").lower()
+    except Exception:
+        return False
+    return "response_format" in text or "json_object" in text
 
 
 def _write_reply_cache(cache_file: Path, parsed: Any) -> bool:
@@ -437,6 +463,37 @@ class OpenAICompatibleRunner(_CachedModelRunner):
         self._stage_params: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
             "flywheel_stage_params", default=None
         )
+        # One HTTP client for the runner's life, so two calls near each other reuse their
+        # connection instead of each opening its own. Made on the first real call.
+        self._http_client: httpx.Client | None = None
+        self._http_client_lock = threading.Lock()
+
+    def _get_http_client(self) -> httpx.Client:
+        with self._http_client_lock:
+            if self._http_client is None or self._http_client.is_closed:
+                self._http_client = httpx.Client()
+            return self._http_client
+
+    def _drop_http_client(self) -> None:
+        """Close the client and forget it, so the next call opens its connections anew."""
+        with self._http_client_lock:
+            client, self._http_client = self._http_client, None
+        if client is not None:
+            client.close()
+
+    def _post(
+        self, endpoint: str, headers: dict[str, str], body: dict[str, Any], timeout: float
+    ) -> httpx.Response:
+        """Send one request to the gateway."""
+        if httpx.post is not _ORIGINAL_HTTPX_POST:
+            return httpx.post(endpoint, headers=headers, json=body, timeout=timeout)
+        try:
+            return self._get_http_client().post(endpoint, headers=headers, json=body, timeout=timeout)
+        except httpx.RemoteProtocolError:
+            # The server closed a connection that was kept open for reuse. The pool is dropped
+            # so that a retry does not land on it again.
+            self._drop_http_client()
+            raise
 
     @property
     def _last_call_telemetry(self) -> dict[str, Any]:
@@ -492,8 +549,10 @@ class OpenAICompatibleRunner(_CachedModelRunner):
         """One chat completion call.
 
         A transport failure (timeout, connection error) is retried at once, without backoff: a
-        timeout is not rate limiting. An HTTP error is never retried. The signature and the
-        return type stay as they are, so a sandbox replay can replace this method with a stub.
+        timeout is not rate limiting. An HTTP error is never retried, with one exception: under
+        `json_mode = auto` a 400 or 422 is asked once more without `response_format`, in case
+        the endpoint does not know it. The signature and the return type stay as they are, so a
+        sandbox replay can replace this method with a stub.
         """
         api_cfg = self.cfg.runner.api
         endpoint = api_cfg.base_url.rstrip("/")
@@ -510,17 +569,34 @@ class OpenAICompatibleRunner(_CachedModelRunner):
         stage_params = self._stage_params.get()
         if stage_params is not None and (stage_params[0] or "").strip():
             model, effort = stage_params[0], (stage_params[1] or "").strip()
+        messages: list[dict[str, str]] = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ]
+        # A stage prompt goes out as a `system` message that holds the instructions, the same
+        # from batch to batch, and a `user` message that holds the batch's own input: a gateway
+        # that caches prompt prefixes can answer the first part from its cache. Any other text
+        # is sent exactly as it came in.
+        split = split_prompt_for_prefix_cache(prompt, base_system_prompt=system_prompt)
+        if split is not None:
+            messages = [
+                {"role": "system", "content": split[0]},
+                {"role": "user", "content": split[1]},
+            ]
         body: dict[str, Any] = {
             "model": model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": prompt},
-            ],
+            "messages": messages,
             "temperature": 0.1,
         }
         # An empty reasoning effort is omitted: not every OpenAI-compatible endpoint knows it.
         if effort:
             body["reasoning_effort"] = effort
+        json_mode = api_cfg.json_mode
+        json_mode_target = (endpoint, model)
+        if json_mode == "json_object" or (
+            json_mode == "auto" and json_mode_target not in _NO_JSON_MODE_TARGETS
+        ):
+            body["response_format"] = {"type": "json_object"}
 
         telemetry: dict[str, Any] = {
             "attempts": 0,
@@ -530,28 +606,61 @@ class OpenAICompatibleRunner(_CachedModelRunner):
             "reasoning_effort": effort or None,
             "served_model": None,
             "prompt_tokens": None,
+            # The input tokens the gateway served from its prompt cache, when it says so.
+            "cached_tokens": None,
             "completion_tokens": None,
             "reasoning_tokens": None,
+            # True when the endpoint did not take `response_format` and the call went through
+            # without it.
+            "json_mode_downgraded": False,
         }
         self._call_telemetry.set(telemetry)
         started = time.perf_counter()
-        max_attempts = 1 + max(0, int(api_cfg.transport_retries or 0))
+        transport_retries = max(0, int(api_cfg.transport_retries or 0))
+        # Requests sent, and the ones among them that failed on the transport. A request the
+        # endpoint rejected over `response_format` counts as sent, and as no transport failure:
+        # it does not use up a retry.
         attempts = 0
+        transport_failures = 0
+        json_mode_retried = False
+        # The retry without `response_format` went out on a 400 whose body did not name the
+        # parameter: the endpoint is remembered only if that retry does get through without it.
+        json_mode_unconfirmed = False
         while True:
             attempts += 1
             telemetry["attempts"] = attempts
             try:
-                resp = httpx.post(endpoint, headers=headers, json=body, timeout=api_cfg.timeout_seconds)
+                resp = self._post(endpoint, headers, body, api_cfg.timeout_seconds)
                 resp.raise_for_status()
+                if json_mode_unconfirmed:
+                    _NO_JSON_MODE_TARGETS.add(json_mode_target)
                 break
             except httpx.HTTPStatusError as exc:
+                status_code = exc.response.status_code
+                if (
+                    json_mode == "auto"
+                    and not json_mode_retried
+                    and "response_format" in body
+                    and status_code in _JSON_MODE_REJECTED_STATUSES
+                ):
+                    # Perhaps the endpoint does not know `response_format`: ask once more
+                    # without it. When the error names the parameter that is certain, and the
+                    # endpoint is remembered for the life of the process.
+                    json_mode_retried = True
+                    json_mode_unconfirmed = not _names_json_mode(exc.response)
+                    if not json_mode_unconfirmed:
+                        _NO_JSON_MODE_TARGETS.add(json_mode_target)
+                    body.pop("response_format")
+                    telemetry["json_mode_downgraded"] = True
+                    continue
                 telemetry["duration_ms"] = int((time.perf_counter() - started) * 1000)
                 # Sanitized on purpose: the status code is actionable, the request URL and
                 # its query are not, and they can carry a deployment's private host names.
-                raise RuntimeError(f"Model API returned HTTP {exc.response.status_code}") from None
-            except (httpx.TimeoutException, httpx.ConnectError):
+                raise RuntimeError(f"Model API returned HTTP {status_code}") from None
+            except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError):
+                transport_failures += 1
                 telemetry["duration_ms"] = int((time.perf_counter() - started) * 1000)
-                if attempts >= max_attempts:
+                if transport_failures > transport_retries:
                     raise
         telemetry["duration_ms"] = int((time.perf_counter() - started) * 1000)
         data = resp.json()
@@ -560,6 +669,15 @@ class OpenAICompatibleRunner(_CachedModelRunner):
             usage = data.get("usage")
             if isinstance(usage, dict):
                 telemetry["prompt_tokens"] = _as_int(usage.get("prompt_tokens"))
+                prompt_details = usage.get("prompt_tokens_details")
+                cached = (
+                    _as_int(prompt_details.get("cached_tokens"))
+                    if isinstance(prompt_details, dict)
+                    else None
+                )
+                if cached is None:
+                    cached = _as_int(usage.get("prompt_cache_hit_tokens"))
+                telemetry["cached_tokens"] = cached
                 telemetry["completion_tokens"] = _as_int(usage.get("completion_tokens"))
                 details = usage.get("completion_tokens_details")
                 reasoning = _as_int(details.get("reasoning_tokens")) if isinstance(details, dict) else None
@@ -664,7 +782,7 @@ class OpenAICompatibleRunner(_CachedModelRunner):
         try:
             with self._stage_call(stage):
                 raw_text = self._call_chat_completion(prompt, sys_prompt)
-        except (httpx.TimeoutException, httpx.ConnectError) as exc:
+        except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError) as exc:
             # The transport failure is described without naming the gateway; the node keeps it.
             raise self._model_call_error(stage, exc) from None
         if reply_trace is not None:

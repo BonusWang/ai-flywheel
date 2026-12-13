@@ -278,8 +278,10 @@ class _RoutingGateway:
 
     def __call__(self, url: str, headers: Any = None, json: Any = None, timeout: Any = None) -> _FakeResponse:
         self.calls.append({"url": url, "body": json})
-        prompt = (json or {}).get("messages", [{}])[-1].get("content", "")
-        text = _P02_REVIEW if prompt.startswith("You are the P02 Review Worker") else _P03_PLAN
+        # A stage's instructions travel in the system message and its batch in the user message.
+        messages = (json or {}).get("messages") or [{}]
+        prompt = messages[0].get("content", "") + messages[-1].get("content", "")
+        text = _P02_REVIEW if "You are the P02 Review Worker" in prompt else _P03_PLAN
         return _FakeResponse(
             _reply(
                 text,

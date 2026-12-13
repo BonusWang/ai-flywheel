@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
@@ -275,6 +275,9 @@ class ApiRunnerConfig(BaseModel):
     review_reasoning_effort: str = ""
     plan_model: str = ""
     plan_reasoning_effort: str = ""
+    # Structured JSON output mode: "auto" sends response_format={"type":"json_object"} and
+    # falls back once per endpoint on HTTP 400/422; "json_object" always sends it; "off" omits it.
+    json_mode: Literal["auto", "json_object", "off"] = "auto"
 
 
 class RunnerConfig(BaseModel):

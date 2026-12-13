@@ -13,6 +13,7 @@ from ai_flywheel.adapters.runners import (
     PLAN_SOURCE_CLI,
     PLAN_SOURCE_HEURISTIC,
     PLAN_SOURCE_MODEL,
+    PLAN_SOURCE_SHORT_CIRCUIT,
     REVIEW_SOURCE_CLI,
     REVIEW_SOURCE_HEURISTIC,
     REVIEW_SOURCE_MODEL,
@@ -20,11 +21,13 @@ from ai_flywheel.adapters.runners import (
 )
 from ai_flywheel.core.approval_channel import ApprovalBusyError
 
-# How the P03 node names the planner that produced the write plan.
+# How the P03 node names what produced the write plan: a planner, or no planner at all
+# when the review held nothing a write could come from.
 PLAN_SOURCE_LABELS = {
     PLAN_SOURCE_MODEL: "API 模型",
     PLAN_SOURCE_CLI: "本地 CLI",
     PLAN_SOURCE_HEURISTIC: "本地启发式计划器",
+    PLAN_SOURCE_SHORT_CIRCUIT: "零信号短路（未调用计划器）",
 }
 
 # How the P02 node names the reviewer that reviewed the sessions.

@@ -7,6 +7,7 @@ both mixins compose into :class:`ai_flywheel.adapters.knowledge.KnowledgeSinkAda
 """
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -29,9 +30,21 @@ from ai_flywheel.storage.fs_store import file_sha256
 FTS_PARTITION_IDS = {"entities", "topics", "sources", "comparisons", "synthesis", "projects"}
 EXCLUDED_STATUSES = {"archived", "deprecated", "retired", "snapshot", "placeholder", "process_data"}
 
+# A document, or a freshness-ledger row, in one of these states is out of the default search
+# surface until the document is verified again later than the row says.
+RETIRED_DOC_STATUSES = frozenset({"archived", "superseded"})
+
 
 class KnowledgeIndexMixin:
     """Schema-aware indexing, listing, reading, and FTS synchronization."""
+
+    # What the last `sync_fts_index` left, per candidate file (its signature, whether its row is
+    # in the index and the fields the ledger was told about it), and the Wiki-schema signature
+    # that sync ran under. Both live in memory: a new process starts with a full rebuild. One
+    # sync at a time per process, because the snapshot and the index are written as a unit.
+    _fts_snapshot: dict[str, Any] | None = None
+    _fts_schema_sig: tuple[bool, int, int] | None = None
+    _fts_sync_lock = threading.RLock()
 
     # ---------------- schema-aware indexing surface ----------------
 
@@ -148,6 +161,60 @@ class KnowledgeIndexMixin:
             return tags.strip()
         return ""
 
+    def _build_search_doc(
+        self,
+        md: Path,
+        rel: str,
+        schema: dict[str, Any] | None,
+        alias_map: dict[str, Any],
+        projects_root_rel: str,
+    ) -> dict[str, str] | None:
+        try:
+            text = md.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return None
+        if schema is not None:
+            parsed = self._parse_page(text)
+            if parsed is None:
+                return None
+        else:
+            parsed = self._parse_page_lenient(text)
+        fm = parsed["frontmatter"]
+        body = parsed["body"]
+        page_type = parsed["page_type"]
+        if page_type in alias_map:
+            page_type = str(alias_map[page_type])
+        title = self._title(fm, body, md.stem)
+        description = str(fm.get("description") or "").strip()
+        tags_text = self._tags_text(fm)
+        body_text = body[:20000]
+        project_id = str(fm.get("project_id") or "").strip()
+        if not project_id and projects_root_rel and rel.startswith(projects_root_rel + "/"):
+            root_parts = projects_root_rel.split("/")
+            parts = rel.split("/")
+            if len(parts) > len(root_parts):
+                project_id = parts[len(root_parts)]
+        tags_value = tags_text or rel.split("/")[0]
+        return {
+            "doc_path": rel,
+            "title": title,
+            "description": description,
+            "body": body_text,
+            "title_index": build_knowledge_search_text(title),
+            "description_index": build_knowledge_search_text(description),
+            "body_index": build_knowledge_search_text(body_text),
+            "tags_index": build_knowledge_search_text(tags_value),
+            "title_raw": title,
+            "description_raw": description,
+            "tags_raw": tags_value,
+            "project_id": project_id,
+            "page_type": page_type,
+            "status": str(fm.get("status") or "").strip(),
+            "freshness_tier": str(fm.get("freshness_tier") or "").strip(),
+            "last_verified": str(fm.get("last_verified") or "").strip(),
+            "valid_until": str(fm.get("valid_until") or "").strip(),
+        }
+
     def _search_documents(self, limit: int | None = None) -> tuple[list[dict[str, str]], int]:
         schema = self._load_schema()
         alias_map = {}
@@ -159,55 +226,11 @@ class KnowledgeIndexMixin:
         docs: list[dict[str, str]] = []
         skipped = 0
         for md, rel in self._iter_candidate_files():
-            try:
-                text = md.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
+            doc = self._build_search_doc(md, rel, schema, alias_map, projects_root_rel)
+            if doc is None:
                 skipped += 1
                 continue
-            if schema is not None:
-                parsed = self._parse_page(text)
-                if parsed is None:
-                    skipped += 1
-                    continue
-            else:
-                parsed = self._parse_page_lenient(text)
-            fm = parsed["frontmatter"]
-            body = parsed["body"]
-            page_type = parsed["page_type"]
-            if page_type in alias_map:
-                page_type = str(alias_map[page_type])
-            title = self._title(fm, body, md.stem)
-            description = str(fm.get("description") or "").strip()
-            tags_text = self._tags_text(fm)
-            body_text = body[:20000]
-            project_id = str(fm.get("project_id") or "").strip()
-            if not project_id and projects_root_rel and rel.startswith(projects_root_rel + "/"):
-                root_parts = projects_root_rel.split("/")
-                parts = rel.split("/")
-                if len(parts) > len(root_parts):
-                    project_id = parts[len(root_parts)]
-            tags_value = tags_text or rel.split("/")[0]
-            docs.append(
-                {
-                    "doc_path": rel,
-                    "title": title,
-                    "description": description,
-                    "body": body_text,
-                    "title_index": build_knowledge_search_text(title),
-                    "description_index": build_knowledge_search_text(description),
-                    "body_index": build_knowledge_search_text(body_text),
-                    "tags_index": build_knowledge_search_text(tags_value),
-                    "title_raw": title,
-                    "description_raw": description,
-                    "tags_raw": tags_value,
-                    "project_id": project_id,
-                    "page_type": page_type,
-                    "status": str(fm.get("status") or "").strip(),
-                    "freshness_tier": str(fm.get("freshness_tier") or "").strip(),
-                    "last_verified": str(fm.get("last_verified") or "").strip(),
-                    "valid_until": str(fm.get("valid_until") or "").strip(),
-                }
-            )
+            docs.append(doc)
             if limit is not None and len(docs) >= limit:
                 break
         return docs, skipped
@@ -266,31 +289,91 @@ class KnowledgeIndexMixin:
             "sha256": file_sha256(target),
         }
 
+    def _schema_signature(self) -> tuple[bool, int, int]:
+        try:
+            st = self.schema_path.stat()
+            return (True, st.st_mtime_ns, st.st_size)
+        except OSError:
+            return (False, 0, 0)
+
+    @staticmethod
+    def _doc_freshness_fields(doc: dict[str, Any]) -> tuple[str, str, str, str]:
+        """What the ledger is told about a document: its status and its three dates."""
+        return (
+            str(doc.get("status") or "").strip().lower(),
+            doc.get("freshness_tier") or "",
+            doc.get("last_verified") or "",
+            doc.get("valid_until") or "",
+        )
+
+    def _retired_file_fields(self, md: Path) -> tuple[bool, tuple[str, str, str, str] | None]:
+        """``(readable, fields)`` for a candidate file that is not a search document.
+
+        The search surface leaves out every page the schema keeps from it. The archived and
+        superseded ones among them are still read leniently, so the ledger can retire them;
+        ``fields`` is ``None`` for a page that is neither. ``readable`` is False for a file that
+        could not be read at all, which says nothing about what is in it.
+        """
+        try:
+            text = md.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return False, None
+        fm = self._parse_page_lenient(text).get("frontmatter") or {}
+        doc_status = str(fm.get("status") or "").strip().lower()
+        if doc_status not in RETIRED_DOC_STATUSES:
+            return True, None
+        return True, (
+            doc_status,
+            str(fm.get("freshness_tier") or "").strip(),
+            str(fm.get("last_verified") or "").strip(),
+            str(fm.get("valid_until") or "").strip(),
+        )
+
     def sync_fts_index(self) -> int:
-        docs, _skipped = self._search_documents()
+        """Bring ``knowledge_fts`` in line with the knowledge base; returns how many documents it holds.
+
+        The first sync of a process reads every candidate file and rebuilds the table, and so
+        does any sync after the Wiki schema changed or after the table stopped matching what this
+        process last wrote into it. Every other sync stats the files instead of reading them: only
+        the ones added, changed or gone, and the ones whose ledger row moved, are read again, and
+        only their rows are replaced. The freshness ledger is still walked in full each time,
+        because a document's dates move with the calendar whether or not its file changed.
+        """
+        with self._fts_sync_lock:
+            return self._sync_fts_index()
+
+    def _sync_fts_index(self) -> int:
+        schema_sig = self._schema_signature()
         existing_map = self.db.get_knowledge_freshness_map()
+
+        def _freshness_token(rel: str) -> str:
+            """The part of a document's ledger row that decides whether it is indexed."""
+            prev = existing_map.get(rel)
+            if not prev:
+                return ""
+            state = str(prev.get("freshness_state") or "")
+            verified = str(prev.get("last_verified_at") or "")
+            return state + "|" + verified
 
         def _should_index_in_fts(doc: dict[str, Any]) -> bool:
             doc_status = str(doc.get("status") or "").strip().lower()
-            if doc_status in {"archived", "superseded"}:
+            if doc_status in RETIRED_DOC_STATUSES:
                 return False
             prev = existing_map.get(doc["doc_path"])
-            if prev and prev.get("freshness_state") in {"archived", "superseded"}:
+            if prev and prev.get("freshness_state") in RETIRED_DOC_STATUSES:
                 last_v = str(doc.get("last_verified") or "").strip()
                 if not (last_v and last_v > str(prev.get("last_verified_at") or "")):
                     return False
             return True
 
-        fts_docs = [d for d in docs if _should_index_in_fts(d)]
-        count = self.db.rebuild_knowledge_fts(fts_docs)
-        synced_paths: set[str] = set()
+        # The ledger rows this sync decides on. They are written together once everything is decided.
+        pending_rows: list[tuple[str, str, str, str, str]] = []
 
         def _sync_freshness_entry(
             rel: str, doc_status: str, tier: str, last_v: str, valid_u: str
         ) -> None:
-            synced_paths.add(rel)
             prev = existing_map.get(rel)
-            if doc_status in {"archived", "superseded"}:
+            if doc_status in RETIRED_DOC_STATUSES:
                 if not (tier or last_v or valid_u or prev):
                     return
                 if not prev or prev.get("freshness_state") != doc_status:
@@ -303,19 +386,20 @@ class KnowledgeIndexMixin:
                         or (prev.get("valid_until") if prev else "")
                         or compute_valid_until(effective_tier, effective_v)
                     )
-                    self.db.upsert_knowledge_freshness(
-                        rel,
-                        freshness_tier=effective_tier,
-                        last_verified_at=effective_v,
-                        valid_until=effective_u,
-                        freshness_state=doc_status,
-                    )
+                    pending_rows.append((rel, effective_tier, effective_v, effective_u, doc_status))
+                    existing_map[rel] = {
+                        **(prev or {}),
+                        "freshness_tier": effective_tier,
+                        "last_verified_at": effective_v,
+                        "valid_until": effective_u,
+                        "freshness_state": doc_status,
+                    }
                 return
 
             if not (tier or last_v or valid_u):
                 return
 
-            if prev and prev.get("freshness_state") in {"archived", "superseded"}:
+            if prev and prev.get("freshness_state") in RETIRED_DOC_STATUSES:
                 if not (last_v and last_v > str(prev.get("last_verified_at") or "")):
                     return
 
@@ -325,42 +409,110 @@ class KnowledgeIndexMixin:
             effective_tier = tier if tier in {"volatile", "evolving", "evergreen"} else "evolving"
             effective_v = last_v or shanghai_today_ymd()
             effective_u = valid_u or compute_valid_until(effective_tier, effective_v)
-            self.db.upsert_knowledge_freshness(
-                rel,
-                freshness_tier=effective_tier,
-                last_verified_at=effective_v,
-                valid_until=effective_u,
-                freshness_state="fresh",
-            )
+            pending_rows.append((rel, effective_tier, effective_v, effective_u, "fresh"))
+            existing_map[rel] = {
+                **(prev or {}),
+                "freshness_tier": effective_tier,
+                "last_verified_at": effective_v,
+                "valid_until": effective_u,
+                "freshness_state": "fresh",
+            }
 
-        for doc in docs:
-            _sync_freshness_entry(
-                doc["doc_path"],
-                str(doc.get("status") or "").strip().lower(),
-                doc.get("freshness_tier") or "",
-                doc.get("last_verified") or "",
-                doc.get("valid_until") or "",
-            )
-
-        # In schema-governed Wikis, `_search_documents` excludes `status: archived`
-        # from `knowledge_fts`; still inspect those skipped files leniently so
-        # `knowledge_card_metrics` retires them cleanly without indexing them.
+        # Every candidate file by stat() alone: this is what tells additions, changes and
+        # deletions apart without reading a page.
+        current_files: dict[str, tuple[Path, int, int]] = {}
         for md, rel in self._iter_candidate_files():
-            if rel in synced_paths:
-                continue
             try:
-                text = md.read_text(encoding="utf-8", errors="ignore")
+                st = md.stat()
             except OSError:
                 continue
-            fm = self._parse_page_lenient(text).get("frontmatter") or {}
-            doc_status = str(fm.get("status") or "").strip().lower()
-            if doc_status not in {"archived", "superseded"}:
-                continue
-            _sync_freshness_entry(
-                rel,
-                doc_status,
-                str(fm.get("freshness_tier") or "").strip(),
-                str(fm.get("last_verified") or "").strip(),
-                str(fm.get("valid_until") or "").strip(),
-            )
-        return count
+            current_files[rel] = (md, st.st_mtime_ns, st.st_size)
+
+        previous = self._fts_snapshot
+        incremental = (
+            previous is not None
+            and self._fts_schema_sig == schema_sig
+            # The table holds what the last sync left. When it does not (it was replaced or
+            # rebuilt underneath this process), the snapshot says nothing and is not trusted.
+            and self.db.count_knowledge_fts() == sum(1 for entry in previous.values() if entry[1])
+        )
+        # Per file, while the sync runs: whether its row is in the table and its ledger fields.
+        # (The snapshot kept between syncs puts the file's signature in front of this pair.)
+        snapshot: dict[str, Any] = {}
+
+        if not incremental:
+            docs, _skipped = self._search_documents()
+            fts_docs = [d for d in docs if _should_index_in_fts(d)]
+            indexed_paths = {d["doc_path"] for d in fts_docs}
+            self.db.rebuild_knowledge_fts(fts_docs)
+            for doc in docs:
+                fields = self._doc_freshness_fields(doc)
+                _sync_freshness_entry(doc["doc_path"], *fields)
+                snapshot[doc["doc_path"]] = (doc["doc_path"] in indexed_paths, fields)
+            # A page the schema keeps from the search surface is not among the documents above.
+            # The archived and superseded ones are still read leniently, so the ledger retires
+            # them; the rest are left as they are.
+            for rel, (md, _mtime_ns, _size) in current_files.items():
+                if rel in snapshot:
+                    continue
+                readable, fields = self._retired_file_fields(md)
+                if readable:
+                    if fields is not None:
+                        _sync_freshness_entry(rel, *fields)
+                    snapshot[rel] = (False, fields)
+        else:
+            schema = self._load_schema()
+            alias_map = (schema["content_contract"].get("legacy_type_aliases") or {}) if schema is not None else {}
+            projects_root_rel = self.schema_loader.projects_root_rel(schema) if schema is not None else ""
+            upserts: list[dict[str, str]] = []
+            deletes: list[str] = []
+            for rel, (md, mtime_ns, size) in current_files.items():
+                seen = previous.get(rel)
+                if seen is not None and seen[0] == (mtime_ns, size, _freshness_token(rel)):
+                    # An unchanged file whose ledger row did not move: it is neither read again
+                    # nor re-indexed, only stamped in the ledger as on any other pass.
+                    snapshot[rel] = (seen[1], seen[2])
+                    if seen[2] is not None:
+                        _sync_freshness_entry(rel, *seen[2])
+                    continue
+                # Added, changed, or its ledger row moved since it was last read.
+                was_indexed = bool(seen and seen[1])
+                doc = self._build_search_doc(md, rel, schema, alias_map, projects_root_rel)
+                if doc is not None:
+                    fields = self._doc_freshness_fields(doc)
+                    indexed = _should_index_in_fts(doc)
+                    _sync_freshness_entry(rel, *fields)
+                    if indexed:
+                        upserts.append(doc)
+                    elif was_indexed:
+                        deletes.append(rel)
+                    snapshot[rel] = (indexed, fields)
+                    continue
+                readable, fields = self._retired_file_fields(md)
+                if was_indexed:
+                    deletes.append(rel)
+                if not readable:
+                    # Not readable right now (a writer may hold it): its row goes, as it would in
+                    # a full rebuild, and the file is left out so that the next sync reads it again.
+                    continue
+                if fields is not None:
+                    _sync_freshness_entry(rel, *fields)
+                snapshot[rel] = (False, fields)
+            for rel, seen in previous.items():
+                if rel not in current_files and seen[1]:
+                    deletes.append(rel)
+            if upserts or deletes:
+                self.db.update_knowledge_fts_incremental(upserts, deletes)
+
+        if pending_rows:
+            self.db.upsert_knowledge_freshness_many(pending_rows)
+        # Each file's signature as the ledger reads it once this sync is written: a date this sync
+        # moved must not make an unchanged file look changed the next time. A file left out of
+        # `snapshot` is not remembered, so the next sync reads it again.
+        self._fts_snapshot = {
+            rel: ((mtime_ns, size, _freshness_token(rel)), *snapshot[rel])
+            for rel, (_md, mtime_ns, size) in current_files.items()
+            if rel in snapshot
+        }
+        self._fts_schema_sig = schema_sig
+        return sum(1 for entry in self._fts_snapshot.values() if entry[1])

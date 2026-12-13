@@ -93,7 +93,14 @@ class FlywheelDB(
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._clock = clock
+        # Moves forward on every write this process makes to the `rules` table: a cache
+        # that compares with the value it read under knows it was not invalidated behind its back.
+        self.rules_generation = 0
         self._init_schema()
+
+    def _touch_rules(self) -> None:
+        """Every writer of the `rules` table calls this once its transaction has committed."""
+        self.rules_generation = getattr(self, "rules_generation", 0) + 1
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:

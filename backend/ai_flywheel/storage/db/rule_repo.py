@@ -118,6 +118,7 @@ class RuleRepoMixin:
                     now,
                 ),
             )
+        self._touch_rules()
         return self.get_rule(rule.rule_id)  # type: ignore[return-value]
 
     def _row_to_rule(self, row: sqlite3.Row) -> RuleRecord:
@@ -165,13 +166,40 @@ class RuleRepoMixin:
                 rows = conn.execute("SELECT * FROM rules ORDER BY updated_at DESC").fetchall()
             return [self._row_to_rule(r) for r in rows]
 
+    def list_active_rules(self) -> list[RuleRecord]:
+        """The rules in force (`verified_active`, `unverified_active`), newest first.
+
+        Only the active rows leave SQLite: the retired and dormant part of a long-lived rule
+        table is neither read nor deserialized here.
+        """
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM rules WHERE status IN (?, ?) ORDER BY updated_at DESC",
+                (RuleStatus.VERIFIED_ACTIVE.value, RuleStatus.UNVERIFIED_ACTIVE.value),
+            ).fetchall()
+        return [self._row_to_rule(r) for r in rows]
+
     def increment_rule_hit(self, rule_id: str) -> None:
+        self.increment_rule_hits([rule_id])
+
+    def increment_rule_hits(self, rule_ids: list[str]) -> str:
+        """Count one hit for each of ``rule_ids`` in a single write transaction.
+
+        Returns the timestamp written to ``last_hit_at`` / ``updated_at``, or ``""`` when
+        nothing was counted (an empty list). An unknown id updates no row, exactly as one
+        ``increment_rule_hit`` never did; a repeated id still counts once.
+        """
+        unique_ids = list(dict.fromkeys(rid for rid in rule_ids if rid))
+        if not unique_ids:
+            return ""
         now = self._now_iso()
         with self.connect() as conn:
-            conn.execute(
+            conn.executemany(
                 "UPDATE rules SET hit_count = hit_count + 1, last_hit_at = ?, updated_at = ? WHERE rule_id = ?",
-                (now, now, rule_id),
+                [(now, now, rid) for rid in unique_ids],
             )
+        self._touch_rules()
+        return now
 
     # ---------------- v3 Mistake Observation Pool ----------------
     def upsert_mistake_observation(
@@ -652,4 +680,6 @@ class RuleRepoMixin:
                     ),
                 )
                 demoted.append({"rule_id": r["rule_id"], "title": r["title"], "created_at": r["created_at"]})
+        if demoted:
+            self._touch_rules()
         return demoted

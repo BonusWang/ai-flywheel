@@ -104,6 +104,7 @@ export const NodeDetailPanel: React.FC<{
                       <span>
                         Token：输入 {t.prompt_tokens ?? 0} / 输出 {t.completion_tokens ?? 0}
                         {t.reasoning_tokens ? `（思考 ${t.reasoning_tokens}）` : ''}
+                        {t.cached_tokens ? `（前缀缓存 ${t.cached_tokens}）` : ''}
                       </span>
                     )}
                     {t.cache_hit === true && (

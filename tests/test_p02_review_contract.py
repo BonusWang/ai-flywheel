@@ -1850,13 +1850,14 @@ class _ScriptedGateway:
         self.release = threading.Event()
 
     def __call__(self, url: str, headers: Any = None, json: Any = None, timeout: Any = None) -> httpx.Response:
+        system_msg = json["messages"][0]["content"]
         prompt = json["messages"][1]["content"]
         ordinal = len(self.calls)
         self.calls.append((threading.current_thread().name, json))
         if ordinal == self.hold_call:
             self.held.set()
             assert self.release.wait(WAIT), "the test never released the held call"
-        if prompt.startswith(_RecordingModel.P02_LINE):
+        if prompt.startswith(_RecordingModel.P02_LINE) or _RecordingModel.P02_LINE in system_msg:
             content = _review("s2" if "codex:s2" in prompt else "s1")
         elif prompt.startswith(_RecordingModel.REPAIR_LINE):
             content = '{"planned_writes": []}'
