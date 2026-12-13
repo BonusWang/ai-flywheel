@@ -30,6 +30,14 @@ class RuleTransitionBody(BaseModel):
     note: str = ""
 
 
+class RuleNoteBody(BaseModel):
+    note: str = ""
+
+
+class PolicyYamlBody(BaseModel):
+    raw_yaml: str
+
+
 class RetroStatusBody(BaseModel):
     status: RetroStatus
 
@@ -84,10 +92,10 @@ def _raise_http(exc: Exception, *, validation_status: int = 422) -> None:
 def build_governance_router(rt: FlywheelRuntime) -> APIRouter:
     router = APIRouter()
 
-    # ---- Policies (Decoupled from Knowledge Base) ----
+    # ---- Policies (Decoupled from Knowledge Base; pure-file 3-tier YAML) ----
     @router.get("/api/site/policies")
     def list_policies() -> dict[str, Any]:
-        return {"policies": rt.policies.list_policies()}
+        return {"policies": rt.policies.list_policies_for_api()}
 
     # ---- Unified Code Dictionary (read-only display metadata) ----
     @router.get("/api/site/dicts")
@@ -108,20 +116,52 @@ def build_governance_router(rt: FlywheelRuntime) -> APIRouter:
     @router.put("/api/site/policies/{policy_id}")
     def update_policy(policy_id: str, patch: dict[str, Any]) -> dict[str, Any]:
         try:
-            updated = rt.policies.update_policy(policy_id, patch)
+            if "raw_yaml" in patch:
+                extra = sorted(k for k in patch if k != "raw_yaml")
+                if extra:
+                    raise ValueError(
+                        f"{policy_id} 使用 raw_yaml 时不能同时传递其他字段：{', '.join(extra)}"
+                    )
+                if not isinstance(patch["raw_yaml"], str):
+                    raise ValueError(
+                        f"{policy_id}.raw_yaml 必须是字符串，收到 {type(patch['raw_yaml']).__name__}"
+                    )
+                updated = rt.policies.update_policy_yaml(policy_id, patch["raw_yaml"])
+            elif set(patch) == {"content"}:
+                if not isinstance(patch["content"], dict):
+                    raise ValueError(
+                        f"{policy_id}.content 必须是对象，收到 {type(patch['content']).__name__}"
+                    )
+                updated = rt.policies.update_policy(policy_id, patch["content"])
+            else:
+                updated = rt.policies.update_policy(policy_id, patch)
         except ValueError as exc:
-            # A key outside the editable contract, or a value that does not fit its
-            # field, is a rejected request and not a server error: nothing is written
-            # and the client is told which field is wrong and what is allowed.
+            # A key outside the editable contract, invalid YAML, privacy leak, or a value
+            # that does not fit its field is rejected with 422 and writes nothing.
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {"status": "updated", "policy": updated}
+        return {"status": "updated", "policy": rt.policies.format_policy_for_api(policy_id, updated)}
+
+    @router.put("/api/site/policies/{policy_id}/yaml")
+    def update_policy_yaml(policy_id: str, body: PolicyYamlBody) -> dict[str, Any]:
+        try:
+            updated = rt.policies.update_policy_yaml(policy_id, body.raw_yaml)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"status": "updated", "policy": rt.policies.format_policy_for_api(policy_id, updated)}
+
+    @router.delete("/api/site/policies/{policy_id}")
+    def delete_policy_override(policy_id: str) -> dict[str, Any]:
+        restored = rt.policies.reset_policy(policy_id)
+        if restored is None:
+            raise HTTPException(status_code=404, detail=f"未知策略 '{policy_id}'：没有策略文件声明这个 policy_id")
+        return {"status": "reset", "policy": rt.policies.format_policy_for_api(policy_id, restored)}
 
     @router.post("/api/site/policies/{policy_id}/reset")
     def reset_policy(policy_id: str) -> dict[str, Any]:
         restored = rt.policies.reset_policy(policy_id)
         if restored is None:
             raise HTTPException(status_code=404, detail=f"未知策略 '{policy_id}'：没有策略文件声明这个 policy_id")
-        return {"status": "reset", "policy": restored}
+        return {"status": "reset", "policy": rt.policies.format_policy_for_api(policy_id, restored)}
 
     # ---- Interactive Preflight / Outcome / Signal Endpoints ----
     @router.post("/api/site/preflight")
@@ -155,10 +195,33 @@ def build_governance_router(rt: FlywheelRuntime) -> APIRouter:
             "dissents_by_rule": dissents_map,
         }
 
+    @router.get("/api/site/rules/audit")
+    def site_audit_rules() -> dict[str, Any]:
+        return rt.governance.audit_rules()
+
     @router.post("/api/site/rules")
     def site_create_rule(req: CreateRuleRequest) -> dict[str, Any]:
-        rule = rt.activation.register_rule(req)
+        try:
+            rule = rt.activation.register_rule(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         rt.refresh_core_card()
+        return {"rule": rule.model_dump(mode="json")}
+
+    @router.post("/api/site/rules/{rule_id}/park")
+    def site_park_rule(rule_id: str, body: RuleNoteBody | None = None) -> dict[str, Any]:
+        try:
+            rule = rt.governance.park_rule(rule_id, note=(body.note if body else ""))
+        except Exception as exc:
+            _raise_http(exc)
+        return {"rule": rule.model_dump(mode="json")}
+
+    @router.post("/api/site/rules/{rule_id}/unpark")
+    def site_unpark_rule(rule_id: str, body: RuleNoteBody | None = None) -> dict[str, Any]:
+        try:
+            rule = rt.governance.unpark_rule(rule_id, note=(body.note if body else ""))
+        except Exception as exc:
+            _raise_http(exc)
         return {"rule": rule.model_dump(mode="json")}
 
     @router.post("/api/site/rules/{rule_id}/transition")

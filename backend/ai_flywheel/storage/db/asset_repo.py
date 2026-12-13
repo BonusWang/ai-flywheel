@@ -1,8 +1,8 @@
-"""Skill assets, policy overrides and system settings.
+"""Skill assets and system settings.
 
-These are the maintainer's own registrations and overrides: which local Skills
-the flywheel knows about, which policies are overridden and which settings are
-in force. They are not part of the rule lifecycle, so they live apart from it.
+These are the maintainer's own registrations and runtime settings: which local Skills
+the flywheel knows about and which settings are in force. They are not part of the
+rule lifecycle, so they live apart from it.
 """
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ def aggregate_skill_usage_from_outcomes(conn: sqlite3.Connection) -> dict[str, d
 
 
 class AssetRepoMixin:
-    """Skill assets, policy overrides and system settings."""
+    """Skill assets and system settings."""
 
     def upsert_skill_asset(
         self,
@@ -235,38 +235,7 @@ class AssetRepoMixin:
             "updated_skills": sorted(updated_skills),
         }
 
-    # ---------------- Policy Overrides ----------------
-    # Every read and write also exists in a form that takes the connection, so the policy
-    # engine can read, merge, write and audit on one transaction (see `FlywheelDB.write_tx`).
-
-    def read_policy_overrides(self, conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
-        rows = conn.execute("SELECT policy_id, content_json FROM policy_overrides").fetchall()
-        return {r["policy_id"]: json.loads(r["content_json"]) for r in rows}
-
-    def write_policy_override(self, conn: sqlite3.Connection, policy_id: str, content: dict[str, Any]) -> None:
-        now = self._now_iso()
-        conn.execute(
-            """
-            INSERT INTO policy_overrides (policy_id, content_json, created_at, updated_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(policy_id) DO UPDATE SET
-                content_json = excluded.content_json,
-                updated_at = excluded.updated_at
-            """,
-            (policy_id, json.dumps(content, ensure_ascii=False), now, now),
-        )
-
-    def delete_policy_override_row(self, conn: sqlite3.Connection, policy_id: str) -> None:
-        conn.execute("DELETE FROM policy_overrides WHERE policy_id = ?", (policy_id,))
-
-    def get_policy_overrides(self) -> dict[str, dict[str, Any]]:
-        with self.connect() as conn:
-            return self.read_policy_overrides(conn)
-
-    def save_policy_override(self, policy_id: str, content: dict[str, Any]) -> None:
-        """Store one override row on a connection of its own (no audit trail)."""
-        with self.connect() as conn:
-            self.write_policy_override(conn, policy_id, content)
+    # ---------------- System Settings ----------------
 
     def set_system_setting(
         self,
@@ -300,7 +269,3 @@ class AssetRepoMixin:
                 d["value"] = json.loads(d.pop("value_json", "null"))
                 out.append(d)
             return out
-
-    def delete_policy_override(self, policy_id: str) -> None:
-        with self.connect() as conn:
-            self.delete_policy_override_row(conn, policy_id)

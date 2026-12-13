@@ -638,6 +638,7 @@ def audit_rules_report(
                 "why": r.why,
                 "apply_when": r.apply_when,
                 "sunset_condition": r.sunset_condition,
+                "parked_at": r.parked_at,
             }
         )
 

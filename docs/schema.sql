@@ -269,13 +269,6 @@ CREATE TABLE IF NOT EXISTS system_settings (
     updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS policy_overrides (
-    policy_id TEXT PRIMARY KEY,
-    content_json TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT ''
-);
-
 -- ------------------------------------------------------------- audit trail
 CREATE TABLE IF NOT EXISTS audit_events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,

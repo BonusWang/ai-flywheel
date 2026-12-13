@@ -37,7 +37,8 @@
 | `mistake_observations` | 错题观察池 | 主键 `obs_id`；`root_cause_key` 唯一 |
 | `dissent_records` | 规则 / 知识 / Skill 的分歧记录 | 主键 `dissent_id` |
 | `flywheel_metrics_snapshots` | 周期性成长指标快照 | 主键 `snapshot_id`；`period_key` 唯一 |
-| `policy_overrides` | 门户对策略的覆盖项 | 主键 `policy_id` |
+
+> 注：网页策略覆盖不入 SQLite，以纯 YAML 文件落盘在 gitignored 的 `data/policies/<policy_id>.yaml`（仅保留变更审计事件于 `audit_events`）。
 
 ### 2.3 流水线（P00-P07）与审批
 

@@ -1,0 +1,397 @@
+"""Stage 4a tests: pure-file local YAML policy overrides + rule audit/park/unpark HTTP APIs."""
+from __future__ import annotations
+
+import shutil
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+
+from ai_flywheel.app import create_app
+from ai_flywheel.config import FlywheelConfig
+from ai_flywheel.models import CreateRuleRequest, RuleStatus
+from ai_flywheel.runtime import FlywheelRuntime
+from ai_flywheel.storage.db import FlywheelDB
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PROFILE_DIR = REPO_ROOT / "profile"
+
+
+def _make_runtime(tmp_path: Path, *, override_dir: Path | None = None) -> FlywheelRuntime:
+    shutil.copytree(PROFILE_DIR, tmp_path / "profile")
+    cfg = FlywheelConfig(base_dir=tmp_path)
+    if override_dir is not None:
+        cfg.profile.override_dir = str(override_dir)
+    return FlywheelRuntime(cfg)
+
+
+def _seed_external_override(tmp_path: Path) -> Path:
+    override = tmp_path / "ext-profile"
+    (override / "policies").mkdir(parents=True)
+    (override / "policies" / "user_preferences.yaml").write_text(
+        "policy_id: user_preferences\n"
+        'address_as: "ExtMaintainer"\n'
+        "non_negotiables:\n"
+        '  - "外部只读红线"\n',
+        encoding="utf-8",
+    )
+    (override / "policies" / "hard_gates.yaml").write_text(
+        "policy_id: hard_gates\n"
+        "retry_breaker:\n"
+        "  alert_at_attempt: 4\n",
+        encoding="utf-8",
+    )
+    return override
+
+
+def _snapshot_tree(root: Path) -> dict[str, bytes]:
+    return {
+        str(p.relative_to(root)): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+# ---------------------------------------------------------------- 1. Policy pure-file YAML overrides
+
+
+def test_three_tier_pure_file_merge_and_readonly_override_dir(tmp_path: Path):
+    override_dir = _seed_external_override(tmp_path)
+    before_override = _snapshot_tree(override_dir)
+    rt = _make_runtime(tmp_path, override_dir=override_dir)
+
+    with TestClient(create_app(runtime=rt, process_role="cli")) as client:
+        listed = client.get("/api/site/policies")
+        assert listed.status_code == 200
+        policies = listed.json()["policies"]
+        prefs = policies["user_preferences"]
+        assert prefs["address_as"] == "ExtMaintainer"
+        assert prefs["_source"] == "profile_override"
+        assert prefs["override_yaml"] == ""
+        assert prefs["override_path"] == "data/policies/user_preferences.yaml"
+        assert not Path(prefs["override_path"]).is_absolute()
+        assert str(tmp_path) not in prefs["override_path"]
+        assert "address_as: ExtMaintainer" in prefs["effective_yaml"]
+
+        # Edit effective_yaml (including unchanged read-only metadata) via PUT .../yaml
+        edited_yaml = prefs["effective_yaml"].replace("ExtMaintainer", "LocalYamlUser")
+        saved = client.put("/api/site/policies/user_preferences/yaml", json={"raw_yaml": edited_yaml})
+        assert saved.status_code == 200, saved.text
+        updated = saved.json()["policy"]
+        assert updated["address_as"] == "LocalYamlUser"
+        assert updated["_source"] == "ui_override"
+        assert updated["_override_fields"] == ["address_as"]
+        assert "address_as: LocalYamlUser" in updated["override_yaml"]
+        assert "policy_id:" not in updated["override_yaml"]  # sparse diff only
+
+        # Verify persisted local YAML file on disk (LF endings, no CRLF)
+        local_file = tmp_path / "data" / "policies" / "user_preferences.yaml"
+        assert local_file.is_file()
+        raw_bytes = local_file.read_bytes()
+        assert b"\r\n" not in raw_bytes
+        assert yaml.safe_load(raw_bytes.decode("utf-8")) == {"address_as": "LocalYamlUser"}
+
+        # Render cache updated immediately
+        assert "称呼：LocalYamlUser" in rt.policies.render_user_preferences_card()
+
+        # DELETE /api/site/policies/{policy_id} deletes local file, clears render cache, falls back to override_dir
+        deleted = client.delete("/api/site/policies/user_preferences")
+        assert deleted.status_code == 200
+        restored = deleted.json()["policy"]
+        assert restored["address_as"] == "ExtMaintainer"
+        assert restored["_source"] == "profile_override"
+        assert restored["override_yaml"] == ""
+        assert not local_file.exists()
+        assert "称呼：ExtMaintainer" in rt.policies.render_user_preferences_card()
+
+        # Unknown policy DELETE returns 404
+        assert client.delete("/api/site/policies/nonexistent_policy").status_code == 404
+
+    # External profile.override_dir stayed strictly read-only (byte-for-byte identical)
+    assert _snapshot_tree(override_dir) == before_override
+
+
+def test_put_policy_supports_raw_yaml_and_content_dict_variants(tmp_path: Path):
+    rt = _make_runtime(tmp_path)
+    with TestClient(create_app(runtime=rt, process_role="cli")) as client:
+        # Variant 1: PUT /api/site/policies/{id} with {"raw_yaml": "..."}
+        r1 = client.put(
+            "/api/site/policies/hard_gates",
+            json={"raw_yaml": "retry_breaker:\n  alert_at_attempt: 6\n"},
+        )
+        assert r1.status_code == 200, r1.text
+        assert r1.json()["policy"]["retry_breaker"]["alert_at_attempt"] == 6
+        assert (tmp_path / "data" / "policies" / "hard_gates.yaml").is_file()
+
+        # Variant 2: PUT /api/site/policies/{id} with {"content": {...}}
+        r2 = client.put(
+            "/api/site/policies/hard_gates",
+            json={"content": {"retry_breaker": {"alert_at_attempt": 8}}},
+        )
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["policy"]["retry_breaker"]["alert_at_attempt"] == 8
+
+        # Variant 3: Setting value back to base via raw_yaml deletes the local override file
+        r3 = client.put(
+            "/api/site/policies/hard_gates",
+            json={"raw_yaml": "retry_breaker:\n  alert_at_attempt: 3\n"},
+        )
+        assert r3.status_code == 200, r3.text
+        assert r3.json()["policy"]["_source"] == "default"
+        assert not (tmp_path / "data" / "policies" / "hard_gates.yaml").exists()
+
+        # Ambiguous mixed payload rejected with 422
+        r4 = client.put(
+            "/api/site/policies/hard_gates",
+            json={"raw_yaml": "enabled: false\n", "content": {"enabled": True}},
+        )
+        assert r4.status_code == 422
+
+
+def test_yaml_validation_schema_and_privacy_gate_reject_invalid_writes(tmp_path: Path):
+    rt = _make_runtime(tmp_path)
+    with TestClient(create_app(runtime=rt, process_role="cli")) as client:
+        # 1. Invalid YAML syntax
+        bad_syntax = client.put(
+            "/api/site/policies/user_preferences/yaml",
+            json={"raw_yaml": "address_as: [unclosed\n"},
+        )
+        assert bad_syntax.status_code == 422
+        assert "YAML" in bad_syntax.json()["detail"]
+
+        # 2. Duplicate YAML keys rejected
+        dup_keys = client.put(
+            "/api/site/policies/user_preferences/yaml",
+            json={"raw_yaml": "address_as: First\naddress_as: Second\n"},
+        )
+        assert dup_keys.status_code == 422
+
+        # 3. Non-mapping YAML root rejected
+        list_root = client.put(
+            "/api/site/policies/user_preferences/yaml",
+            json={"raw_yaml": "- item1\n- item2\n"},
+        )
+        assert list_root.status_code == 422
+
+        # 4. Modified read-only key rejected (even when editable keys are valid)
+        ro_mod = client.put(
+            "/api/site/policies/hard_gates/yaml",
+            json={"raw_yaml": "version: '9.9.9'\nretry_breaker:\n  alert_at_attempt: 5\n"},
+        )
+        assert ro_mod.status_code == 422
+        assert "只读字段" in ro_mod.json()["detail"]
+
+        # 5. Unknown key rejected
+        unknown_key = client.put(
+            "/api/site/policies/user_preferences/yaml",
+            json={"raw_yaml": "unknown_extra_field: true\n"},
+        )
+        assert unknown_key.status_code == 422
+        assert "未知字段" in unknown_key.json()["detail"]
+
+        # 6. Out-of-range typed value rejected
+        bad_range = client.put(
+            "/api/site/policies/hard_gates/yaml",
+            json={"raw_yaml": "retry_breaker:\n  alert_at_attempt: 99\n"},
+        )
+        assert bad_range.status_code == 422
+        assert "2 到 10 之间的整数" in bad_range.json()["detail"]
+
+        # 7. Privacy gate blocks API keys, tokens in comments, and <private> tags (YAML & dict modes)
+        fake_key = "sk-" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9"
+        fake_ghp = "ghp_" + "1234567890abcdefghij123456"
+        for payload in (
+            {"raw_yaml": f"expression_style:\n  - '使用 {fake_key} 调用接口'\n"},
+            {"raw_yaml": f"# comment with {fake_ghp}\naddress_as: Dev\n"},
+            {"raw_yaml": "expression_style:\n  - '<private>secret bio</private>'\n"},
+            {"expression_style": [f"不要把 {fake_key} 写入策略"]},
+            {"address_as": "<private>me</private>"},
+        ):
+            resp = client.put("/api/site/policies/user_preferences", json=payload)
+            assert resp.status_code == 422, (payload, resp.text)
+            assert "隐私门禁" in resp.json()["detail"]
+
+    # None of the refused writes created any override file or audit entry
+    assert not (tmp_path / "data" / "policies").exists() or list((tmp_path / "data" / "policies").glob("*.yaml")) == []
+    assert rt.db.list_audit_events(entity_type="policy") == []
+
+
+def test_refuses_writing_when_data_dir_points_inside_override_dir(tmp_path: Path):
+    override_dir = _seed_external_override(tmp_path)
+    shutil.copytree(PROFILE_DIR, tmp_path / "profile")
+    cfg = FlywheelConfig(base_dir=tmp_path)
+    cfg.profile.override_dir = str(override_dir)
+    cfg.server.data_dir = str(override_dir / "nested-data")
+    rt = FlywheelRuntime(cfg)
+    with pytest.raises(ValueError, match="profile.override_dir"):
+        rt.policies.update_policy("user_preferences", {"address_as": "ShouldFail"})
+
+
+def test_legacy_sqlite_policy_overrides_table_is_dropped_on_startup(tmp_path: Path):
+    db_path = tmp_path / "data" / "flywheel.db"
+    db_path.parent.mkdir(parents=True)
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "CREATE TABLE policy_overrides (policy_id TEXT PRIMARY KEY, content_json TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO policy_overrides VALUES ('user_preferences', '{\"address_as\":\"Old\"}', '2026-01-01T00:00:00Z')"
+    )
+    conn.commit()
+    conn.close()
+
+    db = FlywheelDB(db_path)
+    with db.connect() as c:
+        row = c.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'policy_overrides'"
+        ).fetchone()
+    assert row is None
+
+
+# ---------------------------------------------------------------- 2. Rule audit / park / unpark APIs
+
+
+def test_rules_create_list_audit_park_and_unpark_apis(tmp_path: Path):
+    rt = _make_runtime(tmp_path)
+    with TestClient(create_app(runtime=rt, process_role="cli")) as client:
+        # 1. Create rule with high-order metadata fields
+        created = client.post(
+            "/api/site/rules",
+            json={
+                "rule_id": "rule-stage4a-1",
+                "title": "跨项目数据库迁移先核对只读副本",
+                "projects": ["proj-alpha", "proj-beta"],
+                "triggers": ["迁移", "migration", "schema"],
+                "checklist": ["核对目标库连接串与只读状态"],
+                "why": "避免误对生产主库执行破坏性 DDL",
+                "apply_when": "执行数据库 schema 变更或迁移脚本前",
+                "sunset_condition": "所有环境强制启用自动化预检门禁后淘汰",
+            },
+        )
+        assert created.status_code == 200, created.text
+        created_rule = created.json()["rule"]
+        assert created_rule["why"] == "避免误对生产主库执行破坏性 DDL"
+        assert created_rule["apply_when"] == "执行数据库 schema 变更或迁移脚本前"
+        assert created_rule["sunset_condition"] == "所有环境强制启用自动化预检门禁后淘汰"
+        assert created_rule["parked_at"] is None
+
+        # 2. List rules exposes why / sunset_condition / apply_when / parked_at
+        listed = client.get("/api/site/rules")
+        assert listed.status_code == 200
+        rules_list = listed.json()["rules"]
+        assert len(rules_list) == 1
+        assert rules_list[0]["why"] == created_rule["why"]
+        assert rules_list[0]["apply_when"] == created_rule["apply_when"]
+        assert rules_list[0]["sunset_condition"] == created_rule["sunset_condition"]
+        assert rules_list[0]["parked_at"] is None
+
+        # Add a second rule that qualifies for demote_to_card (single-project) and an old verified rule for suggest_park
+        rt.activation.register_rule(
+            CreateRuleRequest(
+                rule_id="rule-single-proj",
+                title="仅单项目构建参数说明",
+                projects=["proj-only-one"],
+                triggers=["单项目构建"],
+                checklist=["使用指定参数"],
+            )
+        )
+        stale_rule = rt.activation.register_rule(
+            CreateRuleRequest(
+                rule_id="rule-stale-verified",
+                title="长期未命中已验证规则",
+                projects=["proj-alpha", "proj-beta"],
+                triggers=["历史兼容"],
+                checklist=["检查兼容开关"],
+            )
+        )
+        old_ts = (datetime.now(timezone.utc) - timedelta(days=75)).isoformat()
+        stale_rule.status = RuleStatus.VERIFIED_ACTIVE
+        stale_rule.effective_from = old_ts
+        stale_rule.last_hit_at = old_ts
+        rt.db.upsert_rule(stale_rule)
+        with rt.db.connect() as conn:
+            conn.execute("UPDATE rules SET created_at = ? WHERE rule_id = ?", (old_ts, stale_rule.rule_id))
+
+        # 3. GET /api/site/rules/audit is read-only and returns Stage 2 buckets
+        audit_before_events = len(rt.db.list_audit_events(limit=100))
+        audit_resp = client.get("/api/site/rules/audit")
+        assert audit_resp.status_code == 200
+        audit_data = audit_resp.json()
+        assert audit_data["readonly"] is True
+        assert audit_data["total_rules"] == 3
+        assert audit_data["active_rules"] == 3
+        assert audit_data["max_active_rules"] == rt.cfg.governance.max_active_rules
+        assert audit_data["over_cap"] is False
+        assert set(audit_data["counts"]) == {
+            "keep",
+            "merge",
+            "demote_to_card",
+            "suggest_park",
+            "graduate_to_code",
+        }
+        items_by_id = {item["rule_id"]: item for item in audit_data["items"]}
+        assert items_by_id["rule-stage4a-1"]["action"] == "keep"
+        assert items_by_id["rule-stage4a-1"]["why"] == created_rule["why"]
+        assert items_by_id["rule-stage4a-1"]["parked_at"] is None
+        assert items_by_id["rule-single-proj"]["action"] == "demote_to_card"
+        assert items_by_id["rule-stale-verified"]["action"] == "suggest_park"
+        # Zero DB writes during audit
+        assert len(rt.db.list_audit_events(limit=100)) == audit_before_events
+
+        # 4. POST /api/site/rules/{rule_id}/park parks the rule, sets parked_at, writes audit, refreshes core card
+        park_resp = client.post(
+            "/api/site/rules/rule-stale-verified/park",
+            json={"note": "进入 14 天盲测观察"},
+        )
+        assert park_resp.status_code == 200, park_resp.text
+        parked = park_resp.json()["rule"]
+        assert parked["status"] == "parked"
+        assert parked["parked_at"] is not None
+        assert (tmp_path / "data" / "FLYWHEEL-CORE.md").is_file()
+        assert "1 条停放观察" in (tmp_path / "data" / "FLYWHEEL-CORE.md").read_text(encoding="utf-8")
+
+        # Parking an already-parked rule returns 409; missing rule returns 404
+        assert client.post("/api/site/rules/rule-stale-verified/park").status_code == 409
+        assert client.post("/api/site/rules/rule-missing/park").status_code == 404
+
+        # Audit now shows parked_at and active_rules decremented
+        audit_after_park = client.get("/api/site/rules/audit").json()
+        assert audit_after_park["active_rules"] == 2
+        parked_item = next(i for i in audit_after_park["items"] if i["rule_id"] == "rule-stale-verified")
+        assert parked_item["status"] == "parked"
+        assert parked_item["parked_at"] == parked["parked_at"]
+
+        # 5. POST /api/site/rules/{rule_id}/unpark restores verified_active, clears parked_at, records audit
+        unpark_resp = client.post(
+            "/api/site/rules/rule-stale-verified/unpark",
+            json={"note": "人工确认需恢复生效"},
+        )
+        assert unpark_resp.status_code == 200, unpark_resp.text
+        unparked = unpark_resp.json()["rule"]
+        assert unparked["status"] == "verified_active"
+        assert unparked["parked_at"] is None
+
+        # Unparking a non-parked rule returns 409; missing rule returns 404
+        assert client.post("/api/site/rules/rule-stale-verified/unpark").status_code == 409
+        assert client.post("/api/site/rules/rule-missing/unpark").status_code == 404
+
+        # Verify audit events recorded for both park and unpark
+        rule_events = [
+            e["event_type"]
+            for e in reversed(rt.db.list_audit_events(entity_type="rule", entity_id="rule-stale-verified"))
+        ]
+        assert "rule_parked" in rule_events
+        assert "rule_unparked" in rule_events
+
+        # 6. Secret leak in POST /api/site/rules rejected with 422 (not 500)
+        leak_resp = client.post(
+            "/api/site/rules",
+            json={
+                "title": "包含凭据的规则",
+                "why": "sk-" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9",
+            },
+        )
+        assert leak_resp.status_code == 422

@@ -14,6 +14,7 @@ from ai_flywheel.adapters.knowledge import KnowledgeSinkAdapter
 from ai_flywheel.adapters.runners.contracts import PENDING_ROOT_CAUSE_MARKER
 from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.activation import ActivationEngine
+from ai_flywheel.core.dream import audit_rules_report
 from ai_flywheel.core.policies import PolicyEngine
 from ai_flywheel.core.retro_advisory import (
     advise_retro_item,
@@ -21,7 +22,7 @@ from ai_flywheel.core.retro_advisory import (
     normalize_retro_summary,
 )
 from ai_flywheel.core.time_utils import shanghai_today_ymd
-from ai_flywheel.models import RetroStatus, SignalKind
+from ai_flywheel.models import RetroStatus, RuleRecord, RuleStatus, SignalKind
 from ai_flywheel.storage.db import FlywheelDB
 
 
@@ -68,6 +69,68 @@ class GovernanceService:
     def _notify_state_change(self) -> None:
         if self._on_state_change is not None:
             self._on_state_change()
+
+    # ---------------- Rule Governance (Audit / Park / Unpark) ----------------
+
+    def audit_rules(self) -> dict[str, Any]:
+        """Read-only rule governance audit (reuses Stage 2 evaluation, zero DB writes)."""
+        return audit_rules_report(
+            self.db.list_rules(),
+            self.cfg,
+            now_utc=self.db.now_datetime(),
+        )
+
+    def park_rule(self, rule_id: str, *, note: str = "", actor: str = "portal") -> RuleRecord:
+        """Manually park a rule into blind-test isolation (`status=parked`, sets `parked_at`)."""
+        existing = self.db.get_rule(rule_id)
+        if not existing:
+            raise GovernanceNotFoundError("Rule not found")
+        if existing.status == RuleStatus.PARKED:
+            raise GovernanceConflictError("Rule is already parked")
+        if existing.status == RuleStatus.RETIRED:
+            raise GovernanceConflictError("Retired rule cannot be parked")
+        prev_status = existing.status.value
+        updated = self.activation.transition_rule_status(rule_id, RuleStatus.PARKED, note=note)
+        assert updated is not None
+        self.db.append_audit_event(
+            entity_type="rule",
+            entity_id=rule_id,
+            event_type="rule_parked",
+            actor=actor,
+            summary=f"手动停放规则进入盲测观察：{updated.title}",
+            payload={"note": note, "parked_at": updated.parked_at},
+            from_status=prev_status,
+            to_status=RuleStatus.PARKED.value,
+            reason_code="MANUAL_PARK",
+        )
+        self._notify_state_change()
+        return updated
+
+    def unpark_rule(self, rule_id: str, *, note: str = "", actor: str = "portal") -> RuleRecord:
+        """Restore a parked rule back to `verified_active` and clear `parked_at`."""
+        existing = self.db.get_rule(rule_id)
+        if not existing:
+            raise GovernanceNotFoundError("Rule not found")
+        if existing.status != RuleStatus.PARKED:
+            raise GovernanceConflictError(
+                f"Only parked rules can be unparked (current: '{existing.status.value}')"
+            )
+        prev_parked_at = existing.parked_at
+        updated = self.activation.transition_rule_status(rule_id, RuleStatus.VERIFIED_ACTIVE, note=note)
+        assert updated is not None
+        self.db.append_audit_event(
+            entity_type="rule",
+            entity_id=rule_id,
+            event_type="rule_unparked",
+            actor=actor,
+            summary=f"取消停放，恢复规则为已验证生效：{updated.title}",
+            payload={"note": note, "previous_parked_at": prev_parked_at},
+            from_status=RuleStatus.PARKED.value,
+            to_status=RuleStatus.VERIFIED_ACTIVE.value,
+            reason_code="MANUAL_UNPARK",
+        )
+        self._notify_state_change()
+        return updated
 
     # ---------------- Mistake Observations ----------------
 

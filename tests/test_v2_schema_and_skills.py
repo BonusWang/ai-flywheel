@@ -40,12 +40,16 @@ def test_v2_schema_audit_columns_and_normalized_tables(tmp_path: Path):
             "card_deliveries",
             "skill_assets",
             "system_settings",
-            "policy_overrides",
             "workflow_lock",
         ):
             cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
             assert "created_at" in cols, f"{table} missing created_at"
             assert "updated_at" in cols, f"{table} missing updated_at"
+
+        retired = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'policy_overrides'"
+        ).fetchone()
+        assert retired is None
 
 
 def test_p04_malformed_llm_rule_payload_never_crashes(tmp_path: Path):

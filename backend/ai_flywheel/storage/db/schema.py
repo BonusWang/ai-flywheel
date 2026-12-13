@@ -144,12 +144,6 @@ CREATE TABLE IF NOT EXISTS workflow_lock (
     acquired_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS policy_overrides (
-    policy_id TEXT PRIMARY KEY,
-    content_json TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
 CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
     doc_path UNINDEXED,
     title_index,

@@ -425,13 +425,37 @@ def _edit_default_yaml(tmp_path: Path, policy_id: str, old: str, new: str) -> No
     path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
 
+def _local_overrides(rt: FlywheelRuntime) -> dict[str, dict[str, Any]]:
+    """Read persisted `<data_dir>/policies/*.yaml` files directly from disk and assert LF endings."""
+    root = rt.policies.local_overrides_dir
+    if not root.is_dir():
+        return {}
+    found: dict[str, dict[str, Any]] = {}
+    for fp in sorted(root.glob("*.yaml")):
+        raw_bytes = fp.read_bytes()
+        assert b"\r\n" not in raw_bytes, f"local override {fp.name} must use LF line endings"
+        parsed = yaml.safe_load(raw_bytes.decode("utf-8"))
+        if isinstance(parsed, dict) and parsed:
+            found[fp.stem] = parsed
+    return found
+
+
+def _write_local_override(rt: FlywheelRuntime, policy_id: str, content: dict[str, Any]) -> Path:
+    """Seed a raw `<data_dir>/policies/<policy_id>.yaml` file (simulating legacy/pre-contract state)."""
+    target = rt.policies.local_override_path(policy_id)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    text = yaml.safe_dump(content, allow_unicode=True, sort_keys=False).replace("\r\n", "\n")
+    target.write_bytes(text.encode("utf-8"))
+    return target
+
+
 def test_a_web_override_stores_only_the_patch_and_follows_later_yaml_changes(tmp_path: Path):
     rt = _runtime(tmp_path)
 
     rt.policies.update_policy("user_preferences", {"address_as": "Maintainer-Custom"})
 
     # Only what was submitted is stored: no merged snapshot of the whole policy.
-    assert rt.db.get_policy_overrides() == {"user_preferences": {"address_as": "Maintainer-Custom"}}
+    assert _local_overrides(rt) == {"user_preferences": {"address_as": "Maintainer-Custom"}}
     assert rt.policies.get_policy("user_preferences")["address_as"] == "Maintainer-Custom"
 
     # A later YAML change shows through for every field the patch left out.
@@ -449,7 +473,7 @@ def test_a_web_override_stores_only_the_patch_and_follows_later_yaml_changes(tmp
 
     # Two sparse patches on one policy accumulate instead of replacing each other.
     rt.policies.update_policy("user_preferences", {"non_negotiables": ["仅保留一条自定义红线"]})
-    assert rt.db.get_policy_overrides()["user_preferences"] == {
+    assert _local_overrides(rt)["user_preferences"] == {
         "address_as": "Maintainer-Custom",
         "non_negotiables": ["仅保留一条自定义红线"],
     }
@@ -475,13 +499,13 @@ def test_a_legacy_whole_snapshot_that_repeated_the_defaults_no_longer_masks_the_
     rt = _runtime(tmp_path)
     # What an older build stored: the whole merged policy, not a patch.
     whole = {k: v for k, v in rt.policies.get_policy("user_preferences").items() if not k.startswith("_")}
-    rt.db.save_policy_override("user_preferences", whole)
+    _write_local_override(rt, "user_preferences", whole)
 
     events = rt.policies.migrate_legacy_overrides()
 
     # Nothing in it differed from the layers below, so there is nothing left to override...
     assert [event["policy_id"] for event in events] == ["user_preferences"]
-    assert rt.db.get_policy_overrides() == {}
+    assert _local_overrides(rt) == {}
     # ...the rewrite is on the ledger, with the row as it was...
     (audit,) = _policy_audit(rt, "user_preferences")
     assert audit["event_type"] == "policy_override_migrated"
@@ -516,7 +540,7 @@ def test_a_legacy_whole_snapshot_keeps_what_it_really_changed_and_says_so(tmp_pa
     # Cross-version whole snapshot (1.0.0 vs current 2.0.0): cannot tell real customization
     # from stale old defaults, so differing fields are quarantined in the audit ledger rather
     # than silently overriding the upgraded YAML.
-    rt.db.save_policy_override(
+    _write_local_override(rt,
         "user_preferences",
         {
             "policy_id": "user_preferences",
@@ -533,7 +557,7 @@ def test_a_legacy_whole_snapshot_keeps_what_it_really_changed_and_says_so(tmp_pa
     assert event["kept_fields"] == []
     assert event["quarantined_fields"] == ["address_as", "expression_style"]
     assert event["quarantined_for_confirmation"] is True
-    assert "user_preferences" not in rt.db.get_policy_overrides()
+    assert "user_preferences" not in _local_overrides(rt)
     prefs = rt.policies.get_policy("user_preferences")
     assert prefs["_source"] == "default"
     assert prefs["address_as"] == "Developer"
@@ -544,7 +568,7 @@ def test_a_legacy_whole_snapshot_keeps_what_it_really_changed_and_says_so(tmp_pa
 
     # Same-version whole snapshot: genuinely differs from YAML on same schema, so kept cleanly.
     current_ver = prefs["version"]
-    rt.db.save_policy_override(
+    _write_local_override(rt,
         "user_preferences",
         {
             "policy_id": "user_preferences",
@@ -562,13 +586,13 @@ def test_a_legacy_whole_snapshot_keeps_what_it_really_changed_and_says_so(tmp_pa
     assert prefs["_override_fields"] == ["address_as"]
     assert prefs["address_as"] == "Maintainer-Confirmed"
     rt.policies.reset_policy("user_preferences")
-    assert "user_preferences" not in rt.db.get_policy_overrides()
+    assert "user_preferences" not in _local_overrides(rt)
     assert rt.policies.get_policy("user_preferences")["_source"] == "default"
 
 
 def test_a_store_that_still_holds_whole_snapshots_is_migrated_when_it_is_opened(tmp_path: Path):
     rt = _runtime(tmp_path)
-    rt.db.save_policy_override(
+    _write_local_override(rt,
         "hard_gates",
         {"policy_id": "hard_gates", "version": "1.2.0", "enabled": True, "retry_breaker": {"alert_at_attempt": 7}},
     )
@@ -576,7 +600,7 @@ def test_a_store_that_still_holds_whole_snapshots_is_migrated_when_it_is_opened(
     reopened = FlywheelRuntime(rt.cfg)
 
     # The nested field that really differed is kept, at its own depth, and reported by leaf path.
-    assert reopened.db.get_policy_overrides()["hard_gates"] == {"retry_breaker": {"alert_at_attempt": 7}}
+    assert _local_overrides(reopened)["hard_gates"] == {"retry_breaker": {"alert_at_attempt": 7}}
     assert reopened.policies.get_policy("hard_gates")["retry_breaker"]["alert_at_attempt"] == 7
     assert reopened.policies.get_policy("hard_gates")["_override_fields"] == ["retry_breaker.alert_at_attempt"]
     assert [event["event_type"] for event in _policy_audit(reopened, "hard_gates")] == ["policy_override_migrated"]
@@ -590,11 +614,11 @@ def test_a_patch_cannot_move_an_override_to_another_policy_id(tmp_path: Path):
 
     with pytest.raises(ValueError, match="不一致"):
         rt.policies.update_policy("user_preferences", {"policy_id": "anti_laziness", "enabled": False})
-    assert rt.db.get_policy_overrides() == {}
+    assert _local_overrides(rt) == {}
 
     # The identity key echoed back by a form is dropped, never stored.
     rt.policies.update_policy("user_preferences", {"policy_id": "user_preferences", "address_as": "Maintainer"})
-    assert rt.db.get_policy_overrides() == {"user_preferences": {"address_as": "Maintainer"}}
+    assert _local_overrides(rt) == {"user_preferences": {"address_as": "Maintainer"}}
 
 
 def test_reset_returns_to_the_layer_below_and_reports_its_source(tmp_path: Path):
@@ -615,7 +639,7 @@ def test_reset_returns_to_the_layer_below_and_reports_its_source(tmp_path: Path)
     restored = reset.json()["policy"]
     # "Reset" clears the web customization only: the external override is still in force.
     assert (restored["address_as"], restored["_source"]) == ("Maintainer", "profile_override")
-    assert "user_preferences" not in rt.db.get_policy_overrides()
+    assert "user_preferences" not in _local_overrides(rt)
 
 
 def test_a_web_edit_and_a_reset_are_on_the_ledger(tmp_path: Path):
@@ -739,9 +763,9 @@ def test_the_contract_accepts_its_boundary_values_and_stores_what_it_checked(tmp
 
     # A form of address is stored without the whitespace around it.
     assert client.put("/api/site/policies/user_preferences", json={"address_as": "  Maintainer  "}).status_code == 200
-    assert rt.db.get_policy_overrides()["user_preferences"] == {"address_as": "Maintainer"}
+    assert _local_overrides(rt)["user_preferences"] == {"address_as": "Maintainer"}
     assert client.put("/api/site/policies/user_preferences", json={"address_as": "称" * 64}).status_code == 200
-    assert len(rt.db.get_policy_overrides()["user_preferences"]["address_as"]) == 64
+    assert len(_local_overrides(rt)["user_preferences"]["address_as"]) == 64
     # Both ends of the alert range are inside it.
     for value in (2, 10):
         assert client.put("/api/site/policies/hard_gates", json={"retry_breaker": {"alert_at_attempt": value}}).status_code == 200
@@ -802,7 +826,7 @@ def test_every_key_outside_the_contract_is_refused_with_422_and_nothing_is_writt
             assert "网页可改的字段只有" in detail or "网页可编辑的策略只有" in detail, resp.text
 
     # Nothing was written, and a refused request leaves nothing on the ledger.
-    assert rt.db.get_policy_overrides() == {}
+    assert _local_overrides(rt) == {}
     assert rt.db.list_audit_events(entity_type="policy") == []
     assert rt.policies.get_policy("user_preferences")["address_as"] == "Developer"
 
@@ -814,7 +838,7 @@ def test_every_key_outside_the_contract_is_refused_with_422_and_nothing_is_writt
     ):
         resp = client.put(f"/api/site/policies/{policy_id}", json=patch)
         assert resp.status_code == 422 and "没有可更新的字段" in resp.json()["detail"], resp.text
-    assert rt.db.get_policy_overrides() == {}
+    assert _local_overrides(rt) == {}
     assert rt.db.list_audit_events(entity_type="policy") == []
     # A reset of an id no policy file declares is not found.
     assert client.post("/api/site/policies/ai_soul/reset").status_code == 404
@@ -860,8 +884,8 @@ def test_an_orphan_override_and_malformed_values_are_migrated_in_one_pass(tmp_pa
     # more, and — under an editable field — a value of the wrong type, stored before any
     # type was checked.
     orphan = {"policy_id": "ai_soul", "name": "旧版人设策略", "address_as": PRIVATE_NICKNAME, "tone": "warm"}
-    rt.db.save_policy_override("ai_soul", orphan)
-    rt.db.save_policy_override("user_preferences", {"address_as": True})
+    _write_local_override(rt, "ai_soul", orphan)
+    _write_local_override(rt, "user_preferences", {"address_as": True})
 
     # Even before the migration runs, an override with no policy below it is never shown as a policy.
     rt.policies.invalidate_cache()
@@ -880,7 +904,7 @@ def test_an_orphan_override_and_malformed_values_are_migrated_in_one_pass(tmp_pa
     assert (migrated["kept_fields"], migrated["stripped_fields"]) == ([], {"address_as": "invalid_value"})
     assert migrated["previous_snapshot"] == {"address_as": True}
     # The orphan is gone and so is the malformed value: there was nothing legal to keep.
-    assert rt.db.get_policy_overrides() == {}
+    assert _local_overrides(rt) == {}
     assert "ai_soul" not in rt.policies.list_policies()
     audit = {event["entity_id"]: event for event in rt.db.list_audit_events(entity_type="policy")}
     assert set(audit) == {"ai_soul", "user_preferences"}
@@ -893,13 +917,13 @@ def test_an_orphan_override_and_malformed_values_are_migrated_in_one_pass(tmp_pa
     # The malformed historical value no longer decides what the field accepts: a valid
     # string is accepted, and the card shows it.
     rt.policies.update_policy("user_preferences", {"address_as": "Maintainer"})
-    assert rt.db.get_policy_overrides() == {"user_preferences": {"address_as": "Maintainer"}}
+    assert _local_overrides(rt) == {"user_preferences": {"address_as": "Maintainer"}}
     assert rt.policies.render_user_preferences_card().startswith("[协作对象] 称呼：Maintainer")
 
 
 def test_a_legacy_snapshot_loses_the_fields_the_web_may_not_change_and_keeps_the_rest(tmp_path: Path):
     rt = _runtime(tmp_path)
-    rt.db.save_policy_override(
+    _write_local_override(rt,
         "hard_gates",
         {
             "policy_id": "hard_gates",
@@ -931,7 +955,7 @@ def test_a_legacy_snapshot_loses_the_fields_the_web_may_not_change_and_keeps_the
         "1.2.0",
         "1.2.0",
     )
-    assert rt.db.get_policy_overrides() == {"hard_gates": {"retry_breaker": {"alert_at_attempt": 7}}}
+    assert _local_overrides(rt) == {"hard_gates": {"retry_breaker": {"alert_at_attempt": 7}}}
     assert retry_alert_threshold(rt.policies.get_policy("hard_gates")["retry_breaker"]) == 7
     # The tool lists are the YAML's again, as they always should have been.
     assert rt.policies.get_policy("hard_gates")["command_tool_patterns"] != ["bash"]
@@ -940,12 +964,12 @@ def test_a_legacy_snapshot_loses_the_fields_the_web_may_not_change_and_keeps_the
 def test_a_sparse_row_with_an_illegal_field_is_corrected_and_an_old_receipt_is_left_alone(tmp_path: Path):
     rt = _runtime(tmp_path)
     # A sparse row that predates the contract: one legal field, one the web may not change.
-    rt.db.save_policy_override(
+    _write_local_override(rt,
         "anti_laziness",
         {"execution": {"rules": ["网页改过的执行规矩"]}, "command_tool_patterns": ["bash"], "not_a_field": 1},
     )
     # A row that already fits the contract is not rewritten and writes no event.
-    rt.db.save_policy_override("user_preferences", {"address_as": "Maintainer"})
+    _write_local_override(rt, "user_preferences", {"address_as": "Maintainer"})
 
     (event,) = rt.policies.migrate_legacy_overrides()
 
@@ -955,7 +979,7 @@ def test_a_sparse_row_with_an_illegal_field_is_corrected_and_an_old_receipt_is_l
         "command_tool_patterns": "unknown_field",
         "not_a_field": "unknown_field",
     }
-    assert rt.db.get_policy_overrides() == {
+    assert _local_overrides(rt) == {
         "anti_laziness": {"execution": {"rules": ["网页改过的执行规矩"]}},
         "user_preferences": {"address_as": "Maintainer"},
     }
@@ -984,7 +1008,7 @@ def test_an_override_row_is_reported_while_it_equals_the_yaml_and_reset_deletes_
             [],
         )
         assert "_override_legacy" not in doc
-        assert rt.db.get_policy_overrides() == {"user_preferences": {"address_as": "Maintainer-Web"}}
+        assert _local_overrides(rt) == {"user_preferences": {"address_as": "Maintainer-Web"}}
         listed = client.get("/api/site/policies").json()["policies"]["user_preferences"]
         assert (listed["_has_ui_override"], listed["_ui_override_fields"]) == (True, ["address_as"])
 
@@ -1004,7 +1028,7 @@ def test_an_override_row_is_reported_while_it_equals_the_yaml_and_reset_deletes_
     restored = reset.json()["policy"]
     assert (restored["address_as"], restored["_source"]) == ("Maintainer-Yaml-2", "default")
     assert (restored["_has_ui_override"], restored["_ui_override_fields"], restored["_override_fields"]) == (False, [], [])
-    assert "user_preferences" not in rt.db.get_policy_overrides()
+    assert "user_preferences" not in _local_overrides(rt)
     audit = _policy_audit(rt, "user_preferences")
     assert [event["event_type"] for event in audit] == ["policy_override_updated", "policy_override_reset"]
     assert audit[1]["payload"]["cleared_fields"] == ["address_as"]
@@ -1021,7 +1045,7 @@ def test_an_override_row_is_reported_while_it_equals_the_yaml_and_reset_deletes_
 
 def test_a_row_that_only_holds_the_legacy_flag_is_reported_as_no_override(tmp_path: Path):
     rt = _runtime(tmp_path)
-    rt.db.save_policy_override("user_preferences", {"_legacy_snapshot": True})
+    _write_local_override(rt, "user_preferences", {"_legacy_snapshot": True})
     rt.policies.invalidate_cache()
 
     doc = rt.policies.get_policy("user_preferences")
@@ -1050,7 +1074,7 @@ def test_a_failed_audit_write_rolls_the_override_back_and_leaves_the_cache_alone
         rt.policies.update_policy("user_preferences", {"address_as": "Maintainer-Custom"})
     # The row is what it was, the trail says nothing about a write that did not happen, and
     # the read cache was not dropped: a dropped cache would be a trace of a write that never landed.
-    assert rt.db.get_policy_overrides() == {"user_preferences": {"address_as": "Maintainer"}}
+    assert _local_overrides(rt) == {"user_preferences": {"address_as": "Maintainer"}}
     assert rt.policies.get_policy("user_preferences") == before
     assert len(_policy_audit(rt, "user_preferences")) == 1
     assert len(invalidations) == 0
@@ -1058,15 +1082,15 @@ def test_a_failed_audit_write_rolls_the_override_back_and_leaves_the_cache_alone
     # The same for a reset: the row stays, the cache stays.
     with pytest.raises(RuntimeError, match="ledger is closed"):
         rt.policies.reset_policy("user_preferences")
-    assert rt.db.get_policy_overrides() == {"user_preferences": {"address_as": "Maintainer"}}
+    assert _local_overrides(rt) == {"user_preferences": {"address_as": "Maintainer"}}
     assert rt.policies.get_policy("user_preferences") == before
     assert len(invalidations) == 0
 
     # And for the migration: a whole snapshot stays as it was, not half rewritten.
-    rt.db.save_policy_override("hard_gates", {"policy_id": "hard_gates", "version": "1.2.0", "enabled": True})
+    _write_local_override(rt, "hard_gates", {"policy_id": "hard_gates", "version": "1.2.0", "enabled": True})
     with pytest.raises(RuntimeError, match="ledger is closed"):
         rt.policies.migrate_legacy_overrides()
-    assert rt.db.get_policy_overrides()["hard_gates"] == {
+    assert _local_overrides(rt)["hard_gates"] == {
         "policy_id": "hard_gates",
         "version": "1.2.0",
         "enabled": True,
@@ -1076,7 +1100,7 @@ def test_a_failed_audit_write_rolls_the_override_back_and_leaves_the_cache_alone
     # The store is writable again once the ledger is back.
     monkeypatch.undo()
     rt.policies.update_policy("user_preferences", {"address_as": "Maintainer-After"})
-    assert rt.db.get_policy_overrides()["user_preferences"] == {"address_as": "Maintainer-After"}
+    assert _local_overrides(rt)["user_preferences"] == {"address_as": "Maintainer-After"}
     assert rt.policies.get_policy("user_preferences")["address_as"] == "Maintainer-After"
 
 
@@ -1092,7 +1116,7 @@ def test_two_engines_on_one_store_never_lose_each_others_fields(tmp_path: Path):
     # write transaction, not the stale cache: both fields survive.
     other.policies.update_policy("user_preferences", {"non_negotiables": ["另一侧保存的红线"]})
 
-    assert rt.db.get_policy_overrides()["user_preferences"] == {
+    assert _local_overrides(rt)["user_preferences"] == {
         "address_as": "Maintainer-A",
         "non_negotiables": ["另一侧保存的红线"],
     }
@@ -1112,7 +1136,7 @@ def test_two_engines_on_one_store_never_lose_each_others_fields(tmp_path: Path):
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         assert list(pool.map(save, zip(engines, patches))) == ["saved"] * 3
-    stored = rt.db.get_policy_overrides()["user_preferences"]
+    stored = _local_overrides(rt)["user_preferences"]
     assert stored["expression_style"] == ["引擎一的表达偏好"]
     assert stored["thinking_framework"] == ["引擎二的思考判断"]
     assert (stored["address_as"], stored["non_negotiables"]) == ("Maintainer-B", ["另一侧保存的红线"])
@@ -1161,7 +1185,7 @@ def test_the_request_the_shipped_console_sends_is_still_accepted_and_stored_spar
         assert list(pool.map(send, _console_save_requests())) == [200, 200, 200]
 
     # Only what the console changed is stored; a field it merely echoed keeps following the YAML.
-    assert rt.db.get_policy_overrides() == {
+    assert _local_overrides(rt) == {
         "user_preferences": {"address_as": "Maintainer"},
         "hard_gates": {"retry_breaker": {"alert_at_attempt": 5}},
     }
@@ -1183,7 +1207,7 @@ def test_two_saves_of_different_fields_of_one_policy_both_survive(tmp_path: Path
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert list(pool.map(send, patches)) == [200, 200]
 
-    assert rt.db.get_policy_overrides()["user_preferences"] == {
+    assert _local_overrides(rt)["user_preferences"] == {
         "address_as": "Maintainer",
         "non_negotiables": ["仅保留一条自定义红线"],
     }
@@ -1219,7 +1243,7 @@ def test_a_malformed_patch_is_rejected_with_422_and_nothing_is_written(tmp_path:
         assert resp.status_code == 422, (policy_id, patch, resp.text)
         assert resp.json()["detail"].startswith(policy_id), resp.text
 
-    assert rt.db.get_policy_overrides() == {}
+    assert _local_overrides(rt) == {}
     assert rt.policies.get_policy("user_preferences")["address_as"] == "Developer"
 
     # Positive control: a well-typed patch on the same fields is accepted.
@@ -1278,7 +1302,7 @@ def test_a_structured_thinking_entry_is_rendered_as_a_readable_sentence(tmp_path
 
 def test_a_malformed_value_stored_by_an_older_build_reads_as_an_empty_section(tmp_path: Path):
     rt = _runtime(tmp_path)
-    rt.db.save_policy_override("user_preferences", {"expression_style": "结论先行", "non_negotiables": {"a": 1}})
+    _write_local_override(rt, "user_preferences", {"expression_style": "结论先行", "non_negotiables": {"a": 1}})
     rt.policies.invalidate_cache()
 
     card = rt.policies.render_user_preferences_card()
@@ -2427,8 +2451,8 @@ def test_blank_pattern_entries_are_rejected_and_ignored_defensively(tmp_path: Pa
         assert client.put("/api/site/policies/hard_gates", json={"high_risk_patterns": []}).status_code == 200
 
     # Defensive consumer guard even if a legacy DB/YAML row holds an empty string.
-    rt.db.save_policy_override("anti_laziness", {"execution": {"trigger_keywords": [""]}})
-    rt.db.save_policy_override("hard_gates", {"high_risk_patterns": [""]})
+    _write_local_override(rt, "anti_laziness", {"execution": {"trigger_keywords": [""]}})
+    _write_local_override(rt, "hard_gates", {"high_risk_patterns": [""]})
     rt.policies.invalidate_cache()
     from ai_flywheel.core.hooks import ThinHookProcessor
 
@@ -2520,7 +2544,7 @@ def test_pending_root_cause_observation_is_blocked_across_p02_p03_and_p04(tmp_pa
 def test_previously_migrated_legacy_marked_row_is_quarantined_and_cannot_shadow_yaml(tmp_path: Path):
     rt = _runtime(tmp_path)
     # Simulate an older migration build leaving `_legacy_snapshot: true` alongside unconfirmed fields.
-    rt.db.save_policy_override("user_preferences", {"_legacy_snapshot": True, "address_as": "StaleOldAddress"})
+    _write_local_override(rt, "user_preferences", {"_legacy_snapshot": True, "address_as": "StaleOldAddress"})
     rt.policies.invalidate_cache()
     # Even before migration runs, the unconfirmed legacy-marked row must not shadow YAML.
     assert rt.policies.get_policy("user_preferences")["address_as"] == "Developer"
@@ -2532,14 +2556,14 @@ def test_previously_migrated_legacy_marked_row_is_quarantined_and_cannot_shadow_
     assert events[0]["quarantined_for_confirmation"] is True
     assert events[0]["kept_fields"] == []
     assert events[0]["previous_snapshot"] == {"_legacy_snapshot": True, "address_as": "StaleOldAddress"}
-    assert "user_preferences" not in rt.db.get_policy_overrides()
+    assert "user_preferences" not in _local_overrides(rt)
     assert rt.policies.get_policy("user_preferences")["address_as"] == "Developer"
     # Idempotent: second migration writes nothing.
     assert rt.policies.migrate_legacy_overrides() == []
 
     # When an audit record explicitly confirmed one field, that field stays while unconfirmed ones quarantine.
     rt.policies.update_policy("user_preferences", {"address_as": "ConfirmedUser"})
-    rt.db.save_policy_override(
+    _write_local_override(rt,
         "user_preferences",
         {"_legacy_snapshot": True, "address_as": "ConfirmedUser", "non_negotiables": ["StaleRedline"]},
     )
@@ -2548,12 +2572,12 @@ def test_previously_migrated_legacy_marked_row_is_quarantined_and_cannot_shadow_
     assert len(events2) == 1
     assert events2[0]["kept_fields"] == ["address_as"]
     assert events2[0]["quarantined_fields"] == ["non_negotiables"]
-    assert rt.db.get_policy_overrides()["user_preferences"] == {"address_as": "ConfirmedUser"}
+    assert _local_overrides(rt)["user_preferences"] == {"address_as": "ConfirmedUser"}
     assert rt.policies.migrate_legacy_overrides() == []
 
     # Value-mismatch check: previously confirming `ExplicitlyConfirmed` must NOT bless a different legacy value.
     rt.policies.update_policy("user_preferences", {"address_as": "ExplicitlyConfirmed"})
-    rt.db.save_policy_override(
+    _write_local_override(rt,
         "user_preferences",
         {"_legacy_snapshot": True, "address_as": "UnconfirmedDifferent"},
     )
@@ -2566,7 +2590,7 @@ def test_previously_migrated_legacy_marked_row_is_quarantined_and_cannot_shadow_
 
     # Live PUT against an unmigrated `_legacy_snapshot: True` row must quarantine stale fields in the same tx
     # and immediately reflect the new confirmed value in the HTTP 200 response.
-    rt.db.save_policy_override(
+    _write_local_override(rt,
         "user_preferences",
         {"_legacy_snapshot": True, "address_as": "StaleBeforePut", "non_negotiables": ["StaleRedline"]},
     )
@@ -2580,7 +2604,7 @@ def test_previously_migrated_legacy_marked_row_is_quarantined_and_cannot_shadow_
         assert pol["_override_fields"] == ["address_as"]
         assert "_override_legacy" not in pol
         assert "StaleRedline" not in pol["non_negotiables"]
-    assert rt.db.get_policy_overrides()["user_preferences"] == {"address_as": "FreshConfirmed"}
+    assert _local_overrides(rt)["user_preferences"] == {"address_as": "FreshConfirmed"}
 
 
 def test_heuristic_and_concrete_check_items_reject_non_string_metadata_values(tmp_path: Path):

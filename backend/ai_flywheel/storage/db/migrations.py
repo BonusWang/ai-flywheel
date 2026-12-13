@@ -35,6 +35,9 @@ class MigrationsMixin:
             # The PreToolUse retry counter lives in memory (`core/hooks.py`): a database
             # written before that still holds the table, and nothing reads it any more.
             conn.execute("DROP TABLE IF EXISTS retry_counters")
+            # Web policy overrides now live as local YAML files under `<data_dir>/policies/*.yaml`:
+            # drop the retired SQLite table on databases written by older builds.
+            conn.execute("DROP TABLE IF EXISTS policy_overrides")
             self._migrate_to_v2(conn, preexisting=preexisting)
             self._migrate_to_v3(conn, preexisting=preexisting)
             self._migrate_approval_recovery(conn)
@@ -99,7 +102,6 @@ class MigrationsMixin:
         self._ensure_column(conn, "workflow_runs", "version", "INTEGER NOT NULL DEFAULT 1")
         self._ensure_column(conn, "workflow_runs", "created_at", f"TEXT NOT NULL DEFAULT '{now}'")
         self._ensure_column(conn, "workflow_runs", "updated_at", f"TEXT NOT NULL DEFAULT '{now}'")
-        self._ensure_column(conn, "policy_overrides", "created_at", f"TEXT NOT NULL DEFAULT '{now}'")
         self._ensure_column(conn, "workflow_lock", "expires_at", "TEXT")
         self._ensure_column(conn, "workflow_lock", "created_at", f"TEXT NOT NULL DEFAULT '{now}'")
         self._ensure_column(conn, "workflow_lock", "updated_at", f"TEXT NOT NULL DEFAULT '{now}'")
