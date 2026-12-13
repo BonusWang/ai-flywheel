@@ -20,7 +20,7 @@ export interface RuleRecord {
   forbidden_routes: string[]
   applicable_skills: string[]
   source_pointers: string[]
-  status: 'unverified_active' | 'verified_active' | 'needs_revision' | 'dormant' | 'retired'
+  status: 'unverified_active' | 'verified_active' | 'needs_revision' | 'dormant' | 'parked' | 'retired'
   version: number
   origin_session_key: string | null
   hit_count: number
@@ -33,6 +33,10 @@ export interface RuleRecord {
   supersedes_rule_id?: string | null
   effective_from?: string | null
   effective_to?: string | null
+  why?: string
+  sunset_condition?: string
+  apply_when?: string
+  parked_at?: string | null
   created_at: string
   updated_at: string
 }
@@ -608,6 +612,7 @@ export interface OutcomeRecord {
   used_skills: string[]
   artifacts: string[]
   used_knowledge_paths: string[]
+  rule_attributions?: Array<Record<string, string>>
   receipt_hash: string
   revalidation_effects: Array<Record<string, any>>
   created_at: string
@@ -625,6 +630,19 @@ export interface DreamResult {
   dry_run?: boolean
   period_key: string
   auto_dormant_rules: Array<{ rule_id: string; title: string; created_at?: string }>
+  auto_parked_rules?: Array<{
+    rule_id: string
+    title: string
+    last_hit_at?: string | null
+    created_at?: string
+    parked_at?: string
+  }>
+  auto_retired_parked_rules?: Array<{
+    rule_id: string
+    title: string
+    parked_at?: string | null
+    effective_to?: string
+  }>
   auto_archived_observations?: Array<{
     obs_id: string
     root_cause_key?: string
@@ -651,6 +669,22 @@ export interface DreamResult {
     rule_b: string
     title_b: string
     trigger_overlap: number
+  }>
+  demote_to_card_candidates?: Array<{
+    rule_id: string
+    title: string
+    project: string
+    status: string
+    reason: string
+  }>
+  graduate_to_code_candidates?: Array<{
+    rule_id: string
+    title: string
+    status: string
+    suggested_mechanism: string
+    mechanisms?: string[]
+    matched_signals?: string[]
+    reason: string
   }>
   skill_alerts: Array<{
     skill_name: string

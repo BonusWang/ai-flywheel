@@ -150,6 +150,7 @@ export const RULE_STATUS_LABELS: Record<string, string> = {
   unverified_active: '试运行',
   needs_revision: '需修改',
   dormant: '已休眠',
+  parked: '停放观察',
   retired: '已停用',
 }
 

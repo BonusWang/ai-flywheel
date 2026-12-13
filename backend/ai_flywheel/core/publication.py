@@ -298,6 +298,7 @@ class PublicationLayer:
             RuleStatus.VERIFIED_ACTIVE.value: 0,
             RuleStatus.NEEDS_REVISION.value: 0,
             RuleStatus.DORMANT.value: 0,
+            RuleStatus.PARKED.value: 0,
             RuleStatus.RETIRED.value: 0,
         }
         for r in rules:

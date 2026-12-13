@@ -302,9 +302,12 @@ def _build_p02_prompt(
         "with NO reusable takeaway, you MUST set worthy=false, category='temp_chat', and skip_reason (do NOT fabricate lessons).\n"
         "Analyze the sessions for:\n"
         "(1) worthiness + factual lessons with CLEAN concise Chinese titles (NEVER use raw IDs like 'codex · 01a2072f'),\n"
-        "(2) mistakes/pitfalls for the Mistake Observation Pool graded as 'red_silent' (silent failure or user-caught outage) "
-        "or 'yellow_caught' (self/tool caught), with root_cause_key (kebab-case) and thinking_root_cause. A one-off minor "
-        "slip that was corrected on the spot is NOT a mistake observation: NEVER report it (do NOT emit 'green_minor'); "
+        "(2) mistakes/pitfalls for the Mistake Observation Pool graded as 'red_silent' or 'yellow_caught', with "
+        "root_cause_key (kebab-case) and thinking_root_cause. STRICT red_silent GATE: use 'red_silent' ONLY for "
+        "irreversible data destruction (不可逆数据破坏), secret/privacy leak (密钥/隐私泄露), or unverified/fabricated "
+        "delivery without evidence (无证据伪造交付); ordinary debugging/troubleshooting or single-project specific faults "
+        "MUST be graded 'yellow_caught' or recorded under project 'events' (NEVER 'red_silent'). A one-off minor slip "
+        "that was corrected on the spot is NOT a mistake observation: NEVER report it (do NOT emit 'green_minor'); "
         "report a 'yellow_caught' mistake only when it can recur across tasks,\n"
         "(3) dissents/exceptions where a session shows an existing rule or experience card does NOT apply (preserve counter-evidence),\n"
         "(4) repeated multi-step workflows worth encapsulating into a new Skill or updating an existing Skill "
@@ -753,10 +756,19 @@ def _build_p03_prompt(
         "sections named below. Only a generic note with no page type of its own carries frontmatter "
         f"including freshness_tier (volatile|evolving|evergreen), last_verified: {today}, valid_until, "
         f'and sections "## 适用前提与失效条件" and "## 分歧与反例"{knowledge_doc_routing}.\n'
-        '2. "flywheel_rule": ONLY emit for items in eligible_promotions (either red_silent or occurrence_count>=3). '
-        'relative_path=null, action="register_rule", MUST include rule_payload with EXACT keys: '
+        '2. "flywheel_rule": ONLY emit for items in eligible_promotions (either red_silent or occurrence_count>=3) '
+        "that pass BOTH the 6-MONTH SURVIVAL TEST (still valid 6 months later + concretely changes future decisions + "
+        "not already covered by existing_rules) AND the STRUCTURE-FIRST PRINCIPLE (if a pitfall can be deterministically "
+        'blocked by lint/AST/Hook/automated test, do NOT emit a prose flywheel_rule — record it in the optional '
+        'top-level "structural_backlog" array instead). Global rules MUST apply cross-project ("projects":["generic"] '
+        "or multiple projects; single-project specifics belong in a project experience/incident card, not a global rule). "
+        "When existing_rules is near the active cap or overlaps an existing rule, prefer merging by setting "
+        '"supersedes_rule_id" to the replaced rule_id (Merge-Before-Create). '
+        'relative_path=null, action="register_rule", MUST include rule_payload with keys: '
         '{"title":"简短中文标题","domain":"engineering","projects":["generic"],"triggers":["kw1","kw2"],'
-        '"checklist":["检查项1","检查项2"],"forbidden_routes":["禁忌路线"],"root_cause_key":"optional-key"}.\n'
+        '"checklist":["检查项1","检查项2"],"forbidden_routes":["禁忌路线"],'
+        '"why":"防什么具体故障","apply_when":"情境触发征兆","sunset_condition":"失效前提",'
+        '"root_cause_key":"optional-key","supersedes_rule_id":"optional-replaced-rule-id"}.\n'
         '3. "skill_improvement" (ONLY for high-value repeated multi-step workflows from repeated_workflows): '
         'relative_path="<skill-dir>/SKILL.md", action="create|update". For action="update" the directory MUST be the name of '
         "an existing skill from existing_skill_names (for example repeated_workflows[].existing_skill_match), never a new "
@@ -774,7 +786,9 @@ def _build_p03_prompt(
         '{"planned_writes":[{"target_kind":"...","action":"...","title":"...","summary":"...","relative_path":"... or null",'
         '"source_session_keys":["..."],"content_preview":"...","rule_payload":{...},"skill_route":{...}'
         + (',"wiki_route":{"page_type":"...","project":"... or null","reason":"..."}' if routable else "")
-        + "}]}\n\n"
+        + "}]}\n"
+        'Optional top-level key when structure-first items apply: '
+        '"structural_backlog":[{"title":"可选：可由lint/AST/Hook/测试拦截的坑","mechanism":"lint|ast|hook|test","reason":"..."}].\n\n'
         + json.dumps(payload, ensure_ascii=False)
     )
 

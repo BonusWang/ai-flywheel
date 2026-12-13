@@ -244,18 +244,29 @@ class PostApprovalStagesMixin:
                         str(sk): str(version) for sk, version in sessions.items() if str(sk)
                     }
         by_rule: dict[str, list[dict[str, Any]]] = {}
+        parked_blind_violations: dict[str, list[dict[str, Any]]] = {}
         for entry in p02_payload.get("rule_evaluations") or []:
             if not isinstance(entry, dict):
                 continue
             rule_id = str(entry.get("rule_id") or "")
             session_key = str(entry.get("session_key") or "")
-            if rule_id not in offered or session_key not in admitted or session_key in taken_out_sessions:
+            if not rule_id or session_key not in admitted or session_key in taken_out_sessions:
                 continue
-            if session_key not in offered_sessions.get(rule_id, set()):
-                continue
-            by_rule.setdefault(rule_id, []).append(entry)
+            if rule_id in offered and session_key in offered_sessions.get(rule_id, set()):
+                by_rule.setdefault(rule_id, []).append(entry)
+            elif (
+                str(entry.get("verdict") or "") == "violated"
+                and str(entry.get("evidence") or "").strip()
+            ):
+                # Blind-test recovery: a parked rule was intentionally withheld from preflight,
+                # so it will not appear in `offered`, yet an evidenced P02 violation must
+                # restore it immediately to `verified_active`.
+                parked_candidate = self.db.get_rule(rule_id)
+                if parked_candidate is not None and parked_candidate.status == RuleStatus.PARKED:
+                    parked_blind_violations.setdefault(rule_id, []).append(entry)
 
         active_statuses = {RuleStatus.UNVERIFIED_ACTIVE, RuleStatus.VERIFIED_ACTIVE}
+        settled_history_events = {"p02_review_pass", "signal_recurrence", "restored_from_parked"}
         effects: list[dict[str, Any]] = []
         for rule_id, entries in by_rule.items():
             rule = self.db.get_rule(rule_id)
@@ -265,12 +276,13 @@ class PostApprovalStagesMixin:
             if any(
                 isinstance(h, dict)
                 and h.get("run_id") == run.run_id
-                and h.get("event") in {"p02_review_pass", "signal_recurrence"}
+                and h.get("event") in settled_history_events
                 for h in (rule.revalidation_history or [])
             ):
                 effects.append({"rule_id": rule_id, "action": "skipped_already_settled"})
                 continue
-            if rule.status not in active_statuses:
+            is_parked = rule.status == RuleStatus.PARKED
+            if rule.status not in active_statuses and not is_parked:
                 effects.append(
                     {"rule_id": rule_id, "action": "skipped_inactive", "status": rule.status.value}
                 )
@@ -353,6 +365,24 @@ class PostApprovalStagesMixin:
                 session_key = str(first.get("session_key") or "")
                 evidence = str(first.get("evidence") or "")
                 prev_status = rule.status.value
+                if is_parked:
+                    self.activation.restore_rule_from_parked(
+                        rule_id,
+                        reason=f"p02_review_violation: {evidence[:160]}",
+                        actor="p04_write",
+                        session_key=session_key,
+                        run_id=run.run_id,
+                    )
+                    effects.append(
+                        {
+                            "rule_id": rule_id,
+                            "action": "restored_from_parked",
+                            "from": prev_status,
+                            "to": RuleStatus.VERIFIED_ACTIVE.value,
+                            "session_key": session_key,
+                        }
+                    )
+                    continue
                 updated_rule = self.activation.mark_rule_recurrence(
                     rule_id,
                     reason=f"p02_review_violation: {evidence[:160]}",
@@ -382,6 +412,11 @@ class PostApprovalStagesMixin:
                         "to": RuleStatus.NEEDS_REVISION.value,
                         "session_key": session_key,
                     }
+                )
+                continue
+            if is_parked:
+                effects.append(
+                    {"rule_id": rule_id, "action": "skipped_inactive", "status": rule.status.value}
                 )
                 continue
             passed = [
@@ -432,6 +467,39 @@ class PostApprovalStagesMixin:
                     "action": "promoted" if prev_status != rule.status else "confirmed",
                     "from": prev_status.value,
                     "to": rule.status.value,
+                    "session_key": session_key,
+                }
+            )
+        for rule_id, entries in parked_blind_violations.items():
+            if rule_id in by_rule:
+                continue
+            rule = self.db.get_rule(rule_id)
+            if rule is None or rule.status != RuleStatus.PARKED:
+                continue
+            if any(
+                isinstance(h, dict)
+                and h.get("run_id") == run.run_id
+                and h.get("event") in settled_history_events
+                for h in (rule.revalidation_history or [])
+            ):
+                effects.append({"rule_id": rule_id, "action": "skipped_already_settled"})
+                continue
+            first = entries[0]
+            session_key = str(first.get("session_key") or "")
+            evidence = str(first.get("evidence") or "")
+            self.activation.restore_rule_from_parked(
+                rule_id,
+                reason=f"p02_review_violation: {evidence[:160]}",
+                actor="p04_write",
+                session_key=session_key,
+                run_id=run.run_id,
+            )
+            effects.append(
+                {
+                    "rule_id": rule_id,
+                    "action": "restored_from_parked",
+                    "from": RuleStatus.PARKED.value,
+                    "to": RuleStatus.VERIFIED_ACTIVE.value,
                     "session_key": session_key,
                 }
             )
@@ -1425,12 +1493,19 @@ class PostApprovalStagesMixin:
         if run.phase in {"both", "weekly"}:
             dream_report = _facade_module().run_dream_consolidation(self.cfg, self.db, run_id=run.run_id)
         core_card_info = _facade_module().rebuild_core_card(self.cfg, self.db)
-        dream_note = (
-            f"，周五蒸馏自动休眠 {len(dream_report['auto_dormant_rules'])} 条零命中规则、"
-            f"标记 {len(dream_report['expired_cards'])} 篇过期经验卡"
-            if dream_report
-            else ""
-        )
+        dream_note = ""
+        if dream_report:
+            parked_n = len(dream_report.get("auto_parked_rules") or [])
+            retired_n = len(dream_report.get("auto_retired_parked_rules") or [])
+            park_tail = (
+                f"、停放 {parked_n} 条、盲测停用 {retired_n} 条"
+                if (parked_n or retired_n)
+                else ""
+            )
+            dream_note = (
+                f"，周五蒸馏自动休眠 {len(dream_report['auto_dormant_rules'])} 条零命中规则"
+                f"{park_tail}、标记 {len(dream_report['expired_cards'])} 篇过期经验卡"
+            )
         queue_settle_note = (
             f"，队列结算 {len(settled_queue_ids)} 条"
             + (f"、退回 {len(requeued_queue_ids)} 条" if requeued_queue_ids else "")

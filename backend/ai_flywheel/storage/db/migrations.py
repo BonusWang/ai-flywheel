@@ -38,6 +38,11 @@ class MigrationsMixin:
             # Bi-temporal rule lineage: additive columns only, so a database
             # written before lineage existed keeps every row it had.
             self._migrate_rule_lineage(conn)
+            # High-order rule governance: why / apply_when / sunset_condition /
+            # parked_at on `rules`, per-rule decision attribution on `outcomes`, and the
+            # preflight index that turns the session-receipt read into an index seek.
+            # Additive and idempotent, so it runs on every start.
+            self._migrate_rule_governance(conn)
             # The delivery ledger gets its managed-delivery columns here, not in
             # the Feishu layer: the schema must be the same whether or not the
             # Feishu channel is enabled at startup.
@@ -407,6 +412,23 @@ class MigrationsMixin:
         self._ensure_column(conn, "rules", "effective_to", "TEXT")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_rules_supersedes ON rules(supersedes_rule_id)"
+        )
+
+    def _migrate_rule_governance(self, conn: sqlite3.Connection) -> None:
+        """High-order rule governance: additive columns and one preflight index.
+
+        Idempotent: every column goes through ``_ensure_column`` and the index through
+        ``CREATE INDEX IF NOT EXISTS``, so a database written before this step existed
+        converges on every start and an up-to-date one is left as it was.
+        """
+        self._ensure_column(conn, "rules", "why", "TEXT NOT NULL DEFAULT ''")
+        self._ensure_column(conn, "rules", "sunset_condition", "TEXT NOT NULL DEFAULT ''")
+        self._ensure_column(conn, "rules", "apply_when", "TEXT NOT NULL DEFAULT ''")
+        self._ensure_column(conn, "rules", "parked_at", "TEXT")
+        self._ensure_column(conn, "outcomes", "rule_attributions_json", "TEXT NOT NULL DEFAULT '[]'")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_preflight_client_session "
+            "ON preflight_receipts(client, session_id, created_at DESC)"
         )
 
     def _ensure_outbox_columns(self, conn: sqlite3.Connection) -> None:

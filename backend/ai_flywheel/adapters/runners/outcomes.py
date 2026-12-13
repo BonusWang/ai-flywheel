@@ -38,6 +38,7 @@ from ai_flywheel.adapters.runners.normalizers import (
     normalize_review_events,
     normalize_rule_evaluations,
     sanitize_review_payload,
+    sanitize_review_text,
 )
 from ai_flywheel.adapters.wiki.router import RoutingCandidates
 from ai_flywheel.core.privacy import find_secret_shape, has_private_tags, mask_credential_shapes
@@ -322,6 +323,23 @@ def deposit_page_types(routing_candidates: RoutingCandidates | None) -> frozense
     return frozenset(deposit.page_types) if deposit is not None else frozenset()
 
 
+def _normalize_structural_backlog(raw: Any) -> list[dict[str, str]]:
+    """Sanitize optional P03 ``structural_backlog`` entries (lint/AST/hook/test candidates)."""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, str]] = []
+    for entry in raw[:20]:
+        if not isinstance(entry, dict):
+            continue
+        title = sanitize_review_text(str(entry.get("title") or "")).strip()[:120]
+        mechanism = sanitize_review_text(str(entry.get("mechanism") or "")).strip().lower()[:40]
+        reason = sanitize_review_text(str(entry.get("reason") or "")).strip()[:240]
+        if not title and not reason:
+            continue
+        out.append({"title": title, "mechanism": mechanism or "test", "reason": reason})
+    return out
+
+
 def _plan_from_runner_output(
     parsed: Any,
     *,
@@ -355,7 +373,7 @@ def _plan_from_runner_output(
             f"{noun}未返回可解析的写入计划（缺少 planned_writes 列表），本批不写入。{_NO_FALLBACK_HINT}",
             diagnostics,
         )
-    return _plan_from_items(
+    outcome = _plan_from_items(
         parsed["planned_writes"],
         source=source,
         max_write_set=max_write_set,
@@ -373,6 +391,10 @@ def _plan_from_runner_output(
         max_skill_writes_per_run=max_skill_writes_per_run,
         skill_create_weekly_only=skill_create_weekly_only,
     )
+    outcome.diagnostics.structural_backlog = _normalize_structural_backlog(
+        parsed.get("structural_backlog")
+    )
+    return outcome
 
 
 def _unavailable_review_message(diagnostics: ReviewDiagnostics) -> str:

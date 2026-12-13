@@ -143,6 +143,8 @@ BUILTIN_DICT_SEEDS: tuple[dict[str, Any], ...] = (
           description="证据显示规则需要调整", sort_order=30),
     _item("rule_status", "dormant", "已休眠", "Dormant", group_key="inactive",
           description="长时间未命中，暂时休眠", sort_order=40),
+    _item("rule_status", "parked", "停放观察", "Parked", group_key="inactive",
+          description="长期无复发且无近期命中，停放盲测观察中", sort_order=45),
     _item("rule_status", "retired", "已停用", "Retired", group_key="inactive",
           description="被新规则取代或明确停用", sort_order=50),
 

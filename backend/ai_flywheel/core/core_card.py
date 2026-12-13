@@ -28,6 +28,7 @@ def render_core_card(db: FlywheelDB) -> str:
         key=lambda r: (0 if r.status == RuleStatus.VERIFIED_ACTIVE else 1, -int(r.hit_count), r.updated_at),
     )
     dormant_count = sum(1 for r in rules if r.status == RuleStatus.DORMANT)
+    parked_count = sum(1 for r in rules if r.status == RuleStatus.PARKED)
 
     open_dissents = db.get_open_dissents_by_targets([r.rule_id for r in active_rules[:25]])
     observations = db.list_mistake_observations(status="observing", limit=18)
@@ -35,11 +36,12 @@ def render_core_card(db: FlywheelDB) -> str:
     knowledge_metrics = db.get_knowledge_card_metrics(limit=25)
     freshness_map = db.get_knowledge_freshness_map()
 
+    parked_header = f"、{parked_count} 条停放观察" if parked_count else ""
     lines: list[str] = [
         "# FLYWHEEL-CORE (自动派生核心索引卡)",
         "",
         f"> 生成日期：{today}（{now_iso}）｜ 派生只读视图，由 AI Flywheel 自动刷新（严禁超过 {MAX_LINES} 行 / 24 KB）",
-        f"> 生效规则：{len(active_rules)} 条（另有 {dormant_count} 条休眠）｜ 观察池错题：{len(observations)} 条 ｜ 已登记 Skill：{len(skills)} 个",
+        f"> 生效规则：{len(active_rules)} 条（另有 {dormant_count} 条休眠{parked_header}）｜ 观察池错题：{len(observations)} 条 ｜ 已登记 Skill：{len(skills)} 个",
         "",
         "## 1. 生效避坑规则（按验证级别与命中排序）",
     ]
@@ -52,9 +54,15 @@ def render_core_card(db: FlywheelDB) -> str:
             # A rule without a checklist has no check to show: say so instead of filling the
             # gap with a generic sentence that reads like one.
             chk = (r.checklist[0][:64] if r.checklist else "缺检查项，查看规则详情")
+            cue_parts: list[str] = []
+            if r.apply_when:
+                cue_parts.append(f"征兆:{r.apply_when[:32]}")
+            if r.why:
+                cue_parts.append(f"防:{r.why[:32]}")
+            cue_note = f"（{'；'.join(cue_parts)}）" if cue_parts else ""
             d_list = open_dissents.get(r.rule_id) or []
             d_note = f" ｜ ⚠️分歧({len(d_list)}): {d_list[0]['counter_claim'][:44]}" if d_list else ""
-            lines.append(f"- [{tag} · 命中{r.hit_count}] `{r.rule_id}` **{r.title[:36]}** — {chk}{d_note}")
+            lines.append(f"- [{tag} · 命中{r.hit_count}] `{r.rule_id}` **{r.title[:36]}**{cue_note} — {chk}{d_note}")
 
     lines.extend(["", "## 2. 错题观察池（事不过三聚类 / 高危直通）"])
     if not observations:

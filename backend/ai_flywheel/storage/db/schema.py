@@ -67,6 +67,10 @@ CREATE TABLE IF NOT EXISTS rules (
     supersedes_rule_id TEXT,
     effective_from TEXT,
     effective_to TEXT,
+    why TEXT NOT NULL DEFAULT '',
+    sunset_condition TEXT NOT NULL DEFAULT '',
+    apply_when TEXT NOT NULL DEFAULT '',
+    parked_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -98,6 +102,7 @@ CREATE TABLE IF NOT EXISTS outcomes (
     applied_rule_ids_json TEXT NOT NULL,
     artifacts_json TEXT NOT NULL,
     revalidation_effects_json TEXT NOT NULL DEFAULT '[]',
+    rule_attributions_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL
 );
 
@@ -366,6 +371,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_status_updated ON sessions(status, prior
 CREATE INDEX IF NOT EXISTS idx_sessions_client_project ON sessions(client, project);
 CREATE INDEX IF NOT EXISTS idx_rules_status_hits ON rules(status, hit_count DESC);
 CREATE INDEX IF NOT EXISTS idx_preflight_client_created ON preflight_receipts(client, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_preflight_client_session ON preflight_receipts(client, session_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_outcomes_session_created ON outcomes(session_key, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_retro_status_session ON retro_queue(status, session_key);
 CREATE INDEX IF NOT EXISTS idx_workflow_runs_started ON workflow_runs(started_at DESC);

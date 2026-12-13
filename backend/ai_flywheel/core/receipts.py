@@ -115,6 +115,15 @@ class ReceiptService:
         outcome_id = f"out-{uuid.uuid4().hex[:12]}"
         used_knowledge_paths = [p for p in dict.fromkeys(req.used_knowledge_paths) if p]
         used_skills = [s.strip() for s in dict.fromkeys(req.used_skills) if s and s.strip()]
+        rule_attributions = [
+            {
+                str(k).strip(): redact_text(str(v).strip())
+                for k, v in entry.items()
+                if str(k).strip()
+            }
+            for entry in (req.rule_attributions or [])
+            if isinstance(entry, dict) and entry
+        ]
         payload = {
             "outcome_id": outcome_id,
             "session_key": session_key,
@@ -130,6 +139,7 @@ class ReceiptService:
             "used_skills": used_skills,
             "artifacts": req.artifacts,
             "used_knowledge_paths": used_knowledge_paths,
+            "rule_attributions": rule_attributions,
             "created_at": utc_now_iso(),
         }
         _, receipt_hash = self.fs_store.write_receipt("outcomes", outcome_id, payload)
@@ -148,6 +158,7 @@ class ReceiptService:
             used_skills=used_skills,
             artifacts=req.artifacts,
             used_knowledge_paths=used_knowledge_paths,
+            rule_attributions=rule_attributions,
             created_at=payload["created_at"],
         )
         effects = self.activation.revalidate_from_outcome(record)
@@ -191,7 +202,7 @@ class ReceiptService:
         revalidated_rules = {
             str(effect.get("rule_id"))
             for effect in effects
-            if effect.get("action") == "downgraded_on_recurrence"
+            if effect.get("action") in {"downgraded_on_recurrence", "restored_from_parked"}
         }
         for chk in req.checks:
             if chk.result == CheckResult.FAIL and chk.rule_id:

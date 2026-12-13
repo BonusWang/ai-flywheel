@@ -244,6 +244,7 @@ def build_mcp_server(runtime: FlywheelRuntime) -> MCPServer:
         artifacts: list[str] | None = None,
         used_knowledge_paths: list[str] | None = None,
         used_skills: list[str] | None = None,
+        rule_attributions: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         """Submit structured task verification outcome with submission-time hard gate checks.
 
@@ -255,6 +256,7 @@ def build_mcp_server(runtime: FlywheelRuntime) -> MCPServer:
         - Every rule_id in applied_rule_ids must match one check with the same rule_id, result in {pass, fail}, and non-empty evidence. Pass [] if no rule was exercised.
         - used_knowledge_paths lists Wiki cards actually re-read and helpful in this task (D6 card metrics & auto freshness renewal on real pass).
         - used_skills lists local Skills actually invoked during this task (anti-Skill-theater tracking).
+        - rule_attributions optionally records how matched rules changed concrete task decisions.
         """
         try:
             rec = runtime.receipts.record_outcome(
@@ -272,6 +274,7 @@ def build_mcp_server(runtime: FlywheelRuntime) -> MCPServer:
                     used_skills=used_skills or [],
                     artifacts=artifacts or [],
                     used_knowledge_paths=used_knowledge_paths or [],
+                    rule_attributions=rule_attributions or [],
                 )
             )
             return {

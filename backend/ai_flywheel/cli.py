@@ -116,6 +116,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_doctor.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
+    p_audit = sub.add_parser(
+        "audit-rules",
+        help="Read-only audit of rules (keep / merge / demote / park / graduate) with zero DB writes",
+    )
+    p_audit.add_argument("--json", action="store_true", help="Print the audit report as JSON")
+
     from ai_flywheel.core.onboarding import SUPPORTED_CLIENTS
 
     p_init = sub.add_parser(
@@ -165,6 +171,40 @@ def main(argv: list[str] | None = None) -> int:
                 f"{counts['FAIL']} failure(s)"
             )
         return 0 if report["ok"] else 1
+
+    if args.command == "audit-rules":
+        from ai_flywheel.config import load_config
+        from ai_flywheel.core.dream import AUDIT_ACTION_LABELS, audit_rules_readonly
+
+        try:
+            cfg = load_config(config_path=args.config, base_dir=args.base_dir)
+        except Exception as exc:
+            print(f"cannot load configuration: {exc}", file=sys.stderr)
+            return 1
+        report = audit_rules_readonly(cfg)
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            counts = report["counts"]
+            cap_flag = " [超出上限]" if report["over_cap"] else ""
+            print(
+                f"AI Flywheel audit-rules（只读评估 · 零写库）· "
+                f"活跃规则 {report['active_rules']}/{report['max_active_rules']}{cap_flag} · "
+                f"总计 {report['total_rules']} 条"
+            )
+            summary_parts = [f"{label} {counts.get(key, 0)}" for key, label in AUDIT_ACTION_LABELS.items()]
+            print("汇总：" + " ｜ ".join(summary_parts))
+            if not report["items"]:
+                print("（暂无规则记录）")
+            else:
+                print(f"{'建议':<10} {'状态':<18} {'规则ID':<24} {'标题':<28} 依据")
+                for item in report["items"]:
+                    reason = "；".join(item["reasons"][:2])
+                    print(
+                        f"{item['action_label']:<10} {item['status']:<18} "
+                        f"{item['rule_id']:<24} {item['title'][:26]:<28} {reason}"
+                    )
+        return 0
 
     if args.command == "init-client":
         from ai_flywheel.config import load_config

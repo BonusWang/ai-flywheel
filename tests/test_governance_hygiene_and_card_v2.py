@@ -558,7 +558,7 @@ def _planned_rule(session_key: str = SESSION_KEY) -> dict[str, Any]:
         "rule_payload": {
             "title": "调用外部接口前先校验入参",
             "domain": "engineering",
-            "projects": ["demo"],
+            "projects": ["generic"],
             "triggers": ["入参", "参数校验"],
             "checklist": ["调用前校验入参非空"],
             "forbidden_routes": ["跳过校验直接调用"],

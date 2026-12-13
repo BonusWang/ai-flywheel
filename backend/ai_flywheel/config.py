@@ -376,6 +376,15 @@ class SafetyValvesConfig(BaseModel):
         return bool(self.cli_execution_enabled)
 
 
+class GovernanceConfig(BaseModel):
+    """High-order rule governance thresholds and parked blind-test auto-pruning."""
+
+    max_active_rules: int = Field(default=15, ge=1, le=200)
+    park_after_days: int = Field(default=60, ge=1, le=3650)
+    park_retire_days: int = Field(default=14, ge=1, le=3650)
+    block_single_project_rules: bool = True
+
+
 class FlywheelConfig(BaseModel):
     server: ServerConfig = Field(default_factory=ServerConfig)
     profile: ProfileConfig = Field(default_factory=ProfileConfig)
@@ -383,6 +392,7 @@ class FlywheelConfig(BaseModel):
     sessions: SessionsConfig = Field(default_factory=SessionsConfig)
     knowledge_sink: KnowledgeSinkConfig = Field(default_factory=KnowledgeSinkConfig)
     workflow: WorkflowConfig = Field(default_factory=WorkflowConfig)
+    governance: GovernanceConfig = Field(default_factory=GovernanceConfig)
     runner: RunnerConfig = Field(default_factory=RunnerConfig)
     delivery: DeliveryConfig = Field(default_factory=DeliveryConfig)
     safety_valves: SafetyValvesConfig = Field(default_factory=SafetyValvesConfig)

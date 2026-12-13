@@ -17,6 +17,7 @@ class RuleStatus(str, Enum):
     VERIFIED_ACTIVE = "verified_active"
     NEEDS_REVISION = "needs_revision"
     DORMANT = "dormant"
+    PARKED = "parked"
     RETIRED = "retired"
 
 
@@ -247,6 +248,12 @@ class RuleRecord(BaseModel):
     supersedes_rule_id: str | None = None
     effective_from: str | None = None
     effective_to: str | None = None
+    # High-order rule metadata (pstack-inspired): why the rule exists, when to apply it,
+    # when it becomes obsolete, and when blind-test parking started.
+    why: str = ""
+    sunset_condition: str = ""
+    apply_when: str = ""
+    parked_at: str | None = None
     revalidation_history: list[dict[str, Any]] = Field(default_factory=list)
     created_at: str = Field(default_factory=utc_now_iso)
     updated_at: str = Field(default_factory=utc_now_iso)
@@ -265,6 +272,9 @@ class CreateRuleRequest(BaseModel):
     origin_session_key: str | None = None
     # When set, registering this rule also retires the rule it replaces.
     supersedes_rule_id: str | None = None
+    why: str = ""
+    sunset_condition: str = ""
+    apply_when: str = ""
 
 
 class PreflightResponse(BaseModel):
@@ -335,6 +345,8 @@ class RecordOutcomeRequest(BaseModel):
     # D6 (2026-11-23): Wiki knowledge cards actually re-read and helpful in this task.
     used_knowledge_paths: list[str] = Field(default_factory=list)
     used_skills: list[str] = Field(default_factory=list)
+    # Optional per-rule decision attribution (e.g. [{"rule_id": "...", "effect": "..."}]).
+    rule_attributions: list[dict[str, str]] = Field(default_factory=list)
 
 
 class OutcomeRecord(BaseModel):
@@ -351,6 +363,7 @@ class OutcomeRecord(BaseModel):
     artifacts: list[str]
     used_knowledge_paths: list[str] = Field(default_factory=list)
     used_skills: list[str] = Field(default_factory=list)
+    rule_attributions: list[dict[str, str]] = Field(default_factory=list)
     revalidation_effects: list[dict[str, Any]] = Field(default_factory=list)
     created_at: str = Field(default_factory=utc_now_iso)
 

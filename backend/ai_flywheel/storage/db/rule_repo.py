@@ -7,11 +7,66 @@ import re
 import sqlite3
 import unicodedata
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from ai_flywheel.models import RuleRecord, RuleStatus
 from ai_flywheel.storage.db.schema import SEVERITY_RANK, normalize_root_cause_key
+
+_RECURRENCE_HISTORY_EVENTS = frozenset(
+    {
+        "recurrence_failed",
+        "signal_recurrence",
+        "p02_review_violation",
+        "restored_from_parked",
+    }
+)
+_RECENT_ACTIVITY_HISTORY_EVENTS = _RECURRENCE_HISTORY_EVENTS | frozenset(
+    {"natural_pass", "p02_review_pass"}
+)
+
+
+def is_rule_park_candidate(rule: RuleRecord, cutoff_iso: str) -> bool:
+    """Whether a ``verified_active`` rule has gone stale with no recurrence and no recent hit."""
+    if rule.status != RuleStatus.VERIFIED_ACTIVE:
+        return False
+    if not rule.created_at or rule.created_at >= cutoff_iso:
+        return False
+    if rule.last_hit_at and rule.last_hit_at >= cutoff_iso:
+        return False
+    history = rule.revalidation_history or []
+    dated_recurrences = [
+        str(h.get("at") or "")
+        for h in history
+        if isinstance(h, dict) and str(h.get("event") or "") in _RECURRENCE_HISTORY_EVENTS and h.get("at")
+    ]
+    if rule.recurrence_count > 0 and not dated_recurrences:
+        return False
+    for h in history:
+        if not isinstance(h, dict):
+            continue
+        event = str(h.get("event") or "")
+        at = str(h.get("at") or "")
+        if event in _RECENT_ACTIVITY_HISTORY_EVENTS and at and at >= cutoff_iso:
+            return False
+    return True
+
+
+def is_parked_rule_retire_candidate(rule: RuleRecord, cutoff_iso: str) -> bool:
+    """Whether a ``parked`` rule has completed blind-test observation without recurrence."""
+    if rule.status != RuleStatus.PARKED:
+        return False
+    parked_since = rule.parked_at or rule.updated_at or rule.created_at
+    if not parked_since or parked_since >= cutoff_iso:
+        return False
+    for h in rule.revalidation_history or []:
+        if not isinstance(h, dict):
+            continue
+        event = str(h.get("event") or "")
+        at = str(h.get("at") or "")
+        if event in _RECURRENCE_HISTORY_EVENTS and at and at >= parked_since:
+            return False
+    return True
 
 #: Punctuation that has no ASCII twin under NFKC, folded to the one shape claims are compared in.
 _DISSENT_CLAIM_PUNCTUATION = str.maketrans(
@@ -66,8 +121,9 @@ class RuleRepoMixin:
                     status, version, origin_session_key, hit_count, natural_pass_count,
                     recurrence_count, revalidation_history_json, last_hit_at, dormant_at,
                     root_cause_key, supersedes_rule_id, effective_from, effective_to,
+                    why, sunset_condition, apply_when, parked_at,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(rule_id) DO UPDATE SET
                     title = excluded.title,
                     domain = excluded.domain,
@@ -89,6 +145,10 @@ class RuleRepoMixin:
                     supersedes_rule_id = COALESCE(excluded.supersedes_rule_id, rules.supersedes_rule_id),
                     effective_from = COALESCE(excluded.effective_from, rules.effective_from),
                     effective_to = excluded.effective_to,
+                    why = excluded.why,
+                    sunset_condition = excluded.sunset_condition,
+                    apply_when = excluded.apply_when,
+                    parked_at = excluded.parked_at,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -114,6 +174,10 @@ class RuleRepoMixin:
                     rule.supersedes_rule_id,
                     rule.effective_from,
                     rule.effective_to,
+                    rule.why,
+                    rule.sunset_condition,
+                    rule.apply_when,
+                    rule.parked_at,
                     rule.created_at,
                     now,
                 ),
@@ -146,6 +210,10 @@ class RuleRepoMixin:
             supersedes_rule_id=row["supersedes_rule_id"] if "supersedes_rule_id" in keys else None,
             effective_from=row["effective_from"] if "effective_from" in keys else None,
             effective_to=row["effective_to"] if "effective_to" in keys else None,
+            why=str(row["why"] or "") if "why" in keys else "",
+            sunset_condition=str(row["sunset_condition"] or "") if "sunset_condition" in keys else "",
+            apply_when=str(row["apply_when"] or "") if "apply_when" in keys else "",
+            parked_at=row["parked_at"] if "parked_at" in keys else None,
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
@@ -644,11 +712,14 @@ class RuleRepoMixin:
             )
             return int(cur.rowcount)
 
-    # ---------------- v3 Rule Auto-Dormancy & Growth Metrics ----------------
-    def mark_dormant_stale_rules(self, *, days: int = 14) -> list[dict[str, Any]]:
+    # ---------------- v3 Rule Auto-Dormancy, Parked Blind-Test Pruning & Growth Metrics ----------------
+    def mark_dormant_stale_rules(
+        self, *, days: int = 14, now_utc: datetime | None = None
+    ) -> list[dict[str, Any]]:
         """Auto-demote unverified_active rules older than `days` with hit_count == 0 to dormant."""
-        cutoff = (self.now_datetime() - timedelta(days=days)).isoformat()
-        now = self._now_iso()
+        now_dt = now_utc or self.now_datetime()
+        cutoff = (now_dt - timedelta(days=days)).isoformat()
+        now = now_dt.isoformat()
         demoted: list[dict[str, Any]] = []
         with self.connect() as conn:
             rows = conn.execute(
@@ -683,3 +754,157 @@ class RuleRepoMixin:
         if demoted:
             self._touch_rules()
         return demoted
+
+    def park_stale_verified_rules(
+        self, *, days: int = 60, now_utc: datetime | None = None
+    ) -> list[dict[str, Any]]:
+        """Auto-park verified_active rules older than `days` with no recurrence and no recent hit."""
+        now_dt = now_utc or self.now_datetime()
+        cutoff = (now_dt - timedelta(days=days)).isoformat()
+        now = now_dt.isoformat()
+        parked: list[dict[str, Any]] = []
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM rules WHERE status = ?",
+                (RuleStatus.VERIFIED_ACTIVE.value,),
+            ).fetchall()
+            for row in rows:
+                rule = self._row_to_rule(row)
+                if not is_rule_park_candidate(rule, cutoff):
+                    continue
+                history = list(rule.revalidation_history or [])
+                history.append(
+                    {
+                        "at": now,
+                        "event": "auto_parked",
+                        "from": RuleStatus.VERIFIED_ACTIVE.value,
+                        "to": RuleStatus.PARKED.value,
+                        "days_threshold": days,
+                    }
+                )
+                conn.execute(
+                    """
+                    UPDATE rules
+                    SET status = ?, parked_at = ?, revalidation_history_json = ?, updated_at = ?
+                    WHERE rule_id = ?
+                    """,
+                    (
+                        RuleStatus.PARKED.value,
+                        now,
+                        json.dumps(history, ensure_ascii=False),
+                        now,
+                        rule.rule_id,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO audit_events (
+                        entity_type, entity_id, event_type, actor, summary,
+                        payload_json, from_status, to_status, reason_code, created_at
+                    ) VALUES ('rule', ?, 'auto_parked', 'dream', ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        rule.rule_id,
+                        f"已生效规则超过 {days} 天无复发且无近期命中，自动转入停放观察：{rule.title}",
+                        json.dumps(
+                            {
+                                "days_threshold": days,
+                                "last_hit_at": rule.last_hit_at,
+                                "created_at": rule.created_at,
+                            },
+                            ensure_ascii=False,
+                        ),
+                        RuleStatus.VERIFIED_ACTIVE.value,
+                        RuleStatus.PARKED.value,
+                        "STALE_NO_RECURRENCE",
+                        now,
+                    ),
+                )
+                parked.append(
+                    {
+                        "rule_id": rule.rule_id,
+                        "title": rule.title,
+                        "last_hit_at": rule.last_hit_at,
+                        "created_at": rule.created_at,
+                        "parked_at": now,
+                    }
+                )
+        if parked:
+            self._touch_rules()
+        return parked
+
+    def retire_stale_parked_rules(
+        self, *, days: int = 14, now_utc: datetime | None = None
+    ) -> list[dict[str, Any]]:
+        """Auto-retire parked rules that went `days` in blind-test isolation without recurrence."""
+        now_dt = now_utc or self.now_datetime()
+        cutoff = (now_dt - timedelta(days=days)).isoformat()
+        now = now_dt.isoformat()
+        retired: list[dict[str, Any]] = []
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM rules WHERE status = ?",
+                (RuleStatus.PARKED.value,),
+            ).fetchall()
+            for row in rows:
+                rule = self._row_to_rule(row)
+                if not is_parked_rule_retire_candidate(rule, cutoff):
+                    continue
+                history = list(rule.revalidation_history or [])
+                history.append(
+                    {
+                        "at": now,
+                        "event": "auto_retired_from_parked",
+                        "from": RuleStatus.PARKED.value,
+                        "to": RuleStatus.RETIRED.value,
+                        "days_threshold": days,
+                    }
+                )
+                conn.execute(
+                    """
+                    UPDATE rules
+                    SET status = ?, effective_to = ?, revalidation_history_json = ?, updated_at = ?
+                    WHERE rule_id = ?
+                    """,
+                    (
+                        RuleStatus.RETIRED.value,
+                        now,
+                        json.dumps(history, ensure_ascii=False),
+                        now,
+                        rule.rule_id,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO audit_events (
+                        entity_type, entity_id, event_type, actor, summary,
+                        payload_json, from_status, to_status, reason_code, created_at
+                    ) VALUES ('rule', ?, 'auto_retired_from_parked', 'dream', ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        rule.rule_id,
+                        f"停放观察规则超过 {days} 天无复发，盲测通过并自动停用：{rule.title}",
+                        json.dumps(
+                            {
+                                "days_threshold": days,
+                                "parked_at": rule.parked_at,
+                            },
+                            ensure_ascii=False,
+                        ),
+                        RuleStatus.PARKED.value,
+                        RuleStatus.RETIRED.value,
+                        "PARKED_BLIND_TEST_PASSED",
+                        now,
+                    ),
+                )
+                retired.append(
+                    {
+                        "rule_id": rule.rule_id,
+                        "title": rule.title,
+                        "parked_at": rule.parked_at,
+                        "effective_to": now,
+                    }
+                )
+        if retired:
+            self._touch_rules()
+        return retired

@@ -669,8 +669,9 @@ class SessionRepoMixin:
                 INSERT INTO outcomes (
                     outcome_id, receipt_hash, session_key, client, preflight_receipt_id,
                     origin, status, summary, checks_json, applied_rule_ids_json,
-                    artifacts_json, revalidation_effects_json, used_skills_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    artifacts_json, revalidation_effects_json, used_skills_json,
+                    rule_attributions_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.outcome_id,
@@ -686,6 +687,7 @@ class SessionRepoMixin:
                     json.dumps(record.artifacts, ensure_ascii=False),
                     json.dumps(record.revalidation_effects, ensure_ascii=False),
                     json.dumps(record.used_skills, ensure_ascii=False),
+                    json.dumps(record.rule_attributions, ensure_ascii=False),
                     record.created_at,
                     now,
                 ),
@@ -702,6 +704,11 @@ class SessionRepoMixin:
             for r in rows:
                 keys = set(r.keys())
                 used_skills = json.loads(r["used_skills_json"]) if "used_skills_json" in keys and r["used_skills_json"] else []
+                rule_attributions = (
+                    json.loads(r["rule_attributions_json"])
+                    if "rule_attributions_json" in keys and r["rule_attributions_json"]
+                    else []
+                )
                 out.append(
                     OutcomeRecord(
                         outcome_id=r["outcome_id"],
@@ -716,6 +723,7 @@ class SessionRepoMixin:
                         applied_rule_ids=json.loads(r["applied_rule_ids_json"]),
                         used_skills=used_skills,
                         artifacts=json.loads(r["artifacts_json"]),
+                        rule_attributions=rule_attributions,
                         revalidation_effects=json.loads(r["revalidation_effects_json"]),
                         created_at=r["created_at"],
                     )

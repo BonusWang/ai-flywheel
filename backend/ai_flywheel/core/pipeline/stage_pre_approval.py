@@ -22,7 +22,11 @@ from ai_flywheel.adapters.runners import (
     PlanUnavailableError,
     ReviewUnavailableError,
 )
-from ai_flywheel.adapters.runners.contracts import PlanDiagnostics, PlanOutcome
+from ai_flywheel.adapters.runners.contracts import (
+    PlanDiagnostics,
+    PlanOutcome,
+    is_single_project_rule_projects,
+)
 from ai_flywheel.adapters.runners.prompts import (
     P02_EXISTING_OBSERVATIONS_LIMIT,
     P02_PREFLIGHT_RULES_LIMIT,
@@ -767,6 +771,81 @@ class PreApprovalStagesMixin:
         planned_writes = hand_plan.kept
         governance_only_skipped = hand_plan.documents_left_out
         taken_out_skipped = hand_plan.items_left_out
+
+        # Deterministic high-order rule admission gates:
+        #   1. Single-project concrete rules are demoted out of the global rule plane.
+        #   2. Once active rules (`verified_active` + `unverified_active`) reach
+        #      `cfg.governance.max_active_rules`, new rules without `supersedes_rule_id`
+        #      are blocked (Merge-Before-Create); merging/superseding paths pass through.
+        active_rule_count = sum(
+            1
+            for r in existing_rules
+            if r.status in {RuleStatus.VERIFIED_ACTIVE, RuleStatus.UNVERIFIED_ACTIVE}
+        )
+        max_active_rules = int(self.cfg.governance.max_active_rules)
+        block_single_project = bool(self.cfg.governance.block_single_project_rules)
+        cap_blocked_rules: list[dict[str, Any]] = []
+        single_project_demoted: list[dict[str, Any]] = []
+        kept_new_rules = 0
+        governed_writes: list[PlannedWrite] = []
+        for w in planned_writes:
+            if w.target_kind != "flywheel_rule":
+                governed_writes.append(w)
+                continue
+            rpayload = w.rule_payload if isinstance(w.rule_payload, dict) else {}
+            if block_single_project:
+                single_proj = is_single_project_rule_projects(rpayload.get("projects"))
+                if single_proj:
+                    entry = {
+                        "title": w.title,
+                        "project": single_proj,
+                        "projects": list(rpayload.get("projects") or []),
+                        "root_cause_key": str(rpayload.get("root_cause_key") or ""),
+                        "source_session_keys": list(w.source_session_keys),
+                        "recommendation": "项目经验卡/事故卡",
+                    }
+                    single_project_demoted.append(entry)
+                    self.db.append_audit_event(
+                        entity_type="workflow_run",
+                        entity_id=run.run_id,
+                        event_type="single_project_rule_demoted",
+                        actor="p03_plan",
+                        summary=(
+                            f"规则「{w.title}」仅针对单项目 `{single_proj}`，未建全局规则（建议归入项目经验卡/事故卡）"
+                        ),
+                        payload=entry,
+                        reason_code="SINGLE_PROJECT_RULE_DEMOTED",
+                    )
+                    continue
+            supersedes_id = str(rpayload.get("supersedes_rule_id") or "").strip()
+            if not supersedes_id and (active_rule_count + kept_new_rules) >= max_active_rules:
+                entry = {
+                    "title": w.title,
+                    "active_rule_count": active_rule_count,
+                    "planned_new_rules": kept_new_rules,
+                    "max_active_rules": max_active_rules,
+                    "root_cause_key": str(rpayload.get("root_cause_key") or ""),
+                    "source_session_keys": list(w.source_session_keys),
+                }
+                cap_blocked_rules.append(entry)
+                self.db.append_audit_event(
+                    entity_type="workflow_run",
+                    entity_id=run.run_id,
+                    event_type="active_rule_cap_reached",
+                    actor="p03_plan",
+                    summary=(
+                        f"活跃规则数已达上限（{active_rule_count}/{max_active_rules}），"
+                        f"拦截未指定 supersedes_rule_id 的新规则「{w.title}」（请先合并或替代既有规则）"
+                    ),
+                    payload=entry,
+                    reason_code="ACTIVE_RULE_CAP_REACHED",
+                )
+                continue
+            if not supersedes_id:
+                kept_new_rules += 1
+            governed_writes.append(w)
+        planned_writes = governed_writes
+
         if not self.knowledge.wiki_gate.applicable:
             plan_info.kept_count = len(planned_writes)
         # On a schema-governed Wiki every knowledge_doc is routed before it is adapted: the planner's
@@ -1003,6 +1082,16 @@ class PreApprovalStagesMixin:
             if taken_out_skipped
             else ""
         )
+        cap_blocked_note = (
+            f"；{len(cap_blocked_rules)} 条新规则因活跃规则已达上限（{max_active_rules}）被拦截"
+            if cap_blocked_rules
+            else ""
+        )
+        single_project_note = (
+            f"；{len(single_project_demoted)} 条单项目规则已拦截（建议归入项目经验卡/事故卡）"
+            if single_project_demoted
+            else ""
+        )
         # The plan was not asked of a planner but read off an empty-handed review: the node
         # says so, and claims no deduplication or routing that did not happen.
         short_circuited = plan_info.source == PLAN_SOURCE_SHORT_CIRCUIT
@@ -1017,7 +1106,8 @@ class PreApprovalStagesMixin:
                     if short_circuited
                     else f"查重比对 {len(existing_rules)} 条规则与 {len(existing_skills)} 个技能，"
                     f"整理出 {len(planned_writes)} 项建议（含 {skill_plans} 项 Skill 封装/优化）"
-                    f"{dropped_note}{unrouted_note}{capacity_note}{domain_note}{incident_note}{deferred_note}{governance_note}{taken_out_note}"
+                    f"{dropped_note}{unrouted_note}{capacity_note}{domain_note}{incident_note}"
+                    f"{deferred_note}{governance_note}{taken_out_note}{cap_blocked_note}{single_project_note}"
                 )
             ),
             internal_checks=[
@@ -1127,6 +1217,9 @@ class PreApprovalStagesMixin:
                 "taken_out_session_keys": sorted(_taken_out_sessions),
                 "items_left_out": taken_out_skipped,
                 "plan_item_unknown_source_keys": hand_plan.unknown_source_keys,
+                "cap_blocked_rules": cap_blocked_rules,
+                "single_project_demoted_rules": single_project_demoted,
+                "structural_backlog": list(plan_info.structural_backlog),
             },
         )
 

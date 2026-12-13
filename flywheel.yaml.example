@@ -210,6 +210,18 @@ workflow:
   # `scheduler.missed_today = true` in GET /api/site/automations, but never starts a batch.
   catchup_missed_schedule: true
 
+# High-order rule governance, active rule cap (Merge-Before-Create) and parked blind-test pruning
+governance:
+  # Hard ceiling on active rules (`verified_active` + `unverified_active`). New P03 rules without
+  # `supersedes_rule_id` are deterministically blocked once the cap is reached.
+  max_active_rules: 15
+  # Verified rules with no recurrence and no recent hit for this many days are auto-parked for blind testing.
+  park_after_days: 60
+  # Parked rules with no recurrence for this many days are auto-retired.
+  park_retire_days: 14
+  # Block P03 global `flywheel_rule` creation when `projects` names only a single non-`generic` project.
+  block_single_project_rules: true
+
 # Background AI execution runner for P02/P03/P04
 runner:
   # "dry_run" (zero cost heuristic) | "api" (OpenAI-compatible HTTP / local gateway) | "cli" (local CLI subprocess)

@@ -194,7 +194,7 @@ def _rule(*source_keys: str) -> dict[str, Any]:
         "rule_payload": {
             "title": "调用外部接口前先校验入参",
             "domain": "engineering",
-            "projects": ["demo"],
+            "projects": ["generic"],
             "triggers": ["入参", "参数校验"],
             "checklist": ["调用前校验入参非空", "校验失败时返回明确错误"],
             "forbidden_routes": ["跳过校验直接调用"],
@@ -822,7 +822,7 @@ def test_a_session_declared_skip_while_the_batch_waited_for_approval_produces_no
         "rule_payload": {
             "title": "改测试库配置前先确认环境",
             "domain": "engineering",
-            "projects": ["demo"],
+            "projects": ["generic"],
             "triggers": ["测试库", "改配置"],
             "checklist": ["改前确认环境名", "改完回读生效值"],
             "forbidden_routes": ["凭记忆直接改配置"],

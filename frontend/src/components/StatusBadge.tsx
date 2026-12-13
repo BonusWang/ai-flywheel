@@ -41,6 +41,7 @@ const STATUS_STYLES: Record<string, string> = {
   PENDING: 'bg-bg-sunk text-ink-4 border-line',
   SKIPPED: 'bg-bg-sunk text-ink-4 border-line',
   dormant: 'bg-bg-sunk text-ink-3 border-line-strong',
+  parked: 'bg-amber-soft/70 text-amber-ink border-amber/30',
   retired: 'bg-bg-sunk text-ink-4 border-line',
   archived: 'bg-bg-sunk text-ink-4 border-line',
   dismissed: 'bg-bg-sunk text-ink-4 border-line',

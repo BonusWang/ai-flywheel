@@ -64,6 +64,7 @@ from ai_flywheel.adapters.runners.contracts import (
     _session_keys,
     _slugify,
     _ascii_slug,
+    is_single_project_rule_projects,
     normalize_rule_payload,
 )
 from ai_flywheel.adapters.runners.clients import _as_int
@@ -147,6 +148,7 @@ __all__ = [
     "deposit_page_types",
     "excerpt_session_text",
     "httpx",
+    "is_single_project_rule_projects",
     "normalize_rule_payload",
     "resolve_runner_mode",
     "_JSON_ERROR_NOTES",

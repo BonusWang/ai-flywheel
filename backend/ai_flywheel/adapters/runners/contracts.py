@@ -112,9 +112,11 @@ class PlanDiagnostics:
     # The item quotas this plan was read under, when the Wiki's deposit contract gives
     # project-domain pages a quota of their own: `other`, `domain` and `total`. Else None.
     write_caps: dict[str, int] | None = None
+    # Optional structural-first candidates (lint/AST/hook/test) diverted from prose rules.
+    structural_backlog: list[dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "plan_source": self.source,
             "returned_count": self.returned_count,
             "kept_count": self.kept_count,
@@ -135,6 +137,9 @@ class PlanDiagnostics:
             "model": self.model,
             "write_caps": dict(self.write_caps) if self.write_caps is not None else None,
         }
+        if self.structural_backlog:
+            out["structural_backlog"] = [dict(item) for item in self.structural_backlog]
+        return out
 
 
 @dataclass
@@ -379,6 +384,24 @@ def observation_promotion_missing_fields(obs: dict[str, Any] | None) -> list[str
     ]
 
 
+def is_single_project_rule_projects(projects: Any) -> str | None:
+    """Return the single concrete project name when ``projects`` targets only one non-``generic`` project.
+
+    Returns ``None`` when ``projects`` is empty, includes ``"generic"``, or spans multiple
+    distinct concrete projects. Shared by the P03 single-project rule gate, Dream Tier 2
+    demotion detection, and ``flywheel audit-rules`` so every layer agrees on the boundary.
+    """
+    cleaned = _coerce_str_list(projects)
+    distinct: dict[str, str] = {}
+    for proj in cleaned:
+        low = proj.lower()
+        if low not in distinct:
+            distinct[low] = proj
+    if len(distinct) == 1 and "generic" not in distinct:
+        return next(iter(distinct.values()))
+    return None
+
+
 def normalize_rule_payload(item: PlannedWrite) -> dict[str, Any]:
     """Normalize LLM or heuristic rule_payload so CreateRuleRequest validation never crashes in P04."""
     raw = dict(item.rule_payload) if isinstance(item.rule_payload, dict) else {}
@@ -421,6 +444,11 @@ def normalize_rule_payload(item: PlannedWrite) -> dict[str, Any]:
     if not origin_session and item.source_session_keys:
         origin_session = item.source_session_keys[0]
 
+    supersedes_rule_id = _as_text(raw.get("supersedes_rule_id")) or None
+    why = _as_text(raw.get("why"))
+    apply_when = _as_text(raw.get("apply_when"))
+    sunset_condition = _as_text(raw.get("sunset_condition"))
+
     normalized = {
         "rule_id": raw.get("rule_id") or None,
         "title": title,
@@ -432,6 +460,10 @@ def normalize_rule_payload(item: PlannedWrite) -> dict[str, Any]:
         "applicable_skills": _coerce_str_list(raw.get("applicable_skills")),
         "source_pointers": source_pointers,
         "origin_session_key": str(origin_session) if origin_session else None,
+        "supersedes_rule_id": supersedes_rule_id,
+        "why": why,
+        "apply_when": apply_when,
+        "sunset_condition": sunset_condition,
     }
     # Validate early via Pydantic model so downstream P04 is guaranteed clean
     validated = CreateRuleRequest.model_validate(normalized)

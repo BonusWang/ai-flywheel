@@ -267,6 +267,7 @@ export const RulesListTab: React.FC<{
             const canRevive =
               rule.status === 'needs_revision' ||
               rule.status === 'dormant' ||
+              rule.status === 'parked' ||
               rule.status === 'retired'
             return (
               <article key={rule.rule_id} className="card p-5">

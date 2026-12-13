@@ -246,6 +246,8 @@ class ActivationEngine:
         scored: list[tuple[int, RuleRecord]] = []
 
         for rule in self._active_rules():
+            if rule.status not in {RuleStatus.VERIFIED_ACTIVE, RuleStatus.UNVERIFIED_ACTIVE}:
+                continue
             rule_projects = [p.lower() for p in rule.projects]
             if lower_proj != "generic" and "generic" not in rule_projects and lower_proj not in rule_projects:
                 continue
@@ -380,6 +382,10 @@ class ActivationEngine:
                 shown = injected_rules[r.rule_id]
                 badge = "已验证" if r.status == RuleStatus.VERIFIED_ACTIVE else "待自然验证"
                 compact_lines.append(f"- ({r.rule_id} · {badge}) {r.title}")
+                if r.apply_when:
+                    compact_lines.append(f"  适用征兆: {r.apply_when[:120]}")
+                if r.why:
+                    compact_lines.append(f"  防止故障: {r.why[:120]}")
                 if shown["shown_checks"]:
                     compact_lines.append("  必查: " + " | ".join(shown["shown_checks"]))
                 if shown["shown_forbidden_routes"]:
@@ -474,6 +480,17 @@ class ActivationEngine:
         safe_title = sanitize_and_check_secrets(req.title, context="rule:title")
         safe_checklist = [sanitize_and_check_secrets(c, context="rule:checklist") for c in req.checklist]
         safe_forbidden = [sanitize_and_check_secrets(f, context="rule:forbidden") for f in req.forbidden_routes]
+        safe_why = sanitize_and_check_secrets(req.why.strip(), context="rule:why") if req.why.strip() else ""
+        safe_apply_when = (
+            sanitize_and_check_secrets(req.apply_when.strip(), context="rule:apply_when")
+            if req.apply_when.strip()
+            else ""
+        )
+        safe_sunset = (
+            sanitize_and_check_secrets(req.sunset_condition.strip(), context="rule:sunset_condition")
+            if req.sunset_condition.strip()
+            else ""
+        )
 
         rid = req.rule_id or f"rule-{uuid.uuid4().hex[:8]}"
         existing = self.db.get_rule(rid)
@@ -487,14 +504,21 @@ class ActivationEngine:
             existing.forbidden_routes = safe_forbidden or existing.forbidden_routes
             existing.applicable_skills = req.applicable_skills or existing.applicable_skills
             existing.source_pointers = req.source_pointers or existing.source_pointers
+            if safe_why:
+                existing.why = safe_why
+            if safe_apply_when:
+                existing.apply_when = safe_apply_when
+            if safe_sunset:
+                existing.sunset_condition = safe_sunset
             if root_cause_key:
                 existing.root_cause_key = root_cause_key
             existing.version += 1
             if existing.effective_from is None:
                 existing.effective_from = now
-            if existing.status in {RuleStatus.NEEDS_REVISION, RuleStatus.DORMANT}:
+            if existing.status in {RuleStatus.NEEDS_REVISION, RuleStatus.DORMANT, RuleStatus.PARKED}:
                 existing.status = RuleStatus.UNVERIFIED_ACTIVE
                 existing.dormant_at = None
+                existing.parked_at = None
                 # Reactivation opens a fresh effective window.
                 existing.effective_from = now
                 existing.effective_to = None
@@ -525,6 +549,9 @@ class ActivationEngine:
             root_cause_key=root_cause_key,
             supersedes_rule_id=supersedes_id,
             effective_from=now,
+            why=safe_why,
+            apply_when=safe_apply_when,
+            sunset_condition=safe_sunset,
             revalidation_history=[
                 {
                     "at": now,
@@ -676,32 +703,113 @@ class ActivationEngine:
                     }
                 )
             elif check.result.value == "fail":
-                rule.recurrence_count += 1
-                rule.status = RuleStatus.NEEDS_REVISION
-                rule.revalidation_history.append(
-                    {
-                        "at": utc_now_iso(),
-                        "event": "recurrence_failed",
-                        "outcome_id": outcome.outcome_id,
-                        "from": prev_status.value,
-                        "to": rule.status.value,
-                    }
-                )
-                self.db.upsert_rule(rule)
-                effects.append(
-                    {
-                        "rule_id": rule_id,
-                        "action": "downgraded_on_recurrence",
-                        "from": prev_status.value,
-                        "to": rule.status.value,
-                    }
-                )
+                if rule.status == RuleStatus.PARKED:
+                    self.restore_rule_from_parked(
+                        rule_id,
+                        reason=f"outcome_failed: {(check.note or outcome.summary)[:160]}",
+                        actor="outcome_revalidation",
+                        session_key=outcome.session_key,
+                        outcome_id=outcome.outcome_id,
+                    )
+                    effects.append(
+                        {
+                            "rule_id": rule_id,
+                            "action": "restored_from_parked",
+                            "from": prev_status.value,
+                            "to": RuleStatus.VERIFIED_ACTIVE.value,
+                        }
+                    )
+                else:
+                    rule.recurrence_count += 1
+                    rule.status = RuleStatus.NEEDS_REVISION
+                    rule.revalidation_history.append(
+                        {
+                            "at": utc_now_iso(),
+                            "event": "recurrence_failed",
+                            "outcome_id": outcome.outcome_id,
+                            "from": prev_status.value,
+                            "to": rule.status.value,
+                        }
+                    )
+                    self.db.upsert_rule(rule)
+                    effects.append(
+                        {
+                            "rule_id": rule_id,
+                            "action": "downgraded_on_recurrence",
+                            "from": prev_status.value,
+                            "to": rule.status.value,
+                        }
+                    )
         return effects
+
+    def restore_rule_from_parked(
+        self,
+        rule_id: str,
+        *,
+        reason: str,
+        actor: str = "activation",
+        session_key: str = "",
+        run_id: str = "",
+        outcome_id: str = "",
+    ) -> RuleRecord | None:
+        """Restore a ``parked`` rule back to ``verified_active`` when blind testing sees a recurrence."""
+        rule = self.db.get_rule(rule_id)
+        if not rule or rule.status != RuleStatus.PARKED:
+            return None
+        now = self.db._now_iso()
+        prev_parked_at = rule.parked_at
+        rule.recurrence_count += 1
+        rule.status = RuleStatus.VERIFIED_ACTIVE
+        rule.parked_at = None
+        rule.effective_to = None
+        if not rule.effective_from:
+            rule.effective_from = now
+        entry: dict[str, Any] = {
+            "at": now,
+            "event": "restored_from_parked",
+            "from": RuleStatus.PARKED.value,
+            "to": RuleStatus.VERIFIED_ACTIVE.value,
+            "reason": reason[:200],
+        }
+        if session_key:
+            entry["session_key"] = session_key
+        if run_id:
+            entry["run_id"] = run_id
+        if outcome_id:
+            entry["outcome_id"] = outcome_id
+        rule.revalidation_history.append(entry)
+        saved = self.db.upsert_rule(rule)
+        self.db.append_audit_event(
+            entity_type="rule",
+            entity_id=rule_id,
+            event_type="rule_restored_from_parked",
+            actor=actor,
+            summary=f"停放观察规则 {rule_id} 发生复发/违反，自动恢复为已验证生效：{rule.title}",
+            payload={
+                "reason": reason[:200],
+                "session_key": session_key,
+                "run_id": run_id,
+                "outcome_id": outcome_id,
+                "previous_parked_at": prev_parked_at,
+                "recurrence_count": saved.recurrence_count,
+            },
+            from_status=RuleStatus.PARKED.value,
+            to_status=RuleStatus.VERIFIED_ACTIVE.value,
+            reason_code="PARKED_RULE_RECURRENCE",
+        )
+        return saved
 
     def mark_rule_recurrence(self, rule_id: str, reason: str, session_key: str = "") -> RuleRecord | None:
         rule = self.db.get_rule(rule_id)
         if not rule:
             return None
+        if rule.status == RuleStatus.PARKED:
+            return self.restore_rule_from_parked(
+                rule_id,
+                reason=reason,
+                actor="signal_recurrence",
+                session_key=session_key,
+            )
         prev = rule.status.value
         rule.recurrence_count += 1
         rule.status = RuleStatus.NEEDS_REVISION
@@ -726,11 +834,18 @@ class ActivationEngine:
         rule.status = new_status
         if new_status in {RuleStatus.UNVERIFIED_ACTIVE, RuleStatus.VERIFIED_ACTIVE}:
             rule.dormant_at = None
+            rule.parked_at = None
             # Activation opens the effective window: fill a missing start, and
-            # refresh it when the rule comes back from dormant or retired.
-            if not rule.effective_from or prev in {RuleStatus.DORMANT.value, RuleStatus.RETIRED.value}:
+            # refresh it when the rule comes back from dormant, parked or retired.
+            if not rule.effective_from or prev in {
+                RuleStatus.DORMANT.value,
+                RuleStatus.PARKED.value,
+                RuleStatus.RETIRED.value,
+            }:
                 rule.effective_from = now
             rule.effective_to = None
+        elif new_status == RuleStatus.PARKED:
+            rule.parked_at = now
         elif new_status in {RuleStatus.DORMANT, RuleStatus.RETIRED}:
             if new_status == RuleStatus.DORMANT:
                 rule.dormant_at = now

@@ -49,6 +49,7 @@ const RULE_STATUS_ORDER: Array<'all' | RuleRecord['status']> = [
   'unverified_active',
   'needs_revision',
   'dormant',
+  'parked',
   'retired',
 ]
 
