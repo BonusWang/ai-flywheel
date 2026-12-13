@@ -38,7 +38,7 @@ export const NodeDetailPanel: React.FC<{
     </div>
 
     {/* Selected stage detail */}
-    <div className="lg:col-span-7 card p-4 space-y-2.5 text-[12.5px]">
+    <div className="lg:col-span-7 card p-3 space-y-2.5 text-[12.5px]">
       {activeNode ? (
         <div key={activeNode.node_id} className="animate-tab-enter space-y-2.5">
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-line-soft">

@@ -58,7 +58,7 @@ export const CluesDissentsSubView: React.FC<Props> = ({
   }
 
   return (
-  <section key="sub-dissents" className="animate-tab-enter card p-5 space-y-3.5">
+  <section key="sub-dissents" className="animate-tab-enter card p-3 space-y-3">
     <div className="rounded-[var(--radius-tile)] bg-amber-soft/50 border border-amber/25 px-4 py-2.5 text-[12px] text-ink-2 flex items-center gap-2">
       <GitBranch className="w-4 h-4 text-amber-ink shrink-0" />
       <span>

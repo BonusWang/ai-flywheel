@@ -19,7 +19,7 @@ import type {
   MistakeObservation,
   OutcomeRecord,
   OverviewResponse,
-  PolicyDocBase,
+  PolicyItem,
   PolicyPatch,
   PolicySet,
   PreflightResponse,
@@ -29,6 +29,7 @@ import type {
   QueueSummary,
   QueueSyncResult,
   RetroItem,
+  RuleAuditReport,
   RuleRecord,
   SessionRecord,
   SkillAssetRecord,
@@ -249,6 +250,20 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ status, note }),
     }),
+  /** Read-only: evaluates every rule against the active-rule cap; writes nothing. */
+  auditRules: () => req<RuleAuditReport>('/api/site/rules/audit'),
+  /** Move an active rule into blind-test isolation (`parked`); 409 when it cannot be parked. */
+  parkRule: (ruleId: string, note = '') =>
+    req<{ rule: RuleRecord }>(`/api/site/rules/${ruleId}/park`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    }),
+  /** Restore a parked rule as `verified_active`; 409 for a rule that is not parked. */
+  unparkRule: (ruleId: string, note = '') =>
+    req<{ rule: RuleRecord }>(`/api/site/rules/${ruleId}/unpark`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    }),
 
   listObservations: () =>
     req<{ observations: MistakeObservation[]; total?: number }>('/api/site/observations'),
@@ -301,7 +316,9 @@ export const api = {
   coreCard: () => req<CoreCardPayload>('/api/site/core-card'),
   refreshCoreCard: () =>
     req<CoreCardPayload>('/api/site/core-card/refresh', { method: 'POST' }),
-  listOutcomes: () => req<{ outcomes: OutcomeRecord[]; total?: number }>('/api/site/outcomes'),
+  /** The newest `limit` outcome receipts (the server caps it at 500). */
+  listOutcomes: (limit = 200) =>
+    req<{ outcomes: OutcomeRecord[]; total?: number }>(`/api/site/outcomes?limit=${limit}`),
   listSkills: () =>
     req<{ skills: SkillAssetRecord[]; probed_count: number; tracked_count?: number }>(
       '/api/site/skills'
@@ -338,15 +355,20 @@ export const api = {
     ),
 
   listPolicies: () => req<{ policies: PolicySet }>('/api/site/policies'),
-  /** Save only the fields that changed; the server validates types before writing anything. */
-  updatePolicy: (policyId: string, patch: PolicyPatch) =>
-    req<{ status: string; policy: PolicyDocBase }>(`/api/site/policies/${policyId}`, {
+  /**
+   * Replace the local override of one policy with a YAML document — a sparse override or an
+   * edited effective document. The server parses, validates and privacy-checks it before it
+   * writes anything; an unusable document is a 422 that names the field.
+   */
+  savePolicyYaml: (policyId: string, rawYaml: string) =>
+    req<{ status: string; policy: PolicyItem }>(`/api/site/policies/${policyId}`, {
       method: 'PUT',
-      body: JSON.stringify(patch),
+      body: JSON.stringify({ raw_yaml: rawYaml } satisfies PolicyPatch),
     }),
+  /** Delete the local override file; the policy falls back to the YAML layers below. */
   resetPolicy: (policyId: string) =>
-    req<{ status: string; policy: PolicyDocBase }>(`/api/site/policies/${policyId}/reset`, {
-      method: 'POST',
+    req<{ status: string; policy: PolicyItem }>(`/api/site/policies/${policyId}`, {
+      method: 'DELETE',
     }),
   listDicts: (dictType?: string) =>
     req<{ dicts: Record<string, DictItem[]>; items: DictItem[]; total: number }>(

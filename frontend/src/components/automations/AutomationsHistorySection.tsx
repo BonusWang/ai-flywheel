@@ -48,11 +48,11 @@ export const AutomationsHistorySection: React.FC<Props> = ({ recentRuns, onNavig
   return (
     <section
       id="automation-sec-history"
-      className="card p-5 sm:p-6 space-y-4 scroll-mt-20 lg:scroll-mt-6"
+      className="card p-3 sm:p-3 space-y-3 scroll-mt-20 lg:scroll-mt-6"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-[16px] font-semibold text-ink flex items-center gap-2">
+          <h2 className="text-[14px] font-semibold text-ink flex items-center gap-2">
             <Calendar className="w-4 h-4 text-accent" />
             <span>执行记录</span>
           </h2>

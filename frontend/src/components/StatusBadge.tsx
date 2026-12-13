@@ -91,7 +91,7 @@ export const StatusBadge: React.FC<{ status: string; className?: string }> = ({
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11.5px] font-medium rounded-full border transition-colors duration-[150ms] ${style} ${className}`}
+      className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11.5px] font-medium rounded-[var(--radius-mark)] border transition-colors duration-[150ms] ${style} ${className}`}
     >
       {isLive && <span className="status-dot-live bg-accent shrink-0" />}
       {!isLive && dotColor && (

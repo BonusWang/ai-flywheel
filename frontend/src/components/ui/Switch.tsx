@@ -2,8 +2,8 @@ import React from 'react'
 
 /**
  * Unified tactile Apple-style toggle switch.
- * Replaces raw browser checkboxes for on/off settings across Automations,
- * ConnectPolicyPage, and PolicyStudioTab.
+ * Replaces raw browser checkboxes for on/off settings across System,
+ * and the schedule panel of Runs.
  */
 export const Switch: React.FC<{
   checked: boolean
@@ -38,7 +38,7 @@ export const Switch: React.FC<{
       } disabled:opacity-55`}
     >
       <span
-        className={`inline-block ${thumb} rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,0.18)] transition-transform duration-[200ms] ease-[var(--ease-out-back-subtle)] group-active:scale-x-110 ${shift}`}
+        className={`inline-block ${thumb} rounded-full bg-white transition-transform duration-[200ms] ease-[var(--ease-out-back-subtle)] group-active:scale-x-110 ${shift}`}
       />
     </button>
   )

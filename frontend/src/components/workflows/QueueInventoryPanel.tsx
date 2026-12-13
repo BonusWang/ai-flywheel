@@ -619,7 +619,7 @@ export const QueueInventoryPanel: React.FC<{
                 : 'opacity-0 translate-y-4 pointer-events-none'
             }`}
           >
-            <div className="flex flex-wrap items-center gap-2 rounded-full border border-line-strong bg-surface/95 backdrop-blur-md px-3.5 py-2 shadow-[var(--shadow-sheet)]">
+            <div className="flex flex-wrap items-center gap-2 rounded-full border border-line-strong bg-surface/95 px-3.5 py-2 shadow-[var(--shadow-sheet)]">
               <span className="text-[12.5px] font-medium text-ink px-1">
                 已选 <span className="num font-semibold text-accent">{selected.size}</span> 段
               </span>
@@ -629,7 +629,7 @@ export const QueueInventoryPanel: React.FC<{
                   type="button"
                   onClick={triggerSelected}
                   disabled={busy || bulkBusy}
-                  className="pressable inline-flex h-7 items-center gap-1 rounded-full bg-accent px-3 text-[12px] font-medium text-accent-contrast hover:bg-accent-ink disabled:opacity-50"
+                  className="pressable inline-flex h-7 items-center gap-1 rounded-[var(--radius-mark)] bg-accent px-3 text-[12px] font-medium text-accent-contrast hover:bg-accent-ink disabled:opacity-50"
                 >
                   <Zap className="w-3.5 h-3.5" />
                   插队整理
@@ -640,7 +640,7 @@ export const QueueInventoryPanel: React.FC<{
                   type="button"
                   onClick={() => runBulkAction('requeue', requeueableSelectedIds)}
                   disabled={bulkBusy}
-                  className="pressable inline-flex h-7 items-center gap-1 rounded-full border border-line bg-bg-sunk px-2.5 text-[12px] text-ink-2 hover:border-line-strong hover:text-ink disabled:opacity-50"
+                  className="pressable inline-flex h-7 items-center gap-1 rounded-[var(--radius-mark)] border border-line bg-bg-sunk px-2.5 text-[12px] text-ink-2 hover:border-line-strong hover:text-ink disabled:opacity-50"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   重新加入
@@ -651,7 +651,7 @@ export const QueueInventoryPanel: React.FC<{
                   type="button"
                   onClick={() => runBulkRestoreOptOut(optOutSelectedIds)}
                   disabled={bulkBusy}
-                  className="pressable inline-flex h-7 items-center gap-1 rounded-full border border-line bg-bg-sunk px-2.5 text-[12px] text-ink-2 hover:border-line-strong hover:text-ink disabled:opacity-50"
+                  className="pressable inline-flex h-7 items-center gap-1 rounded-[var(--radius-mark)] border border-line bg-bg-sunk px-2.5 text-[12px] text-ink-2 hover:border-line-strong hover:text-ink disabled:opacity-50"
                 >
                   <UserCheck className="w-3.5 h-3.5" />
                   恢复整理
@@ -662,7 +662,7 @@ export const QueueInventoryPanel: React.FC<{
                   type="button"
                   onClick={() => runBulkAction('exclude', queuedSelectedIds)}
                   disabled={bulkBusy}
-                  className="pressable inline-flex h-7 items-center gap-1 rounded-full border border-line bg-bg-sunk px-2.5 text-[12px] text-ink-2 hover:border-line-strong hover:text-ink disabled:opacity-50"
+                  className="pressable inline-flex h-7 items-center gap-1 rounded-[var(--radius-mark)] border border-line bg-bg-sunk px-2.5 text-[12px] text-ink-2 hover:border-line-strong hover:text-ink disabled:opacity-50"
                 >
                   <Ban className="w-3.5 h-3.5" />
                   移出队列
@@ -672,7 +672,7 @@ export const QueueInventoryPanel: React.FC<{
                 type="button"
                 onClick={() => setSelected(new Set())}
                 aria-label="取消选择"
-                className="pressable-sm inline-flex size-7 items-center justify-center rounded-full text-ink-4 hover:bg-bg-sunk hover:text-ink"
+                className="pressable-sm inline-flex size-7 items-center justify-center rounded-[var(--radius-mark)] text-ink-4 hover:bg-bg-sunk hover:text-ink"
               >
                 <X className="w-3.5 h-3.5" />
               </button>

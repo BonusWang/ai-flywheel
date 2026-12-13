@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Archive, GitBranch, Inbox, Loader2, Play, Plus } from 'lucide-react'
-import type { RouteIntent } from '../App'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { Archive, Loader2, Play, Plus } from 'lucide-react'
+import type { NavigateFn, RouteIntent } from '../App'
 import { api } from '../api'
 import { ListToolbar, PaginationBar, usePagination } from '../components/ListControls'
+import { PillTabs } from '../components/PageLayout'
 import { AnimatedNumber } from '../components/ui/AnimatedNumber'
 import { Collapse } from '../components/ui/Collapse'
 import { useToast } from '../components/ui/Toast'
@@ -10,6 +11,7 @@ import {
   ManualSessionModal,
   type ManualSessionInput,
 } from '../components/workflows/ManualSessionModal'
+import { SchedulePanel } from '../components/runs/SchedulePanel'
 import { QueueInventoryPanel } from '../components/workflows/QueueInventoryPanel'
 import { RunPipelineRow } from '../components/workflows/RunPipelineRow'
 import type { WorkflowDetailTab } from '../components/workflows/RunDetailPanel'
@@ -35,6 +37,7 @@ import type {
 interface Props {
   refreshToken: number
   onGlobalRefresh: () => void
+  onNavigate: NavigateFn
   intent?: RouteIntent
 }
 
@@ -79,7 +82,7 @@ const EMPTY_QUEUE_SUMMARY: QueueSummary = {
   estimated_batches: 0,
 }
 
-export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, intent }) => {
+export const RunsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, onNavigate, intent }) => {
   const toast = useToast()
   const [runs, setRuns] = useState<WorkflowRunRecord[]>([])
   const [sessions, setSessions] = useState<SessionRecord[]>([])
@@ -117,17 +120,6 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
   const [runQuery, setRunQuery] = useState('')
   const [runStatusFilter, setRunStatusFilter] = useState('all')
   const [runTriggerFilter, setRunTriggerFilter] = useState('all')
-
-  // Sliding underline indicator for the dual workspace tabs
-  const tabListRef = useRef<HTMLDivElement>(null)
-  const queueTabRef = useRef<HTMLButtonElement>(null)
-  const pipeTabRef = useRef<HTMLButtonElement>(null)
-  const [tabBar, setTabBar] = useState<{ x: number; w: number; ready: boolean }>({
-    x: 0,
-    w: 0,
-    ready: false,
-  })
-  const [tabAnimated, setTabAnimated] = useState(false)
 
   // Apply explicit deep-link navigation intents
   useEffect(() => {
@@ -263,31 +255,6 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
   const awaitingCount = runs.filter((r) => r.status === 'AWAITING_APPROVAL').length
   const showQueueTab = activeTab === 'queue'
   const tabResolved = activeTab !== null
-
-  const measureTabBar = useCallback(() => {
-    if (!tabResolved) return
-    const el = showQueueTab ? queueTabRef.current : pipeTabRef.current
-    if (!el) return
-    const next = { x: el.offsetLeft, w: el.offsetWidth, ready: true }
-    setTabBar((prev) =>
-      prev.ready && prev.x === next.x && prev.w === next.w ? prev : next
-    )
-  }, [showQueueTab, tabResolved])
-
-  useLayoutEffect(() => {
-    if (!tabResolved) return
-    measureTabBar()
-    const raf = requestAnimationFrame(() => setTabAnimated(true))
-    return () => cancelAnimationFrame(raf)
-  }, [measureTabBar, tabResolved, queueSummary.by_status.queued, runs.length, awaitingCount])
-
-  useEffect(() => {
-    const container = tabListRef.current
-    if (!container || typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(() => measureTabBar())
-    ro.observe(container)
-    return () => ro.disconnect()
-  }, [measureTabBar])
 
   const clientLabels = useMemo(
     () => dictLabels(dicts, 'client_type', CLIENT_LABELS),
@@ -567,26 +534,21 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
   ])
 
   return (
-    <div className="mx-auto max-w-[var(--page-max-wide)] space-y-4">
-      {/* Header */}
-      <header className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-line">
-        <div>
-          <h1 className="text-[24px] font-semibold leading-[1.3] text-ink">沉淀与审批</h1>
-          <p className="text-[13.5px] text-ink-3 mt-1">
-            汇集各工具的对话记录，自动筛掉简短闲聊，提炼值得留存的知识笔记与避坑规则。
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+    <div className="space-y-3">
+      <header className="flex h-9 items-center gap-3 border-b border-line">
+        <h1 className="text-[13.5px] font-semibold text-ink">Runs</h1>
+        <span className="text-[12px] text-ink-4">沉淀队列、批次流水线与定时调度</span>
+        <div className="ml-auto flex items-center gap-2">
           <button
             type="button"
             onClick={syncArchives}
             disabled={syncing || busy}
-            className="pressable inline-flex items-center gap-1.5 h-8 px-3 rounded-[var(--radius-control)] border border-line bg-surface text-[12.5px] font-medium text-ink-2 hover:border-line-strong hover:text-ink disabled:opacity-50"
+            className="btn-secondary"
           >
             {syncing ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <Loader2 className="size-3.5 animate-spin" />
             ) : (
-              <Archive className="w-3.5 h-3.5" />
+              <Archive className="size-3.5" />
             )}
             <span>{syncing ? '同步中…' : '同步归档'}</span>
           </button>
@@ -594,14 +556,10 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
             type="button"
             onClick={() => setShowNewSession((v) => !v)}
             aria-expanded={showNewSession}
-            className={`pressable inline-flex items-center gap-1.5 h-8 px-3 rounded-[var(--radius-control)] border text-[12.5px] font-medium ${
-              showNewSession
-                ? 'border-accent/45 bg-accent-soft text-accent-ink'
-                : 'border-line bg-surface text-ink-2 hover:border-line-strong hover:text-ink'
-            }`}
+            className={`btn-secondary ${showNewSession ? 'border-accent/45 bg-accent-soft text-accent-ink' : ''}`}
           >
             <Plus
-              className={`w-3.5 h-3.5 transition-transform duration-200 ease-[var(--ease-out-quint)] ${
+              className={`size-3.5 transition-transform duration-[160ms] ease-[var(--ease-out-quint)] ${
                 showNewSession ? 'rotate-45' : ''
               }`}
             />
@@ -611,12 +569,12 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
             type="button"
             onClick={() => triggerRun(null)}
             disabled={busy}
-            className="pressable inline-flex items-center gap-1.5 h-8 px-3.5 rounded-[var(--radius-control)] bg-accent text-accent-contrast text-[12.5px] font-medium hover:bg-accent-ink disabled:opacity-50"
+            className="btn-primary-action"
           >
             {busy ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <Loader2 className="size-3.5 animate-spin" />
             ) : (
-              <Play className="w-3.5 h-3.5" />
+              <Play className="size-3.5" />
             )}
             <span>立即整理一轮</span>
           </button>
@@ -624,14 +582,14 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
       </header>
 
       {error && (
-        <div className="animate-shake px-4 py-3 rounded-[var(--radius-card)] bg-hot-soft border border-hot/30 text-[12.5px] text-hot">
+        <div className="animate-shake rounded-[var(--radius-mark)] border border-hot/30 bg-hot-soft px-3 py-2 text-[12.5px] text-hot">
           {error}
         </div>
       )}
 
-      {/* Smooth collapsible manual quick-entry form */}
+      {/* Collapsible manual quick-entry form */}
       <Collapse open={showNewSession}>
-        <div className="pb-1">
+        <div>
           <ManualSessionModal
             open={showNewSession}
             busy={busy}
@@ -648,7 +606,7 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
       </Collapse>
 
       {/* Persistent queue overview strip (clickable status filter pills) */}
-      <div className="card px-3.5 py-3 space-y-2.5">
+      <div className="card space-y-2 px-3 py-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {KPI_STATUSES.map((kpi) => {
             const count = queueSummary.by_status[kpi.status] ?? 0
@@ -663,7 +621,7 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
                   setQueueStatusFilter((prev) => (prev === kpi.status ? '' : kpi.status))
                 }}
                 title={active ? '再次点击取消筛选' : `筛选「${kpi.label}」`}
-                className={`pressable inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[12px] ${
+                className={`pressable inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-mark)] border px-2.5 text-[12px] ${
                   active
                     ? 'border-accent/45 bg-accent-soft font-semibold text-accent-ink'
                     : 'border-line bg-surface text-ink-3 hover:border-line-strong hover:text-ink'
@@ -675,7 +633,7 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
               </button>
             )
           })}
-          <span className="ml-auto text-[12px] text-ink-4">
+          <span className="num ml-auto text-[12px] text-ink-4">
             {queueSummary.estimated_batches > 0 ? (
               <>
                 预计约{' '}
@@ -713,71 +671,36 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
         )}
       </div>
 
-      {/* Dual tab switcher with measured GPU-sliding underline */}
-      <div
-        ref={tabListRef}
-        className="relative flex flex-wrap items-center gap-1 border-b border-line"
-        role="tablist"
-        aria-label="沉淀工作区视图"
-      >
-        {tabBar.ready && (
-          <span
-            aria-hidden="true"
-            className={`pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-accent ${
-              tabAnimated
-                ? 'transition-[transform,width] duration-[220ms] ease-[var(--ease-out-quint)]'
-                : ''
-            }`}
-            style={{
-              transform: `translate3d(${tabBar.x}px, 0, 0)`,
-              width: `${tabBar.w}px`,
-            }}
+      {tabResolved && (
+        <div className="flex items-center gap-3 border-b border-line pb-2">
+          <PillTabs
+            items={[
+              { key: 'queue', label: '沉淀队列库存', count: queueSummary.by_status.queued },
+              { key: 'pipeline', label: '执行流水线', count: runs.length },
+            ]}
+            active={showQueueTab ? 'queue' : 'pipeline'}
+            onChange={setActiveTab}
           />
-        )}
-        <button
-          ref={queueTabRef}
-          type="button"
-          role="tab"
-          aria-selected={showQueueTab}
-          onClick={() => setActiveTab('queue')}
-          className={`pressable inline-flex items-center gap-1.5 px-3 py-2 text-[13px] ${
-            showQueueTab ? 'font-semibold text-ink' : 'text-ink-3 hover:text-ink'
-          }`}
-        >
-          <Inbox className="w-4 h-4" />
-          <span>待整理对话</span>
-          <span className="num inline-flex h-[18px] min-w-[20px] items-center justify-center rounded-full bg-bg-sunk px-1.5 text-[11px] font-semibold text-ink-2">
-            {queueSummary.by_status.queued}
-          </span>
-        </button>
-        <button
-          ref={pipeTabRef}
-          type="button"
-          role="tab"
-          aria-selected={tabResolved && !showQueueTab}
-          onClick={() => setActiveTab('pipeline')}
-          className={`pressable inline-flex items-center gap-1.5 px-3 py-2 text-[13px] ${
-            tabResolved && !showQueueTab ? 'font-semibold text-ink' : 'text-ink-3 hover:text-ink'
-          }`}
-        >
-          <GitBranch className="w-4 h-4" />
-          <span>整理批次</span>
-          <span className="num inline-flex h-[18px] min-w-[20px] items-center justify-center rounded-full bg-bg-sunk px-1.5 text-[11px] font-semibold text-ink-2">
-            {runs.length}
-          </span>
           {awaitingCount > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-amber-soft px-1.5 py-0.5 text-[11px] font-medium text-amber-ink">
+            <span className="inline-flex items-center gap-1 rounded-[var(--radius-mark)] bg-amber-soft px-2 py-0.5 text-[11.5px] font-medium text-amber-ink">
               <span className="status-dot-live bg-amber" />
-              {awaitingCount} 待审批
+              {awaitingCount} 批待审批
             </span>
           )}
-        </button>
-      </div>
+        </div>
+      )}
+
+      <SchedulePanel
+        refreshToken={refreshToken}
+        onNavigate={onNavigate}
+        onGlobalRefresh={onGlobalRefresh}
+        onStarted={jumpToRun}
+      />
 
       {!loadedOnce ? (
-        <div className="card p-5 space-y-3" aria-busy="true">
+        <div className="card p-3 space-y-3" aria-busy="true">
           {[0, 1, 2, 3].map((i) => (
-            <div key={i} className="skeleton-block h-14 w-full" />
+            <div key={i} className="skeleton-block h-9 w-full" />
           ))}
         </div>
       ) : showQueueTab ? (
@@ -847,7 +770,7 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
           )}
 
           {filteredRuns.length === 0 ? (
-            <div className="card p-12 text-center space-y-3">
+            <div className="card p-8 text-center">
               <p className="text-[13.5px] text-ink-4">
                 {runs.length === 0
                   ? '还没有整理批次，点击右上角「立即整理一轮」开始第一次沉淀。'
@@ -904,7 +827,7 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
                   </div>
                 ))}
               </div>
-              <div className="px-4 pb-3">
+              <div className="px-3 pb-2">
                 <PaginationBar
                   total={runsPager.total}
                   page={runsPager.page}

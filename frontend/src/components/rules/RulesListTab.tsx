@@ -1,16 +1,37 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Loader2, RefreshCcw } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Loader2, Pause, RefreshCcw } from 'lucide-react'
 import { api } from '../../api'
 import { errorMessage } from '../../lib/errors'
+import { formatShanghaiTimestamp } from '../../lib/labels'
 import { ListToolbar, PaginationBar, usePagination } from '../ListControls'
 import { StatusBadge } from '../StatusBadge'
 import { Collapse } from '../ui/Collapse'
 import { useToast } from '../ui/Toast'
-import type { DissentRecord, RuleRecord } from '../../types'
+import type { DissentRecord, RuleAuditItem, RuleRecord } from '../../types'
+
+/** What the read-only audit says about a rule, in the tone of its verdict. */
+const AUDIT_CLASS: Record<RuleAuditItem['action'], string> = {
+  keep: 'text-ink-3',
+  merge: 'text-accent-ink border-accent/35',
+  demote_to_card: 'text-ink-2',
+  suggest_park: 'text-amber-ink border-amber/40',
+  graduate_to_code: 'text-accent-ink border-accent/35',
+}
+
+/** One line of a rule's reasoning: why it exists, when it applies, when it should go. */
+const RuleFact: React.FC<{ label: string; value: string | null | undefined }> = ({ label, value }) =>
+  value ? (
+    <div className="min-w-0">
+      <dt className="text-[11px] text-ink-4">{label}</dt>
+      <dd className="text-ink-2">{value}</dd>
+    </div>
+  ) : null
 
 export const RulesListTab: React.FC<{
   rules: RuleRecord[]
   dissentsByRule: Record<string, DissentRecord[]>
+  /** The audit's verdict on each rule, by rule id; absent until the audit has loaded. */
+  auditById?: Readonly<Record<string, RuleAuditItem>>
   showCreate: boolean
   onCloseCreate: () => void
   onChanged: () => Promise<void>
@@ -18,6 +39,7 @@ export const RulesListTab: React.FC<{
 }> = ({
   rules,
   dissentsByRule,
+  auditById,
   showCreate,
   onCloseCreate,
   onChanged,
@@ -82,6 +104,48 @@ export const RulesListTab: React.FC<{
       })
     } catch (e: unknown) {
       toast.push({ tone: 'error', message: errorMessage(e, '更新规则状态失败') })
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  /** Park: the rule steps back into blind-test isolation and stops reminding. Undo puts it back. */
+  const handlePark = async (rule: RuleRecord) => {
+    setBusyId(rule.rule_id)
+    try {
+      await api.parkRule(rule.rule_id, '人工停放，进入盲测观察')
+      await onChanged()
+      toast.push({
+        message: `已停放规则：「${rule.title}」（盲测隔离，暂停提醒）`,
+        onUndo: async () => {
+          await api.unparkRule(rule.rule_id, '撤销停放')
+          await onChanged()
+          toast.push('已取消停放，规则恢复为已生效')
+        },
+      })
+    } catch (e: unknown) {
+      toast.push({ tone: 'error', message: errorMessage(e, '停放规则失败') })
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  /** Unpark: the rule returns as verified and active. Undo parks it again. */
+  const handleUnpark = async (rule: RuleRecord) => {
+    setBusyId(rule.rule_id)
+    try {
+      await api.unparkRule(rule.rule_id, '人工取消停放')
+      await onChanged()
+      toast.push({
+        message: `已恢复规则为已生效：「${rule.title}」`,
+        onUndo: async () => {
+          await api.parkRule(rule.rule_id, '撤销恢复')
+          await onChanged()
+          toast.push('已重新停放该规则')
+        },
+      })
+    } catch (e: unknown) {
+      toast.push({ tone: 'error', message: errorMessage(e, '恢复规则失败') })
     } finally {
       setBusyId(null)
     }
@@ -165,7 +229,7 @@ export const RulesListTab: React.FC<{
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <Collapse open={showCreate}>
         <form
           onSubmit={submitRule}
@@ -175,7 +239,7 @@ export const RulesListTab: React.FC<{
               onCloseCreate()
             }
           }}
-          className="card p-5 grid grid-cols-1 md:grid-cols-2 gap-3 text-[12.5px]"
+          className="card p-3 grid grid-cols-1 md:grid-cols-2 gap-3 text-[12.5px]"
         >
           <input
             ref={createTitleRef}
@@ -264,59 +328,81 @@ export const RulesListTab: React.FC<{
           rulesPager.pageItems.map((rule) => {
             const hasForbidden = rule.forbidden_routes.length > 0
             const isDissentOpen = dissentRuleId === rule.rule_id
+            const audit = auditById?.[rule.rule_id]
+            const idle = busyId !== rule.rule_id
+            // A parked rule comes back through its own button; the others re-enter trial.
             const canRevive =
-              rule.status === 'needs_revision' ||
-              rule.status === 'dormant' ||
-              rule.status === 'parked' ||
-              rule.status === 'retired'
+              rule.status === 'needs_revision' || rule.status === 'dormant' || rule.status === 'retired'
             return (
-              <article key={rule.rule_id} className="card p-5">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h2 className="text-[15px] font-semibold text-ink">{rule.title}</h2>
+              <article
+                key={rule.rule_id}
+                className={`card p-3 ${rule.status === 'parked' ? 'opacity-75' : ''}`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-[13.5px] font-semibold text-ink">{rule.title}</h2>
                       <StatusBadge status={rule.status} />
+                      {audit && audit.action !== 'keep' && (
+                        <span className={`chip ${AUDIT_CLASS[audit.action] ?? ''}`}>
+                          审计：{audit.action_label}
+                        </span>
+                      )}
                     </div>
                     {rule.triggers.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
                         <span className="text-[11.5px] text-ink-4">触发词：</span>
                         {rule.triggers.map((t) => (
-                          <span
-                            key={t}
-                            className="text-[11.5px] px-2 py-0.5 rounded-[var(--radius-mark)] bg-bg-sunk text-ink-2 border border-line-soft"
-                          >
+                          <span key={t} className="chip text-ink-2">
                             {t}
                           </span>
                         ))}
                       </div>
                     )}
-                    {(rule.supersedes_rule_id || rule.effective_from) && (
-                      <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[11.5px] text-ink-4">
-                        <span>版本沿革：</span>
-                        {rule.supersedes_rule_id && (
-                          <span className="px-2 py-0.5 rounded-[var(--radius-mark)] bg-bg-sunk text-ink-2 border border-line-soft">
-                            替代 {rule.supersedes_rule_id}
-                          </span>
-                        )}
-                        {rule.effective_from && (
-                          <span className="px-2 py-0.5 rounded-[var(--radius-mark)] bg-bg-sunk text-ink-2 border border-line-soft num">
-                            生效期 {rule.effective_from.slice(0, 10)} ~{' '}
-                            {rule.effective_to ? rule.effective_to.slice(0, 10) : '现行'}
-                          </span>
-                        )}
-                      </div>
-                    )}
                   </div>
-                  <div className="text-[12px] text-ink-4 num">
-                    已提醒 {rule.hit_count} 次 · 实测有效 {rule.natural_pass_count} 次
+                  <div className="num shrink-0 text-right text-[11.5px] text-ink-4">
+                    已提醒 {rule.hit_count} 次
+                    <br />
+                    实测有效 {rule.natural_pass_count} 次
                   </div>
                 </div>
 
+                {/* Why the rule exists and when it stops applying: the part a person decides by. */}
+                {(rule.why || rule.apply_when || rule.sunset_condition || rule.parked_at) && (
+                  <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 border-l-2 border-line pl-2.5">
+                    <RuleFact label="为什么" value={rule.why} />
+                    <RuleFact label="何时适用" value={rule.apply_when} />
+                    <RuleFact label="退场条件" value={rule.sunset_condition} />
+                    <RuleFact label="停放于" value={rule.parked_at ? formatShanghaiTimestamp(rule.parked_at) : null} />
+                  </dl>
+                )}
+                {audit && audit.reasons.length > 0 && (
+                  <p className="mt-1.5 text-[12px] text-amber-ink">
+                    审计建议（{audit.action_label}）：{audit.reasons.join('；')}
+                  </p>
+                )}
+                {(rule.supersedes_rule_id || rule.effective_from) && (
+                  <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[11.5px] text-ink-4">
+                    <span>版本沿革：</span>
+                    {rule.supersedes_rule_id && (
+                      <span className="px-2 py-0.5 rounded-[var(--radius-mark)] bg-bg-sunk text-ink-2 border border-line-soft">
+                        替代 {rule.supersedes_rule_id}
+                      </span>
+                    )}
+                    {rule.effective_from && (
+                      <span className="px-2 py-0.5 rounded-[var(--radius-mark)] bg-bg-sunk text-ink-2 border border-line-soft num">
+                        生效期 {rule.effective_from.slice(0, 10)} ~{' '}
+                        {rule.effective_to ? rule.effective_to.slice(0, 10) : '现行'}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {/* Only render the red "不要做什么" column when forbidden routes actually exist */}
                 <div
-                  className={`grid grid-cols-1 ${hasForbidden ? 'md:grid-cols-2' : ''} gap-3 mt-3.5 text-[12.5px]`}
+                  className={`grid grid-cols-1 ${hasForbidden ? 'grid-cols-2' : ''} gap-2 mt-2.5 text-[12.5px]`}
                 >
-                  <div className="bg-bg-sunk/70 border border-line-soft rounded-[var(--radius-control)] p-3">
+                  <div className="bg-bg-sunk/70 border border-line-soft rounded-[var(--radius-control)] p-2.5">
                     <div className="text-[12px] font-semibold text-ink-3 mb-1">要做什么</div>
                     <ul className="list-disc pl-4 space-y-0.5 text-ink-2">
                       {rule.checklist.length > 0 ? (
@@ -327,7 +413,7 @@ export const RulesListTab: React.FC<{
                     </ul>
                   </div>
                   {hasForbidden && (
-                    <div className="bg-hot-soft/40 border border-hot/15 rounded-[var(--radius-control)] p-3">
+                    <div className="bg-hot-soft/40 border border-hot/15 rounded-[var(--radius-control)] p-2.5">
                       <div className="text-[12px] font-semibold text-hot mb-1">不要做什么</div>
                       <ul className="list-disc pl-4 space-y-0.5 text-ink-2">
                         {rule.forbidden_routes.map((f, i) => (
@@ -444,15 +530,40 @@ export const RulesListTab: React.FC<{
                     >
                       {isDissentOpen ? '收起例外' : '+ 记例外'}
                     </button>
-                    {canRevive && (
+                    {rule.status === 'parked' ? (
                       <button
                         type="button"
-                        disabled={busyId === rule.rule_id}
-                        onClick={() => handleTransition(rule, 'unverified_active')}
+                        disabled={!idle}
+                        onClick={() => handleUnpark(rule)}
+                        title="取消停放，规则恢复为已生效"
                         className="pressable inline-flex items-center gap-1 h-7 px-2.5 rounded-[var(--radius-mark)] bg-accent-soft text-accent-ink font-medium hover:bg-accent/18 disabled:opacity-50"
                       >
                         <RefreshCcw className="w-3 h-3" />
-                        {rule.status === 'dormant' ? '唤醒启用' : '重新启用'}
+                        恢复
+                      </button>
+                    ) : (
+                      canRevive && (
+                        <button
+                          type="button"
+                          disabled={!idle}
+                          onClick={() => handleTransition(rule, 'unverified_active')}
+                          className="pressable inline-flex items-center gap-1 h-7 px-2.5 rounded-[var(--radius-mark)] bg-accent-soft text-accent-ink font-medium hover:bg-accent/18 disabled:opacity-50"
+                        >
+                          <RefreshCcw className="w-3 h-3" />
+                          {rule.status === 'dormant' ? '唤醒启用' : '重新启用'}
+                        </button>
+                      )
+                    )}
+                    {rule.status !== 'parked' && rule.status !== 'retired' && (
+                      <button
+                        type="button"
+                        disabled={!idle}
+                        onClick={() => handlePark(rule)}
+                        title="停放：暂停提醒，盲测观察是否还用得上这条规则"
+                        className="pressable inline-flex items-center gap-1 h-7 px-2.5 rounded-[var(--radius-mark)] border border-line text-ink-3 hover:border-amber/50 hover:text-amber-ink disabled:opacity-50"
+                      >
+                        <Pause className="w-3 h-3" />
+                        停放
                       </button>
                     )}
                     {rule.status === 'unverified_active' && (

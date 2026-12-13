@@ -1,41 +1,66 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Eye, Layers, Loader2, Plus, RotateCcw, Save } from 'lucide-react'
+import { ChevronDown, Layers, Loader2, Plus } from 'lucide-react'
 import type { RouteIntent } from '../App'
 import { api } from '../api'
 import { PillTabs } from '../components/PageLayout'
 import { AssetsFreshnessTab } from '../components/rules/AssetsFreshnessTab'
 import { CluesObservationsTab } from '../components/rules/CluesObservationsTab'
+import type { SubViewKey } from '../components/rules/cluesUtils'
 import { CoreCardModal } from '../components/rules/CoreCardModal'
 import { OutcomesLedgerTab } from '../components/rules/OutcomesLedgerTab'
-import { PolicyStudioTab, type PolicyStudioActions } from '../components/rules/PolicyStudioTab'
-import { isWebOverridden, STUDIO_POLICY_IDS } from '../components/rules/policyStudioModel'
+import { PolicyYamlTab } from '../components/rules/PolicyYamlTab'
 import { RulesListTab } from '../components/rules/RulesListTab'
-import { AnimatedNumber } from '../components/ui/AnimatedNumber'
-import { ConfirmButton } from '../components/ui/ConfirmButton'
 import { useToast } from '../components/ui/Toast'
-import { RULE_STATUS_LABELS } from '../lib/labels'
+import { errorMessage } from '../lib/errors'
+import { RULE_AUDIT_ACTION_LABELS, RULE_STATUS_LABELS } from '../lib/labels'
 import type {
   CoreCardPayload,
   DissentRecord,
-  GrowthMetricsLive,
   KnowledgeDocSummary,
   MistakeObservation,
   OutcomeRecord,
+  PolicyItem,
   PolicySet,
   RetroItem,
+  RuleAuditItem,
+  RuleAuditReport,
   RuleRecord,
   SkillAssetRecord,
 } from '../types'
 
-type RulesTabKey = 'rules' | 'clues' | 'assets' | 'outcomes' | 'guidelines'
+type GovTab = 'rules' | 'assets' | 'policies'
+type AssetsView = 'assets' | 'ledger'
+/** The rule list itself, or one of the clue sub-views under it. */
+type RulesView = 'rules' | SubViewKey
 
-/** The width at which the sidebar replaces the mobile top bar and bottom tabs. */
-const DESKTOP_QUERY = '(min-width: 961px)'
+const TABS: ReadonlyArray<{ key: GovTab; label: string }> = [
+  { key: 'rules', label: '规则与错题' },
+  { key: 'assets', label: '知识与 Skill 资产' },
+  { key: 'policies', label: '策略 YAML' },
+]
 
-const NO_DIRTY_POLICIES: { dirty: boolean; names: string[] } = { dirty: false, names: [] }
+const RULE_VIEWS: ReadonlyArray<{ key: RulesView; label: string }> = [
+  { key: 'rules', label: '规则列表' },
+  { key: 'observations', label: '观察池' },
+  { key: 'dissents', label: '分歧' },
+  { key: 'retros', label: '异常线索' },
+]
 
-/** The page header's height on phones, where the sticky top bar hides anything that scrolls under it. */
-const MOBILE_HEADER_HEIGHT = 56
+const AUDIT_ORDER: ReadonlyArray<RuleAuditItem['action']> = [
+  'merge',
+  'demote_to_card',
+  'suggest_park',
+  'graduate_to_code',
+  'keep',
+]
+
+/** Old links still name the five earlier tabs; they land on the tab that holds their content now. */
+const tabOf = (value: string | undefined): GovTab =>
+  value === 'assets' || value === 'outcomes'
+    ? 'assets'
+    : value === 'policies' || value === 'guidelines'
+      ? 'policies'
+      : 'rules'
 
 interface Props {
   refreshToken: number
@@ -43,486 +68,537 @@ interface Props {
   intent?: RouteIntent
 }
 
-const RULE_STATUS_ORDER: Array<'all' | RuleRecord['status']> = [
-  'all',
-  'verified_active',
-  'unverified_active',
-  'needs_revision',
-  'dormant',
-  'parked',
-  'retired',
-]
-
-export const RulesRetroPage: React.FC<Props> = ({
-  refreshToken,
-  onGlobalRefresh,
-  intent,
-}) => {
+/**
+ * The Governance space: three flat tabs, each read when it is first opened and kept
+ * mounted afterwards. The rules tab asks for the rules and the read-only audit; the
+ * asset tab for Skills and knowledge documents (the evidence ledger only when it is
+ * opened); the policy tab for the three policies. The clue sub-views read on demand.
+ */
+export const RulesRetroPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, intent }) => {
   const toast = useToast()
-  const [tab, setTab] = useState<RulesTabKey>(intent?.rulesTab || 'rules')
-  const [loadedOnce, setLoadedOnce] = useState(false)
-  const [rules, setRules] = useState<RuleRecord[]>([])
-  const [dissentsByRule, setDissentsByRule] = useState<Record<string, DissentRecord[]>>({})
-  const [dissents, setDissents] = useState<DissentRecord[]>([])
-  const [observations, setObservations] = useState<MistakeObservation[]>([])
-  const [growth, setGrowth] = useState<GrowthMetricsLive | null>(null)
-  const [retros, setRetros] = useState<RetroItem[]>([])
-  const [skills, setSkills] = useState<SkillAssetRecord[]>([])
-  const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDocSummary[]>([])
-  const [outcomes, setOutcomes] = useState<OutcomeRecord[]>([])
-  const [coreCard, setCoreCard] = useState<CoreCardPayload | null>(null)
-  const [policies, setPolicies] = useState<PolicySet>({})
-  const [showCoreCard, setShowCoreCard] = useState(false)
-  const [filter, setFilter] = useState<string>('all')
-  const [showCreate, setShowCreate] = useState(false)
-  const [policyDraft, setPolicyDraft] = useState<{ dirty: boolean; names: string[] }>(NO_DIRTY_POLICIES)
-  const [policyBusy, setPolicyBusy] = useState(false)
-  const [previewOpen, setPreviewOpen] = useState(false)
-  const policyActionsRef = useRef<PolicyStudioActions | null>(null)
-  const policyDirty = policyDraft.dirty
-  const hasWebOverride = useMemo(
-    () => STUDIO_POLICY_IDS.some((id) => isWebOverridden(policies[id])),
-    [policies]
+  const [tab, setTab] = useState<GovTab>(() => tabOf(intent?.rulesTab))
+  const [visited, setVisited] = useState<Record<GovTab, boolean>>(() => ({
+    rules: tabOf(intent?.rulesTab) === 'rules',
+    assets: tabOf(intent?.rulesTab) === 'assets',
+    policies: tabOf(intent?.rulesTab) === 'policies',
+  }))
+  const [rulesView, setRulesView] = useState<RulesView>(() =>
+    intent?.rulesTab === 'clues' ? intent.cluesSub || 'action' : 'rules'
+  )
+  const [assetsView, setAssetsView] = useState<AssetsView>(() =>
+    intent?.rulesTab === 'outcomes' ? 'ledger' : 'assets'
   )
 
-  // The header's save button scrolls away with the header: remember when it is out of sight,
-  // so a compact save bar can take its place at the bottom of the screen.
-  const pageHeaderRef = useRef<HTMLElement>(null)
-  const [headerAway, setHeaderAway] = useState(false)
-  useEffect(() => {
-    const header = pageHeaderRef.current
-    if (!header || typeof IntersectionObserver === 'undefined') return
-    let observer: IntersectionObserver | null = null
-    const watch = () => {
-      observer?.disconnect()
-      observer = new IntersectionObserver(
-        (entries) => {
-          const entry = entries[entries.length - 1]
-          if (entry) setHeaderAway(!entry.isIntersecting)
-        },
-        {
-          threshold: 0,
-          rootMargin: window.matchMedia(DESKTOP_QUERY).matches
-            ? '0px'
-            : `-${MOBILE_HEADER_HEIGHT}px 0px 0px 0px`,
-        }
-      )
-      observer.observe(header)
-    }
-    watch()
-    const desktop = window.matchMedia(DESKTOP_QUERY)
-    desktop.addEventListener('change', watch)
-    return () => {
-      desktop.removeEventListener('change', watch)
-      observer?.disconnect()
-    }
+  const [rules, setRules] = useState<RuleRecord[]>([])
+  const [dissentsByRule, setDissentsByRule] = useState<Record<string, DissentRecord[]>>({})
+  const [audit, setAudit] = useState<RuleAuditReport | null>(null)
+  const [auditOpen, setAuditOpen] = useState(false)
+  const [rulesError, setRulesError] = useState<string | null>(null)
+  const [auditError, setAuditError] = useState<string | null>(null)
+  const [filter, setFilter] = useState<string>('all')
+  const [showCreate, setShowCreate] = useState(false)
+
+  const [observations, setObservations] = useState<MistakeObservation[]>([])
+  const [dissents, setDissents] = useState<DissentRecord[]>([])
+  const [retros, setRetros] = useState<RetroItem[]>([])
+  const [cluesLoaded, setCluesLoaded] = useState(false)
+  const [cluesError, setCluesError] = useState<string | null>(null)
+
+  const [skills, setSkills] = useState<SkillAssetRecord[]>([])
+  const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDocSummary[]>([])
+  const [assetsError, setAssetsError] = useState<string | null>(null)
+  const [outcomes, setOutcomes] = useState<OutcomeRecord[]>([])
+  const [outcomesLoaded, setOutcomesLoaded] = useState(false)
+  const [outcomesError, setOutcomesError] = useState<string | null>(null)
+
+  const [policies, setPolicies] = useState<PolicySet | null>(null)
+  const [policiesError, setPoliciesError] = useState<string | null>(null)
+  const [coreCard, setCoreCard] = useState<CoreCardPayload | null>(null)
+  const [showCoreCard, setShowCoreCard] = useState(false)
+
+  const openTab = useCallback((next: GovTab) => {
+    setTab(next)
+    setVisited((prev) => (prev[next] ? prev : { ...prev, [next]: true }))
   }, [])
 
-  const handlePolicyDirty = useCallback(
-    (dirty: boolean, names: string[]) => setPolicyDraft({ dirty, names }),
+  // Apply explicit deep-link navigation intents.
+  useEffect(() => {
+    if (!intent?.nonce) return
+    if (intent.rulesTab) openTab(tabOf(intent.rulesTab))
+    if (intent.rulesTab === 'clues' || intent.cluesSub) {
+      setRulesView(intent.rulesTab === 'clues' ? intent.cluesSub || 'action' : 'rules')
+    }
+    if (intent.rulesTab === 'outcomes') setAssetsView('ledger')
+  }, [intent?.nonce, intent?.rulesTab, intent?.cluesSub, openTab])
+
+  /**
+   * Every read is stamped and only the newest one of its kind may write to the page: a
+   * slower response that was issued earlier is dropped instead of overwriting what a later
+   * read — or a write — has already established.
+   */
+  const stamps = useRef<Record<string, number>>({})
+  const read = useCallback(
+    async <T,>(kind: string, work: () => Promise<T>, apply: (value: T) => void, fail: (error: unknown) => void) => {
+      const stamp = (stamps.current[kind] = (stamps.current[kind] ?? 0) + 1)
+      try {
+        const value = await work()
+        if (stamp === stamps.current[kind]) apply(value)
+      } catch (error: unknown) {
+        if (stamp === stamps.current[kind]) fail(error)
+      }
+    },
     []
   )
 
-  useEffect(() => {
-    if (!intent?.nonce) return
-    if (intent.rulesTab) setTab(intent.rulesTab)
-  }, [intent?.nonce, intent?.rulesTab])
+  const loadRules = useCallback(
+    () =>
+      Promise.all([
+        read(
+          'rules',
+          api.listRules,
+          (res) => {
+            setRules(res.rules)
+            setDissentsByRule(res.dissents_by_rule ?? {})
+            setRulesError(null)
+          },
+          (e: unknown) => setRulesError(errorMessage(e, '加载规则失败'))
+        ),
+        read(
+          'audit',
+          api.auditRules,
+          (res) => {
+            setAudit(res)
+            setAuditError(null)
+          },
+          (e: unknown) => setAuditError(errorMessage(e, '规则审计不可用'))
+        ),
+      ]),
+    [read]
+  )
 
-  /**
-   * Every read is stamped with a number and only the newest one may write to the page: a
-   * slower response that was issued earlier is dropped instead of overwriting what a later
-   * read — or a write, which bumps the number too — has already established.
-   */
-  const loadSeqRef = useRef(0)
-  const invalidateReads = useCallback(() => {
-    loadSeqRef.current += 1
-  }, [])
-
-  const loadAll = useCallback(async () => {
-    const seq = (loadSeqRef.current += 1)
-    try {
-      const [rRes, dRes, qRes, pRes, oRes, gRes, sRes, kRes, outRes, ccRes] = await Promise.all([
-        api.listRules(),
-        api.listDissents().catch(() => ({ dissents: [] })),
-        api.listRetro(),
-        api.listPolicies(),
-        api.listObservations(),
-        api.growthMetrics(),
-        api.listSkills().catch(() => ({ skills: [], probed_count: 0 })),
-        api.listKnowledge().catch(() => ({ sink_type: '', root: '', documents: [] })),
-        api.listOutcomes().catch(() => ({ outcomes: [] })),
-        api.coreCard().catch(() => null),
-      ])
-      if (seq !== loadSeqRef.current) return
-      setRules(rRes.rules)
-      setDissentsByRule(rRes.dissents_by_rule || {})
-      setDissents(dRes.dissents || [])
-      setRetros(qRes.items)
-      setPolicies(pRes.policies)
-      setObservations(oRes.observations)
-      setGrowth(gRes.live)
-      setSkills(sRes.skills)
-      setKnowledgeDocs(kRes.documents)
-      setOutcomes(outRes.outcomes)
-      if (ccRes) setCoreCard(ccRes)
-      setLoadedOnce(true)
-    } catch (error: unknown) {
-      // A read that is no longer the newest one must not decide that the page has loaded either.
-      if (seq !== loadSeqRef.current) return
-      setLoadedOnce(true)
-      throw error
+  const loadClues = useCallback(async () => {
+    // Any of the three reads failing leaves the clue views short, so the page says so.
+    let failed = false
+    const fail = (e: unknown) => {
+      failed = true
+      setCluesError(errorMessage(e, '加载错题与分歧失败'))
     }
-  }, [])
+    await Promise.all([
+      read('observations', api.listObservations, (res) => setObservations(res.observations ?? []), fail),
+      read('dissents', () => api.listDissents(), (res) => setDissents(res.dissents ?? []), fail),
+      read('retro', api.listRetro, (res) => setRetros(res.items ?? []), fail),
+    ])
+    if (!failed) setCluesError(null)
+    setCluesLoaded(true)
+  }, [read])
+
+  const loadAssets = useCallback(
+    () =>
+      Promise.all([
+        read(
+          'skills',
+          api.listSkills,
+          (res) => setSkills(res.skills),
+          (e: unknown) => setAssetsError(errorMessage(e, '加载 Skill 资产失败'))
+        ),
+        read(
+          'knowledge',
+          api.listKnowledge,
+          (res) => setKnowledgeDocs(res.documents),
+          (e: unknown) => setAssetsError(errorMessage(e, '加载知识笔记失败'))
+        ),
+      ]),
+    [read]
+  )
+
+  const loadOutcomes = useCallback(
+    () =>
+      read(
+        'outcomes',
+        () => api.listOutcomes(),
+        (res) => {
+          setOutcomes(res.outcomes)
+          setOutcomesError(null)
+          setOutcomesLoaded(true)
+        },
+        (e: unknown) => setOutcomesError(errorMessage(e, '加载实证台账失败'))
+      ),
+    [read]
+  )
+
+  const loadPolicies = useCallback(
+    () =>
+      read(
+        'policies',
+        api.listPolicies,
+        (res) => {
+          setPolicies(res.policies)
+          setPoliciesError(null)
+        },
+        (e: unknown) => setPoliciesError(errorMessage(e, '加载策略失败'))
+      ),
+    [read]
+  )
+
+  const cluesWanted = visited.rules && rulesView !== 'rules'
+  const outcomesWanted = visited.assets && assetsView === 'ledger'
+
+  // Each tab is read when it is first opened — only that tab, not the ones already open.
+  useEffect(() => {
+    if (visited.rules) loadRules()
+  }, [visited.rules, loadRules])
+  useEffect(() => {
+    if (visited.assets) loadAssets()
+  }, [visited.assets, loadAssets])
+  useEffect(() => {
+    if (visited.policies) loadPolicies()
+  }, [visited.policies, loadPolicies])
+
+  // Every later refresh re-reads the open tabs, and what their sub-views had already read.
+  const lastRefresh = useRef(refreshToken)
+  useEffect(() => {
+    if (lastRefresh.current === refreshToken) return
+    lastRefresh.current = refreshToken
+    if (visited.rules) loadRules()
+    if (visited.assets) loadAssets()
+    if (visited.policies) loadPolicies()
+    if (visited.assets && outcomesLoaded) loadOutcomes()
+    if (visited.rules && cluesLoaded) loadClues()
+  }, [
+    refreshToken,
+    visited.rules,
+    visited.assets,
+    visited.policies,
+    cluesLoaded,
+    outcomesLoaded,
+    loadRules,
+    loadAssets,
+    loadPolicies,
+    loadClues,
+    loadOutcomes,
+  ])
 
   useEffect(() => {
-    loadAll().catch(() => setLoadedOnce(true))
-  }, [refreshToken, loadAll])
+    if (cluesWanted) loadClues()
+  }, [cluesWanted, loadClues])
+
+  useEffect(() => {
+    if (outcomesWanted) loadOutcomes()
+  }, [outcomesWanted, loadOutcomes])
 
   const reload = useCallback(async () => {
-    await loadAll()
+    await Promise.all([
+      visited.rules ? loadRules() : null,
+      visited.assets ? loadAssets() : null,
+      visited.policies ? loadPolicies() : null,
+    ])
     onGlobalRefresh()
-  }, [loadAll, onGlobalRefresh])
+  }, [visited.rules, visited.assets, visited.policies, loadRules, loadAssets, loadPolicies, onGlobalRefresh])
 
-  const actionRequiredCount =
-    observations.filter(
-      (o) =>
-        o.status === 'observing' &&
-        (o.severity_grade === 'red_silent' || o.occurrence_count >= 3)
-    ).length + dissents.filter((d) => d.status === 'open').length
+  /** The core card is read when its modal is first opened; rebuilding is the only write. */
+  const openCoreCard = async () => {
+    setShowCoreCard(true)
+    if (coreCard) return
+    try {
+      setCoreCard(await api.coreCard())
+    } catch (e: unknown) {
+      toast.push({ tone: 'error', message: errorMessage(e, '加载随身速查卡失败') })
+    }
+  }
+
+  const auditById = useMemo(() => {
+    const out: Record<string, RuleAuditItem> = {}
+    for (const item of audit?.items ?? []) out[item.rule_id] = item
+    return out
+  }, [audit])
 
   const statusCounts = useMemo(() => {
     const counts: Record<string, number> = { all: rules.length }
-    for (const r of rules) {
-      counts[r.status] = (counts[r.status] || 0) + 1
-    }
+    for (const r of rules) counts[r.status] = (counts[r.status] || 0) + 1
     return counts
   }, [rules])
 
-  // Hide empty secondary status chips so users never click into dead ends
+  // Hide empty secondary status chips so nobody clicks into a dead end.
   const visibleStatusFilters = useMemo(
     () =>
-      RULE_STATUS_ORDER.filter(
-        (k) =>
-          k === 'all' ||
-          k === filter ||
-          k === 'verified_active' ||
-          k === 'unverified_active' ||
-          (statusCounts[k] || 0) > 0
+      Object.keys(RULE_STATUS_LABELS).filter(
+        (k) => k === filter || k === 'verified_active' || k === 'unverified_active' || (statusCounts[k] || 0) > 0
       ),
     [filter, statusCounts]
   )
 
   const filteredRules = filter === 'all' ? rules : rules.filter((r) => r.status === filter)
+  const activeRules = audit?.active_rules ?? 0
+  const maxActive = audit?.max_active_rules ?? 0
+  const fill = maxActive > 0 ? Math.min(100, (activeRules / maxActive) * 100) : 0
+  const auditDetailCount =
+    (audit?.merge_candidates.length ?? 0) +
+    (audit?.demote_to_card_candidates.length ?? 0) +
+    (audit?.graduate_to_code_candidates.length ?? 0)
+  const overridden = Object.values(policies ?? {}).filter((item) => item._has_ui_override).length
 
   return (
-    <div className="mx-auto max-w-[var(--page-max-wide)] space-y-5">
-      <header
-        ref={pageHeaderRef}
-        className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-line"
-      >
-        <div>
-          <h1 className="text-[24px] font-semibold leading-[1.3] text-ink">规则与进化</h1>
-          <p className="text-[13.5px] text-ink-3 mt-1">
-            管理避坑规则、错题与分歧、Skill 使用效果与笔记保鲜、完工验收记录及 AI 执行规矩。
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowCoreCard(true)}
-            className="pressable inline-flex items-center gap-1.5 h-8 px-3 rounded-[var(--radius-control)] border border-line bg-surface text-[12.5px] text-ink-2 hover:border-line-strong hover:text-ink"
-          >
-            <Layers className="w-3.5 h-3.5 text-accent" />
+    <div className="space-y-3">
+      <header className="flex h-9 items-center gap-3 border-b border-line">
+        <h1 className="text-[15px] font-semibold text-ink">Governance</h1>
+        <span className="text-[12px] text-ink-4">规则、错题与分歧、知识资产、执行策略</span>
+        <div className="ml-auto flex items-center gap-2">
+          <button type="button" onClick={openCoreCard} className="btn-secondary">
+            <Layers className="size-3.5 text-accent" />
             <span>随身速查卡{coreCard ? ` (${coreCard.lines}/200)` : ''}</span>
           </button>
-          {tab === 'rules' && (
+          {tab === 'rules' && rulesView === 'rules' && (
             <button
               type="button"
               onClick={() => setShowCreate((v) => !v)}
               aria-expanded={showCreate}
-              className={`pressable inline-flex items-center gap-1.5 h-8 px-3.5 rounded-[var(--radius-control)] text-[12.5px] font-medium ${
-                showCreate
-                  ? 'border border-accent/45 bg-accent-soft text-accent-ink'
-                  : 'bg-accent text-accent-contrast hover:bg-accent-ink'
-              }`}
+              className={`btn-secondary ${showCreate ? 'border-accent/45 bg-accent-soft text-accent-ink' : ''}`}
             >
               <Plus
-                className={`w-3.5 h-3.5 transition-transform duration-200 ease-[var(--ease-out-quint)] ${
+                className={`size-3.5 transition-transform duration-[160ms] ease-[var(--ease-out-quint)] ${
                   showCreate ? 'rotate-45' : ''
                 }`}
               />
               <span>{showCreate ? '收起表单' : '新增规则'}</span>
             </button>
           )}
-          {tab === 'guidelines' && (
-            <>
-              <button
-                type="button"
-                onClick={() => setPreviewOpen(true)}
-                className="pressable inline-flex items-center gap-1.5 h-8 px-3 rounded-[var(--radius-control)] border border-line bg-surface text-[12.5px] text-ink-2 hover:border-line-strong hover:text-ink"
-              >
-                <Eye className="w-3.5 h-3.5 text-accent" />
-                预览注入文本
-              </button>
-              <ConfirmButton
-                label={
-                  <span className="inline-flex items-center gap-1.5">
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    恢复配置基线
-                  </span>
-                }
-                confirmLabel={policyDirty ? '确认清除网页自定义并放弃未保存修改？' : '确认清除网页自定义？'}
-                title={
-                  !hasWebOverride
-                    ? '当前没有网页自定义，已经在配置基线上'
-                    : policyDirty
-                      ? '清除存在网页自定义的策略覆盖，回到下层的配置基线；本页所有未保存的修改会一并放弃'
-                      : '清除存在网页自定义的策略覆盖，回到下层的配置基线'
-                }
-                disabled={policyBusy || !hasWebOverride}
-                onConfirm={() => policyActionsRef.current?.reset()}
-                className="h-8 px-2.5 rounded-[var(--radius-control)] text-[12.5px] text-ink-3 hover:bg-bg-sunk hover:text-ink disabled:text-ink-4 disabled:hover:bg-transparent disabled:hover:text-ink-4"
-                confirmClassName="h-8 px-3 rounded-[var(--radius-control)] border border-hot bg-hot text-hot-contrast text-[12.5px] font-semibold"
-              />
-              {/* Risk tiers: read-only and restorative on the left, the draft on the right of the hairline. */}
-              <span aria-hidden="true" className="hidden sm:block w-px h-4 bg-line-strong" />
-              {policyDirty && (
-                <button
-                  type="button"
-                  disabled={policyBusy}
-                  onClick={() => policyActionsRef.current?.discard()}
-                  className="pressable h-8 px-3 rounded-[var(--radius-control)] border border-line bg-surface text-[12.5px] text-ink-3 hover:border-line-strong hover:text-ink"
-                >
-                  放弃修改
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={!policyDirty || policyBusy}
-                onClick={() => policyActionsRef.current?.save()}
-                title="只保存有改动的策略（Ctrl / ⌘ + S）"
-                className="btn-primary-action h-8 px-3.5 rounded-[var(--radius-control)] text-[12.5px]"
-              >
-                {policyBusy ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Save className="w-3.5 h-3.5" />
-                )}
-                <span>{policyBusy ? '保存中…' : policyDirty ? '保存修改' : '已同步'}</span>
-              </button>
-            </>
-          )}
         </div>
       </header>
 
-      {/* Compact 3-metric growth health bar */}
-      {growth ? (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[12.5px]">
-          <button
-            type="button"
-            onClick={() => setTab('clues')}
-            className="card-interactive px-4 py-3 flex items-center justify-between gap-2 text-left"
-          >
-            <div>
-              <div className="text-[11.5px] text-ink-4">错题观察池</div>
-              <div className="mt-0.5 text-[15px] font-semibold text-ink num flex items-center gap-2 flex-wrap">
-                <span>
-                  <AnimatedNumber value={growth.observing_pool_count} /> 条待观察
-                </span>
-                {growth.red_count > 0 && (
-                  <span className="inline-flex items-center gap-1 text-[12px] text-hot font-medium">
-                    <span className="size-1.5 rounded-full bg-hot" />
-                    {growth.red_count} 条漏检
-                  </span>
-                )}
-              </div>
-            </div>
-            <span className="text-[11.5px] text-ink-4 shrink-0 whitespace-nowrap">
-              {growth.sample_sufficient
-                ? `自查拦截 ${Math.round(growth.self_catch_rate * 100)}%`
-                : '样本 < 5 条'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab('rules')}
-            className="card-interactive px-4 py-3 flex items-center justify-between gap-2 text-left"
-          >
-            <div>
-              <div className="text-[11.5px] text-ink-4">规则健康度</div>
-              <div className="mt-0.5 text-[15px] font-semibold text-ink num">
-                <AnimatedNumber value={growth.active_rule_count} /> 条生效
-                <span className="ml-2 text-[12px] text-ink-4 font-normal">
-                  · {growth.dormant_rule_count} 条休眠
-                </span>
-              </div>
-            </div>
-            <span className="text-[11.5px] text-ink-4 shrink-0 whitespace-nowrap">
-              14天零命中休眠
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab(growth.open_dissent_count > 0 ? 'clues' : 'assets')}
-            className="card-interactive px-4 py-3 flex items-center justify-between gap-2 text-left"
-          >
-            <div>
-              <div className="text-[11.5px] text-ink-4">分歧与笔记保鲜</div>
-              <div className="mt-0.5 text-[15px] font-semibold text-ink num">
-                <AnimatedNumber value={growth.open_dissent_count} /> 条分歧
-                <span className="ml-2 text-[12px] text-ink-4 font-normal">
-                  · {growth.expired_card_count} 篇待复核
-                </span>
-              </div>
-            </div>
-            <span className="text-[11.5px] text-ink-4 shrink-0 whitespace-nowrap">
-              反例保留不覆盖
-            </span>
-          </button>
-        </div>
-      ) : !loadedOnce ? (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3" aria-busy="true">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="card px-4 py-3.5">
-              <div className="skeleton-block h-10 w-full" />
-            </div>
-          ))}
-        </div>
-      ) : null}
-
-      {/* Main 5 governance tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex h-9 items-center gap-3 border-b border-line">
         <PillTabs
-          items={[
-            { key: 'rules', label: '避坑规则', count: rules.length },
-            { key: 'clues', label: '错题与分歧', count: actionRequiredCount },
-            {
-              key: 'assets',
-              label: 'Skill 与保鲜',
-              count: skills.length + knowledgeDocs.filter((d) => d.is_expired).length,
-            },
-            { key: 'outcomes', label: '完工验收', count: outcomes.length },
-            { key: 'guidelines', label: '执行规矩' },
-          ]}
+          items={TABS.map((item) => ({
+            key: item.key,
+            label: item.label,
+            count:
+              item.key === 'rules'
+                ? rules.length
+                : item.key === 'assets'
+                  ? skills.length
+                  : policies
+                    ? overridden
+                    : undefined,
+          }))}
           active={tab}
-          onChange={(k) => setTab(k as RulesTabKey)}
+          onChange={openTab}
         />
-
-        {tab === 'rules' && rules.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 text-[12px]">
-            {visibleStatusFilters.map((k) => {
-              const label = k === 'all' ? '全部' : RULE_STATUS_LABELS[k] || k
-              const count = statusCounts[k] || 0
-              const active = filter === k
-              return (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => setFilter(k)}
-                  className={`pressable inline-flex items-center gap-1 px-2.5 py-1 rounded-full ${
-                    active
-                      ? 'bg-accent-soft text-accent-ink font-semibold'
-                      : 'text-ink-4 hover:text-ink hover:bg-bg-sunk'
-                  }`}
-                >
-                  <span>{label}</span>
-                  <span className="num text-[11.5px] text-ink-4">{count}</span>
-                </button>
-              )
-            })}
-          </div>
+        {tab === 'rules' && (
+          <>
+            <PillTabs items={RULE_VIEWS.map((item) => ({ key: item.key, label: item.label }))} active={rulesView} onChange={setRulesView} />
+            {rulesView === 'rules' && rules.length > 0 && (
+              <div className="ml-auto flex items-center gap-1 text-[12px]">
+                {(['all', ...visibleStatusFilters] as string[]).map((k) => {
+                  const label = k === 'all' ? '全部' : RULE_STATUS_LABELS[k]
+                  const active = filter === k
+                  return (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setFilter(k)}
+                      aria-pressed={active}
+                      className={`pressable inline-flex h-6 items-center gap-1 rounded-[var(--radius-mark)] px-2 ${
+                        active ? 'bg-accent-soft font-semibold text-accent-ink' : 'text-ink-4 hover:bg-bg-sunk hover:text-ink'
+                      }`}
+                    >
+                      <span>{label}</span>
+                      <span className="num text-[11px] text-ink-4">{statusCounts[k] || 0}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </>
+        )}
+        {tab === 'assets' && (
+          <PillTabs
+            items={[
+              { key: 'assets', label: '资产与保鲜', count: skills.length },
+              { key: 'ledger', label: '实证台账', count: outcomesLoaded ? outcomes.length : undefined },
+            ]}
+            active={assetsView}
+            onChange={setAssetsView}
+          />
         )}
       </div>
 
-      {/* Keep Rules and Policy drafts alive across tab switches */}
-      <div className={tab === 'rules' ? 'animate-tab-enter space-y-4' : 'hidden'}>
-        <RulesListTab
-          rules={filteredRules}
-          dissentsByRule={dissentsByRule}
-          showCreate={showCreate}
-          onCloseCreate={() => setShowCreate(false)}
-          onChanged={reload}
-          onResetStatusFilter={filter !== 'all' ? () => setFilter('all') : undefined}
-        />
-      </div>
+      {/* ---- Tab 1: rules and mistakes ---- */}
+      {visited.rules && (
+        <div className={tab === 'rules' ? 'space-y-3' : 'hidden'}>
+          {rulesView === 'rules' ? (
+            <>
+              {/* The slot bar: how many of the allowed active rules are in use. */}
+              <div className="card flex h-10 items-center gap-3 px-3 text-[12px]">
+                <span className="shrink-0 text-ink-3">活跃规则</span>
+                <span className="num shrink-0 text-[14px] font-semibold text-ink">
+                  {audit ? activeRules : '—'}
+                  <span className="text-[12px] font-normal text-ink-4"> / {audit ? maxActive : '—'}</span>
+                </span>
+                <div
+                  role="progressbar"
+                  aria-label="活跃规则名额"
+                  aria-valuemin={0}
+                  aria-valuemax={maxActive}
+                  aria-valuenow={activeRules}
+                  className="h-1.5 w-56 shrink-0 rounded-[var(--radius-mark)] bg-bg-muted"
+                >
+                  <div
+                    className={`h-full rounded-[var(--radius-mark)] transition-[width] duration-[220ms] ease-[var(--ease-out-quint)] motion-reduce:transition-none ${
+                      audit?.over_cap ? 'bg-hot' : fill >= 100 ? 'bg-amber' : 'bg-accent'
+                    }`}
+                    style={{ width: `${fill}%` }}
+                  />
+                </div>
+                <span className={`shrink-0 ${audit?.over_cap ? 'font-medium text-hot' : 'text-ink-4'}`}>
+                  {!audit
+                    ? auditError ?? '正在读取审计…'
+                    : audit.over_cap
+                      ? `超出上限 ${activeRules - maxActive} 条，请按下面的审计建议停放或合并`
+                      : `还可新增 ${Math.max(0, maxActive - activeRules)} 条`}
+                </span>
+                <div className="ml-auto flex items-center gap-1.5">
+                  {audit &&
+                    AUDIT_ORDER.filter((action) => audit.counts[action] > 0).map((action) => (
+                      <span
+                        key={action}
+                        className={`chip ${action === 'keep' ? 'text-ink-3' : 'border-amber/40 text-amber-ink'}`}
+                      >
+                        {RULE_AUDIT_ACTION_LABELS[action]}
+                        <span className="num font-semibold text-ink">{audit.counts[action]}</span>
+                      </span>
+                    ))}
+                  {auditDetailCount > 0 && (
+                    <button
+                      type="button"
+                      aria-expanded={auditOpen}
+                      onClick={() => setAuditOpen((v) => !v)}
+                      className="pressable inline-flex h-6 items-center gap-1 rounded-[var(--radius-mark)] px-2 text-ink-3 hover:bg-bg-sunk hover:text-ink"
+                    >
+                      审计明细
+                      <ChevronDown className={`size-3.5 ${auditOpen ? 'rotate-180' : ''}`} />
+                    </button>
+                  )}
+                </div>
+              </div>
 
-      {tab === 'clues' && (
-        <div key="clues-tab" className="animate-tab-enter">
-          <CluesObservationsTab
-            observations={observations}
-            dissents={dissents}
-            retros={retros}
-            initialSubView={intent?.cluesSub}
-            intentNonce={intent?.nonce}
-            onChanged={reload}
-          />
+              {/* What the read-only audit would change; it writes nothing by itself. */}
+              {auditOpen && audit && (
+                <div className="card space-y-1.5 p-3 text-[12px]">
+                  <span className="text-ink-4">生成于 {audit.generated_at.slice(0, 19).replace('T', ' ')} · 只读评估，不改动任何规则</span>
+                  {audit.merge_candidates.map((pair) => (
+                    <div key={`${pair.rule_a}-${pair.rule_b}`} className="flex items-center gap-2 text-ink-2">
+                      <span className="chip shrink-0 text-accent-ink">合并</span>
+                      <span className="min-w-0 truncate">
+                        {pair.title_a} ↔ {pair.title_b}
+                      </span>
+                      <span className="num shrink-0 text-ink-4">触发词重叠 {pair.trigger_overlap}</span>
+                    </div>
+                  ))}
+                  {audit.demote_to_card_candidates.map((item) => (
+                    <div key={item.rule_id} className="flex items-center gap-2 text-ink-2">
+                      <span className="chip shrink-0">降级为项目卡</span>
+                      <span className="min-w-0 truncate">{item.title}</span>
+                      <span className="min-w-0 truncate text-ink-4">{item.reason}</span>
+                    </div>
+                  ))}
+                  {audit.graduate_to_code_candidates.map((item) => (
+                    <div key={item.rule_id} className="flex items-center gap-2 text-ink-2">
+                      <span className="chip shrink-0 text-accent-ink">毕业进代码</span>
+                      <span className="min-w-0 truncate">{item.title}</span>
+                      <span className="min-w-0 truncate text-ink-4">
+                        {item.suggested_mechanism} · {item.reason}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {rulesError && (
+                <div className="animate-shake rounded-[var(--radius-mark)] border border-hot/30 bg-hot-soft px-3 py-2 text-[12.5px] text-hot">
+                  {rulesError}
+                </div>
+              )}
+
+              <RulesListTab
+                rules={filteredRules}
+                dissentsByRule={dissentsByRule}
+                auditById={auditById}
+                showCreate={showCreate}
+                onCloseCreate={() => setShowCreate(false)}
+                onChanged={reload}
+                onResetStatusFilter={filter !== 'all' ? () => setFilter('all') : undefined}
+              />
+            </>
+          ) : (
+            <>
+              {cluesError && (
+                <div className="animate-shake rounded-[var(--radius-mark)] border border-hot/30 bg-hot-soft px-3 py-2 text-[12.5px] text-hot">
+                  {cluesError}
+                </div>
+              )}
+              {cluesLoaded ? (
+                <CluesObservationsTab
+                  key={rulesView}
+                  observations={observations}
+                  dissents={dissents}
+                  retros={retros}
+                  initialSubView={rulesView}
+                  intentNonce={intent?.nonce}
+                  onChanged={reload}
+                />
+              ) : (
+                <div className="flex h-24 items-center justify-center gap-2 text-[12.5px] text-ink-3" aria-busy="true">
+                  {!cluesError && <Loader2 className="size-4 animate-spin" />}
+                  {cluesError ? '错题与分歧没有加载出来' : '正在读取错题、分歧与异常线索…'}
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
 
-      {tab === 'assets' && (
-        <div key="assets-tab" className="animate-tab-enter">
-          <AssetsFreshnessTab
-            skills={skills}
-            knowledgeDocs={knowledgeDocs}
-            initialDocFilter={intent?.assetsDocFilter}
-            initialSkillFilter={intent?.assetsSkillFilter}
-            intentNonce={intent?.nonce}
-            onChanged={reload}
-          />
-        </div>
-      )}
-
-      {tab === 'outcomes' && (
-        <div key="outcomes-tab" className="animate-tab-enter">
-          <OutcomesLedgerTab outcomes={outcomes} />
-        </div>
-      )}
-
-      <div className={tab === 'guidelines' ? 'animate-tab-enter' : 'hidden'}>
-        <PolicyStudioTab
-          policies={policies}
-          onChanged={reload}
-          onDirtyChange={handlePolicyDirty}
-          onBusyChange={setPolicyBusy}
-          invalidateReads={invalidateReads}
-          actionsRef={policyActionsRef}
-          previewOpen={previewOpen}
-          onClosePreview={() => setPreviewOpen(false)}
-        />
-      </div>
-
-      {/* Compact save bar: only while something is unsaved and the header's own buttons are out of view. */}
-      {tab === 'guidelines' && policyDirty && headerAway && (
-        <div
-          role="region"
-          aria-label="未保存的修改"
-          className="fixed inset-x-3 bottom-[118px] z-40 animate-fade-up lg:inset-x-0 lg:bottom-6 lg:flex lg:justify-center lg:px-6"
-        >
-          <div className="mx-auto flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-[var(--radius-card)] border border-line-strong bg-surface px-4 py-2.5 shadow-[var(--shadow-soft)] lg:w-auto lg:max-w-md">
-            <span className="min-w-0 truncate text-xs font-medium text-amber-ink">
-              未保存：{policyDraft.names.join('、')}
-            </span>
-            <div className="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                disabled={policyBusy}
-                onClick={() => policyActionsRef.current?.discard()}
-                className="pressable h-7 px-2.5 rounded-[var(--radius-control)] border border-line bg-surface text-[12px] text-ink-3 hover:border-line-strong hover:text-ink"
-              >
-                放弃
-              </button>
-              <button
-                type="button"
-                disabled={policyBusy}
-                onClick={() => policyActionsRef.current?.save()}
-                className="btn-primary-action h-7 px-3 rounded-[var(--radius-control)] text-[12px]"
-              >
-                {policyBusy ? '保存中…' : '保存修改'}
-              </button>
+      {/* ---- Tab 2: knowledge and Skill assets, and the evidence ledger ---- */}
+      {visited.assets && (
+        <div className={tab === 'assets' ? 'space-y-3' : 'hidden'}>
+          {assetsError && (
+            <div className="animate-shake rounded-[var(--radius-mark)] border border-hot/30 bg-hot-soft px-3 py-2 text-[12.5px] text-hot">
+              {assetsError}
             </div>
+          )}
+          <div className={assetsView === 'assets' ? '' : 'hidden'}>
+            <AssetsFreshnessTab
+              skills={skills}
+              knowledgeDocs={knowledgeDocs}
+              initialDocFilter={intent?.assetsDocFilter}
+              initialSkillFilter={intent?.assetsSkillFilter}
+              intentNonce={intent?.nonce}
+              onChanged={reload}
+            />
           </div>
+          {assetsView === 'ledger' &&
+            (outcomesLoaded ? (
+              <OutcomesLedgerTab outcomes={outcomes} />
+            ) : (
+              <div className="flex h-24 items-center justify-center gap-2 text-[12.5px] text-ink-3" aria-busy="true">
+                {!outcomesError && <Loader2 className="size-4 animate-spin" />}
+                {outcomesError ?? '正在读取实证台账…'}
+              </div>
+            ))}
+        </div>
+      )}
+
+      {/* ---- Tab 3: the three policies as one layer of YAML ---- */}
+      {visited.policies && (
+        <div className={tab === 'policies' ? 'h-[calc(100vh-120px)]' : 'hidden'}>
+          <PolicyYamlTab
+            policies={policies}
+            error={policiesError}
+            onRetry={loadPolicies}
+            onPolicySaved={(policy: PolicyItem) =>
+              setPolicies((prev) =>
+                policy.policy_id && prev ? { ...prev, [policy.policy_id]: policy } : prev
+              )
+            }
+          />
         </div>
       )}
 

@@ -100,10 +100,10 @@ export const AssetsFreshnessTab: React.FC<{
   return (
     <>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <section className="card p-5 space-y-3">
+        <section className="card p-3 space-y-3">
           <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-line-soft">
             <div>
-              <h2 className="text-[15px] font-bold text-ink">Skill 使用效果</h2>
+              <h2 className="text-[13.5px] font-bold text-ink">Skill 使用效果</h2>
               <p className="text-[12px] text-ink-4 mt-0.5">
                 汇总本地 Skill 与任务实测次数，自动识别长期零调用或连续失败的技能。
               </p>
@@ -205,10 +205,10 @@ export const AssetsFreshnessTab: React.FC<{
           />
         </section>
 
-        <section className="card p-5 space-y-3">
+        <section className="card p-3 space-y-3">
           <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-line-soft">
             <div>
-              <h2 className="text-[15px] font-bold text-ink">知识笔记保鲜期</h2>
+              <h2 className="text-[13.5px] font-bold text-ink">知识笔记保鲜期</h2>
               <p className="text-[12px] text-ink-4 mt-0.5">
                 按 30 / 90 / 180 天自动管理复核期；任务中实际引用并通过实测的笔记会自动顺延。点击可阅读全文。
               </p>

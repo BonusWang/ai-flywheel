@@ -68,30 +68,11 @@ export const INGRESS_CHANNEL_LABELS: Record<string, string> = {
   legacy_scan: '历史扫描',
 }
 
+/** The three layers a policy's value can come from, lowest first. */
 export const POLICY_SOURCE_LABELS: Record<string, string> = {
-  default: '系统默认',
+  default: '内置默认',
   profile_override: '个人配置覆盖',
-  ui_override: '网页自定义',
-}
-
-/** Policy leaf fields the web layer can override, named for people. */
-export const POLICY_FIELD_LABELS: Record<string, string> = {
-  enabled: '总开关',
-  baseline: '对话基线',
-  'baseline.rules': '对话基线',
-  execution: '执行规矩',
-  'execution.rules': '执行规矩',
-  'execution.trigger_keywords': '触发词',
-  retry_breaker: '重复提醒',
-  'retry_breaker.enabled': '重复提醒开关',
-  'retry_breaker.alert_at_attempt': '重复提醒阈值',
-  high_risk_patterns: '高危观察',
-  outcome_gate: '证据门禁',
-  'outcome_gate.require_evidence_for_applied_rules': '规则证据门禁',
-  address_as: '称呼',
-  expression_style: '沟通表达',
-  thinking_framework: '思考判断',
-  non_negotiables: '协作红线',
+  ui_override: '本机 YAML 覆盖',
 }
 
 export const CLIENT_LABELS: Record<string, string> = {
@@ -126,11 +107,6 @@ export const PHASE_LABELS: Record<string, string> = {
   auto: '自动（按日期）',
 }
 
-export const SINK_TYPE_LABELS: Record<string, string> = {
-  builtin_kb: '内置笔记库',
-  local_markdown_wiki: '本地知识库',
-}
-
 /** Unified freshness tiers for knowledge notes. */
 export const FRESHNESS_TIER_SHORT: Record<string, string> = {
   volatile: '30天',
@@ -152,6 +128,15 @@ export const RULE_STATUS_LABELS: Record<string, string> = {
   dormant: '已休眠',
   parked: '停放观察',
   retired: '已停用',
+}
+
+/** What the read-only rule audit recommends, in the backend's own words. */
+export const RULE_AUDIT_ACTION_LABELS: Record<string, string> = {
+  keep: '保留',
+  merge: '合并',
+  demote_to_card: '降级为项目卡',
+  suggest_park: '建议停放',
+  graduate_to_code: '建议毕业进代码',
 }
 
 /** Unified dissent status labels. */
@@ -219,20 +204,6 @@ export function dictLabels(
     }
   }
   return merged
-}
-
-/** Product-facing "today" label strictly in Asia/Shanghai timezone. */
-export function formatShanghaiToday(now: Date = new Date()): string {
-  const parts = new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    month: 'numeric',
-    day: 'numeric',
-    weekday: 'short',
-  }).formatToParts(now)
-  const month = parts.find((p) => p.type === 'month')?.value || ''
-  const day = parts.find((p) => p.type === 'day')?.value || ''
-  const weekday = parts.find((p) => p.type === 'weekday')?.value || ''
-  return `${month}月${day}日 · ${weekday}`
 }
 
 export function formatDateYMD(iso: string | null | undefined): string {

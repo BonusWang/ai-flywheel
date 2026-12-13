@@ -1148,8 +1148,8 @@ def test_retry_alert_threshold_range_matches_between_backend_and_frontend():
     """重试提醒阈值的后端白名单边界与前端步进器范围必须完全一致（[2, 10]）。"""
     from ai_flywheel.core.policies import ALERT_ATTEMPT_RANGE
 
-    model_ts = (FRONTEND_SRC / "components" / "rules" / "policyStudioModel.ts").read_text(encoding="utf-8")
+    model_ts = (FRONTEND_SRC / "components" / "rules" / "policyYamlModel.ts").read_text(encoding="utf-8")
     m = re.search(r"ALERT_ATTEMPT_RANGE\s*:\s*Readonly<\[number,\s*number\]>\s*=\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]", model_ts)
-    assert m is not None, "ALERT_ATTEMPT_RANGE not found in policyStudioModel.ts"
+    assert m is not None, "ALERT_ATTEMPT_RANGE not found in policyYamlModel.ts"
     fe_min, fe_max = int(m.group(1)), int(m.group(2))
     assert (fe_min, fe_max) == ALERT_ATTEMPT_RANGE == (2, 10)

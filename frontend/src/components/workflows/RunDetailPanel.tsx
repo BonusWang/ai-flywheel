@@ -56,7 +56,7 @@ export const RunDetailPanel: React.FC<{
   const batchSessions = sessions.filter((s) => run.admitted_sessions.includes(s.session_key))
 
   return (
-    <div className="border-t border-line-soft bg-bg-sunk/45 px-5 py-4 space-y-4">
+    <div className="border-t border-line-soft bg-bg-sunk/45 px-5 py-4 space-y-3">
       <Collapse open={isAwaiting} unmountOnExit>
         <ApprovalDrawer
           run={run}
@@ -109,7 +109,7 @@ export const RunDetailPanel: React.FC<{
         )}
 
         {detailTab === 'digest' && (
-          <div className="card p-4">
+          <div className="card p-3">
             {run.digest_markdown ? (
               <MarkdownView content={run.digest_markdown} />
             ) : (
@@ -121,7 +121,7 @@ export const RunDetailPanel: React.FC<{
         )}
 
         {detailTab === 'sessions' && (
-          <div className="card p-4">
+          <div className="card p-3">
             {batchSessions.length === 0 ? (
               <p className="text-[13px] text-ink-4">
                 本批共纳入 {run.admitted_sessions.length} 段对话记录。
@@ -151,7 +151,7 @@ export const RunDetailPanel: React.FC<{
         )}
 
         {detailTab === 'events' && (
-          <div className="card p-4">
+          <div className="card p-3">
             {events.length === 0 ? (
               <p className="text-[13px] text-ink-4">暂无操作记录。</p>
             ) : (

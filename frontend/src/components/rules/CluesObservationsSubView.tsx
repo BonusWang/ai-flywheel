@@ -63,7 +63,7 @@ export const CluesObservationsSubView: React.FC<Props> = ({
   }
 
   return (
-  <section key="sub-obs" className="animate-tab-enter card p-5 space-y-3.5">
+  <section key="sub-obs" className="animate-tab-enter card p-3 space-y-3">
     <div className="rounded-[var(--radius-tile)] bg-bg-sunk/65 border border-line-soft px-4 py-2.5 text-[12px] text-ink-3">
       <strong className="text-ink">系统自动流转（事不过三）</strong>
       ：普通失误自动按根因计数，满 3 次自动晋升规则，超 30 天未复发的低危错题由周五精简自动归档。

@@ -33,9 +33,11 @@ export interface RuleRecord {
   supersedes_rule_id?: string | null
   effective_from?: string | null
   effective_to?: string | null
+  /** High-order rule fields: why it exists, when it applies, and when it may retire. */
   why?: string
   sunset_condition?: string
   apply_when?: string
+  /** Set while the rule is `parked` for a blind-test period; the backend clears it on unpark. */
   parked_at?: string | null
   created_at: string
   updated_at: string
@@ -113,76 +115,84 @@ export interface RetroAdvisory {
 /** The layer a policy's effective values currently come from (lowest to highest). */
 export type PolicySource = 'default' | 'profile_override' | 'ui_override'
 
-/** Keys every policy document carries, whatever its id. */
-export interface PolicyDocBase {
+/**
+ * One policy as the YAML editor reads it: the document in force plus the text of its layers.
+ * The fields themselves stay untyped on purpose — the editor shows and parses YAML, it never
+ * binds a form to them.
+ */
+export interface PolicyItem extends Record<string, unknown> {
   policy_id?: string
   name?: string
   version?: string
   description?: string
   enabled?: boolean
+  /** The document in force, serialized without comments: what the engine reads. */
+  effective_yaml: string
+  /** The text of the local override file (`override_path`); empty when none is stored. */
+  override_yaml: string
+  /** Where a local override is stored, relative to the base directory; never absolute. */
+  override_path: string
   /** The layer in force; an older backend omits it and only `default` applies. */
   _source?: PolicySource
-  /** Dotted leaf field paths whose value in effect differs from the YAML layers below; an older backend omits it. */
+  /** Dotted leaf field paths whose value in effect differs from the YAML layers below. */
   _override_fields?: string[]
-  /**
-   * A web override row is stored for this policy, whatever its values — one that merely
-   * repeats the YAML is stored all the same and takes effect again as soon as the YAML
-   * moves. Reset is decided by this, never by `_source`.
-   */
+  /** A local override file is stored for this policy, whatever its values. Reset is decided by this. */
   _has_ui_override?: boolean
-  /** The dotted leaf field paths that stored row holds; an older backend omits it. */
+  /** The dotted leaf field paths that stored file holds. */
   _ui_override_fields?: string[]
-  /** The web override was migrated from a whole-snapshot save, so its fields may be stale copies. */
+  /** The stored file still carries a legacy-snapshot marker and is not allowed to override the YAML below. */
   _override_legacy?: boolean
-  /** Runtime modules that read this policy. Only the MCP resource sends it, never the HTTP list. */
-  _runtime_consumers?: string[]
+  /** Why the stored file is not in force at all (it could not be read or parsed); present only then. */
+  _override_error?: string
 }
 
-export interface AntiLazinessPolicy extends PolicyDocBase {
-  baseline?: { enabled?: boolean; tag?: string; rules?: string[] }
-  execution?: { enabled?: boolean; tag?: string; trigger_keywords?: string[]; rules?: string[] }
-}
-
-/** One `thinking_framework` entry in its structured form: when it applies, what to do, what "done" means. */
-export interface ThinkingFrameworkEntry {
-  id?: string
-  when?: string
-  action?: string
-  done_when?: string
-}
-
-export interface UserPreferencesPolicy extends PolicyDocBase {
-  address_as?: string
-  expression_style?: string[]
-  /** Plain sentences, or structured entries the preference card renders as one sentence each. */
-  thinking_framework?: Array<string | ThinkingFrameworkEntry>
-  non_negotiables?: string[]
-}
-
-export interface HardGatesPolicy extends PolicyDocBase {
-  retry_breaker?: {
-    enabled?: boolean
-    /** The one authoritative alert threshold; absent only on an older policy file. */
-    alert_at_attempt?: number
-    /** Kept for readers that predate `alert_at_attempt`. */
-    max_same_cause_retries?: number
-    mode?: string
-    ignore_tools?: string[]
-  }
-  high_risk_patterns?: string[]
-  command_tool_patterns?: string[]
-  outcome_gate?: { require_evidence_for_applied_rules?: boolean }
-}
+/** Every policy keyed by id. */
+export type PolicySet = Record<string, PolicyItem>
 
 /** A sparse policy update: only the fields that actually changed, nested one level at a time. */
 export type PolicyPatch = Record<string, unknown>
 
-/** Every policy document keyed by id; only the built-in three have a known shape. */
-export interface PolicySet {
-  anti_laziness?: AntiLazinessPolicy
-  user_preferences?: UserPreferencesPolicy
-  hard_gates?: HardGatesPolicy
-  [policyId: string]: PolicyDocBase | undefined
+/** What the read-only rule audit recommends for one rule; the backend's `AUDIT_ACTION_LABELS`. */
+export type RuleAuditAction = 'keep' | 'merge' | 'demote_to_card' | 'suggest_park' | 'graduate_to_code'
+
+export interface RuleAuditItem {
+  rule_id: string
+  title: string
+  status: RuleRecord['status']
+  projects: string[]
+  hit_count: number
+  recurrence_count: number
+  action: RuleAuditAction
+  action_label: string
+  all_actions: RuleAuditAction[]
+  reasons: string[]
+  why: string
+  apply_when: string
+  sunset_condition: string
+  parked_at: string | null
+}
+
+/** `GET /api/site/rules/audit`: a read-only evaluation of every rule; it writes nothing. */
+export interface RuleAuditReport {
+  readonly: boolean
+  generated_at: string
+  total_rules: number
+  active_rules: number
+  max_active_rules: number
+  over_cap: boolean
+  counts: Record<RuleAuditAction, number>
+  items: RuleAuditItem[]
+  merge_candidates: Array<{ rule_a: string; title_a: string; rule_b: string; title_b: string; trigger_overlap: number }>
+  demote_to_card_candidates: Array<{ rule_id: string; title: string; project: string; status: string; reason: string }>
+  graduate_to_code_candidates: Array<{
+    rule_id: string
+    title: string
+    status: string
+    suggested_mechanism: string
+    mechanisms?: string[]
+    matched_signals?: string[]
+    reason: string
+  }>
 }
 
 export interface RetroItem {
