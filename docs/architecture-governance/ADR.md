@@ -39,7 +39,7 @@
 - **Decision**:
   1. Migrate all internal production code under `backend/` to import canonical modules (`adapters.wiki`, `adapters.channels.feishu.*`) directly.
   2. Add an AST invariant forbidding any module under `backend/ai_flywheel/` from importing deprecated compatibility shims (`core.feishu_*`, `adapters.wiki_gate`).
-  3. Retain the shim files themselves until maintainer sign-off on breaking deprecation (tracked in `DECISIONS_PENDING.md`).
+  3. Retain the shim files themselves until maintainer sign-off on breaking deprecation.
 - **Consequences**: Zero new internal coupling to shims while preserving external/test compatibility.
 
 ---

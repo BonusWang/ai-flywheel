@@ -28,7 +28,6 @@
 | `retro_queue` | 复盘信号队列（错题线索、重复报错等） | 主键 `retro_id`；`dedupe_key` 唯一 |
 | `outcomes` | 任务结果与验证证据 | 主键 `outcome_id` |
 | `preflight_receipts` | 任务前置检查回执 | 主键 `receipt_id` |
-| `retry_counters` | 通用重试计数 | 主键 `counter_key` |
 
 ### 2.2 治理与规则
 

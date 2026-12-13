@@ -1411,6 +1411,24 @@ def _awaiting_run(rt: FlywheelRuntime, run_id: str) -> WorkflowRunRecord:
     raise AssertionError(f"run {run_id} never left RUNNING")
 
 
+def _recorded_event(rt: FlywheelRuntime, run_id: str, event_type: str) -> dict[str, Any]:
+    """The run's one audit event of ``event_type``, once it is in the store.
+
+    The gate that pauses a batch saves the status first and appends its
+    ``awaiting_approval`` event in a second transaction, so a run that has left
+    ``RUNNING`` can be read before the event that explains it is there. A reader that
+    unpacks that event waits for it instead of racing the worker thread.
+    """
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        found = [e for e in _events(rt, run_id) if e["event_type"] == event_type]
+        if found:
+            (event,) = found
+            return event
+        time.sleep(0.05)
+    raise AssertionError(f"run {run_id} never recorded {event_type}")
+
+
 @pytest.mark.parametrize("entry", ["direct", "portal-sync", "portal-background"])
 def test_auto_approve_cannot_get_past_a_closed_safety_valve(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str
@@ -1454,9 +1472,9 @@ def test_auto_approve_cannot_get_past_a_closed_safety_valve(
     assert run.status == RunStatus.AWAITING_APPROVAL
     assert run.approval_mode == "smart"
     assert [w.target_kind for w in run.planned_writes] == ["knowledge_doc", "skill_improvement"]
-    (vetoed,) = [e for e in _events(rt, run_id) if e["event_type"] == "auto_approve_vetoed"]
+    vetoed = _recorded_event(rt, run_id, "auto_approve_vetoed")
     assert (vetoed["actor"], vetoed["payload"]) == ("safety_valve", {"requested": "auto", "effective": "smart"})
-    (awaiting,) = [e for e in _events(rt, run_id) if e["event_type"] == "awaiting_approval"]
+    awaiting = _recorded_event(rt, run_id, "awaiting_approval")
     assert awaiting["payload"]["reasons"] == ["每次联调都要重复同样的检查步骤"]
     # Nothing was written: the batch is held, not waved through.
     assert _knowledge_files(tmp_path) == []

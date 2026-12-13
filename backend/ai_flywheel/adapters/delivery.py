@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import subprocess
-from pathlib import Path
 from typing import Any
 
 from ai_flywheel.adapters.channels.webhook import WebhookChannel
@@ -11,7 +9,7 @@ from ai_flywheel.models import PlannedWrite, WorkflowRunRecord
 
 
 class DeliveryAdapter:
-    """P07 Delivery & notification adapters: local portal, optional Git closure, Webhook, and Feishu CLI.
+    """P07 Delivery & notification adapters: local portal, Webhook, and Feishu CLI.
 
     Feishu notifications (alert / optional fyi) go through the shared LarkCliRunner so
     they never pass through a cmd.exe shim; status distinguishes sent / failed /
@@ -115,17 +113,9 @@ class DeliveryAdapter:
     def deliver(self, run: WorkflowRunRecord, written_paths: list[str]) -> dict[str, Any]:
         results: dict[str, Any] = {
             "local_portal": "PASS" if self.cfg.delivery.local_portal else "SKIPPED",
-            "git_closure": "SKIPPED",
             "webhook": "SKIPPED",
             "feishu_cli": "SKIPPED",
         }
-
-        if (
-            self.cfg.delivery.git_closure.enabled
-            and self.cfg.safety_valves.git_closure_enabled
-            and written_paths
-        ):
-            results["git_closure"] = self._git_closure(written_paths, run.run_id)
 
         if self.cfg.delivery.webhook.enabled and self.cfg.delivery.webhook.url:
             webhook_res = self.notify_run_completed(run)
@@ -184,79 +174,3 @@ class DeliveryAdapter:
         actually sends.
         """
         return self.send_feishu_text_notice(**kwargs)
-
-    def _git_closure(self, written_paths: list[str], run_id: str) -> str:
-        """Commit the exact write-set in the knowledge repo, then publish it.
-
-        The remote and the branch come from ``delivery.git_closure`` (they
-        default to ``origin`` / ``main``). Publishing is skipped — never fatal —
-        when the clone has no such remote or the checked-out branch is not the
-        configured one: the commit is the deliverable, and a misconfigured
-        remote must not fail a batch whose writes already landed.
-        """
-        kb_root = self.cfg.knowledge_root_path
-        if not (kb_root / ".git").exists():
-            return "SKIPPED (not a git repo)"
-        add_proc = subprocess.run(
-            ["git", "add", "--", *written_paths],
-            cwd=str(kb_root),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if add_proc.returncode != 0:
-            raise RuntimeError(f"git add failed: {add_proc.stderr}")
-        commit_proc = subprocess.run(
-            ["git", "commit", "-m", f"flywheel: sediment run {run_id}"],
-            cwd=str(kb_root),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if commit_proc.returncode != 0 and "nothing to commit" not in commit_proc.stdout.lower():
-            raise RuntimeError(f"git commit failed: {commit_proc.stderr}")
-        return f"PASS (committed exact write-set{self._publish_commit(kb_root)})"
-
-    def _publish_commit(self, kb_root: Path) -> str:
-        """Push the committed write-set to the configured remote/branch.
-
-        Returns a short suffix describing what happened, or an empty string
-        when there is nothing to publish.
-        """
-        closure = self.cfg.delivery.git_closure
-        remote = (closure.remote or "").strip()
-        branch = (closure.branch or "").strip()
-        if not remote or not branch:
-            return ""
-
-        remotes = subprocess.run(
-            ["git", "remote"],
-            cwd=str(kb_root),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if remote not in remotes.stdout.split():
-            return f"; push skipped (no remote '{remote}' in this clone)"
-
-        current = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=str(kb_root),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        current_branch = current.stdout.strip()
-        if current_branch != branch:
-            return f"; push skipped (on branch '{current_branch}', configured '{branch}')"
-
-        push = subprocess.run(
-            ["git", "push", remote, branch],
-            cwd=str(kb_root),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if push.returncode != 0:
-            raise RuntimeError(f"git push {remote} {branch} failed: {push.stderr or push.stdout}")
-        return f"; pushed to {remote}/{branch}"

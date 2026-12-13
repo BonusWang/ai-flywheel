@@ -37,14 +37,6 @@ def build_overview_router(rt: FlywheelRuntime) -> APIRouter:
     def api_v1_overview() -> dict[str, Any]:
         return rt.publication.get_overview(public_mode=True)
 
-    @router.get("/api/v1/about")
-    def api_v1_about() -> dict[str, Any]:
-        return rt.publication.get_about_payload(public_mode=True)
-
-    @router.get("/api/v1/public-snapshot")
-    def api_v1_public_snapshot() -> dict[str, Any]:
-        return rt.publication.export_public_snapshot()
-
     # ---------------- Thin Client Hook Receiver ----------------
     @router.post("/api/hooks/{client}")
     async def receive_thin_hook(client: str, request: Request) -> dict[str, Any]:
@@ -60,10 +52,6 @@ def build_overview_router(rt: FlywheelRuntime) -> APIRouter:
     @router.get("/api/site/overview")
     def site_overview() -> dict[str, Any]:
         return rt.publication.get_overview(public_mode=False)
-
-    @router.get("/api/site/about")
-    def site_about() -> dict[str, Any]:
-        return rt.publication.get_about_payload(public_mode=False)
 
     def _safe_config_dump() -> dict[str, Any]:
         dumped = rt.cfg.model_dump(mode="json")

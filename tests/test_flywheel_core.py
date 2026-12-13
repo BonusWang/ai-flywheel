@@ -318,13 +318,6 @@ async def test_mcp_tools_and_fastapi_endpoints(isolated_runtime: FlywheelRuntime
         assert ov.status_code == 200
         assert ov.json()["metrics"]["sessions_total"] >= 1
 
-        about_resp = client.get("/api/site/about")
-        assert about_resp.status_code == 200
-        about_data = about_resp.json()
-        assert about_data["llms_txt"] == llms_text
-        assert len(about_data["mcp_tools"]) == 7
-        assert client.get("/api/v1/about").status_code == 200
-
         conn_resp = client.get("/api/site/connect")
         assert conn_resp.status_code == 200
         conn_json = conn_resp.json()

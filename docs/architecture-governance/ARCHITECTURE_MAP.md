@@ -44,7 +44,7 @@ Shared Leaf Primitives (models.py, config.py, core/time_utils.py, core/privacy.p
 - **True upward runtime dependencies**:
   1. `adapters/sessions.py -> core/triage.py` (`[adapters -> core]`): low-level JSONL/Antigravity transcript parsing and active-window checks live inside `core/triage.py`, forcing `SessionAdapter` to import 10 helpers upward.
   2. `storage/seed.py -> core/activation.py, core/receipts.py` (`[storage -> core]`): runtime imports used solely in type annotations (already guarded by `from __future__ import annotations`, can move under `TYPE_CHECKING`).
-  3. `runtime.py -> mcp_server.py` (`[runtime -> entry]`): `FlywheelRuntime.__init__` builds and exposes `rt.mcp = build_mcp_server(self)`. Recorded in `DECISIONS_PENDING.md` because tests directly read `rt.mcp`.
+  3. `runtime.py -> mcp_server.py` (`[runtime -> entry]`): `FlywheelRuntime.__init__` builds and exposes `rt.mcp = build_mcp_server(self)`. Tests directly read `rt.mcp`.
 - **Shared leaf primitives misplaced under `core/`**:
   - `core/time_utils.py`, `core/privacy.py`, and `core/approval_channel.py` have **zero** dependencies on `core/*` engines, `adapters/*`, or `storage/*`. They are leaf contracts shared across `storage/`, `adapters/`, and `core/`.
 
@@ -89,7 +89,7 @@ Shared Leaf Primitives (models.py, config.py, core/time_utils.py, core/privacy.p
 
 ### B. Legacy Shims & Stale Internal Callers
 - `core/pipeline/coordinator.py:37` and `core/pipeline/helpers.py:18` still import from the compatibility shim `ai_flywheel.adapters.wiki_gate` instead of the canonical package `ai_flywheel.adapters.wiki`.
-- `core/feishu_{card,channel,listen,check}.py` have zero production callers in `backend/`, but remain explicitly pinned by backward-compatibility tests in `tests/test_approval_channel_abstraction.py` (tracked in `DECISIONS_PENDING.md` for deprecation sign-off).
+- `core/feishu_{card,channel,listen,check}.py` have zero production callers in `backend/`, but remain explicitly pinned by backward-compatibility tests in `tests/test_approval_channel_abstraction.py` (pending deprecation sign-off).
 
 ### C. Business Logic Leaking into HTTP Transport Layer
 - `routes/governance.py` (669 LOC) embeds substantial domain orchestration inline in route handlers:

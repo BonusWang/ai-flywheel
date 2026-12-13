@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import re
 import shutil
-import subprocess
 import sys
 import tomllib
 from datetime import datetime, timezone
@@ -488,9 +487,6 @@ def test_only_active_rules_are_listed_as_recent_rules(tmp_path: Path):
     assert statuses == {"verified_active", "unverified_active"}
     assert len(overview["recent_rules"]) == 2
 
-    about = rt.publication.get_about_payload()
-    assert {r["status"] for r in about["recent_rules"]} == {"verified_active", "unverified_active"}
-
     # The dormant state has its own counter instead of being folded into another.
     counts = overview["metrics"]["rules_by_status"]
     assert counts["dormant"] == 1
@@ -527,14 +523,15 @@ def test_public_export_strips_local_paths_and_credentials(tmp_path: Path):
     ]
     rt.db.save_workflow_run(run)
 
-    snapshot = rt.publication.export_public_snapshot()
-    dumped = json.dumps(snapshot, ensure_ascii=False)
+    # The public overview is the one exported view of a run that is left.
+    overview = rt.publication.get_overview(public_mode=True)
+    dumped = json.dumps(overview, ensure_ascii=False)
 
     assert "someone" not in dumped
     assert "private" not in dumped
     assert "sk-abcdefghijklmnop" not in dumped
 
-    exported_run = snapshot["runs"][0]
+    exported_run = overview["latest_run"]
     assert exported_run["planned_writes"] == [
         {"target_kind": "knowledge_doc", "action": "create", "requires_approval": False}
     ]
@@ -571,7 +568,7 @@ def test_the_public_export_keeps_relative_paths_and_urls(tmp_path: Path):
     ]
     rt.db.save_workflow_run(run)
 
-    exported = rt.publication.export_public_snapshot()["runs"][0]
+    exported = rt.publication.get_overview(public_mode=True)["latest_run"]
     assert exported["planned_writes"] == [
         {"target_kind": "knowledge_doc", "action": "create", "requires_approval": False}
     ]
@@ -655,40 +652,6 @@ def test_hook_forward_reaches_the_network_layer(tmp_path: Path, monkeypatch):
     assert cli_main(["hook-forward", "codex", "--url", "http://127.0.0.1:8765"]) == 0
     assert seen["url"].endswith("/api/hooks/codex")
     assert seen["data"] == b'{"client": "codex"}'
-
-
-# ---------------- W3.1 交付闭环的远程与分支 ----------------
-
-
-def test_git_closure_reports_the_configured_remote_and_branch(tmp_path: Path):
-    """The configured remote/branch are wired: the push is attempted and reported."""
-    kb = tmp_path / "kb"
-    kb.mkdir()
-    subprocess.run(["git", "init", "-b", "main"], cwd=str(kb), capture_output=True, check=False)
-    (kb / "a.md").write_text("x", encoding="utf-8")
-
-    cfg = FlywheelConfig(base_dir=tmp_path)
-    cfg.knowledge_sink.type = "local_markdown_wiki"
-    cfg.knowledge_sink.root = str(kb)
-    cfg.delivery.git_closure.enabled = True
-    cfg.delivery.git_closure.remote = "origin"
-    cfg.delivery.git_closure.branch = "main"
-
-    adapter = DeliveryAdapter(cfg)
-    # No `origin` remote exists in this clone: the push is skipped, not fatal.
-    out = adapter._git_closure(["a.md"], "run-1")
-    assert "committed exact write-set" in out
-    assert "push skipped" in out
-
-
-def test_git_closure_skips_a_non_git_knowledge_root(tmp_path: Path):
-    kb = tmp_path / "not-a-repo"
-    kb.mkdir()
-    cfg = FlywheelConfig(base_dir=tmp_path)
-    cfg.knowledge_sink.type = "local_markdown_wiki"
-    cfg.knowledge_sink.root = str(kb)
-    adapter = DeliveryAdapter(cfg)
-    assert adapter._git_closure(["a.md"], "run-1") == "SKIPPED (not a git repo)"
 
 
 # ---------------- 外部 --config 启动时的路径与控制台回退 ----------------

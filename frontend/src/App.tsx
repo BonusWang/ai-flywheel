@@ -3,7 +3,6 @@ import {
   Activity,
   Clock,
   GitBranch,
-  Info,
   RefreshCw,
   Settings,
   Shield,
@@ -13,7 +12,6 @@ import { ThemeCycleButton, ThemeSwitch } from './components/ThemeSwitch'
 import { BackToTop } from './components/ui/BackToTop'
 import { ToastProvider } from './components/ui/Toast'
 import { formatShanghaiToday } from './lib/labels'
-import { AboutPage } from './pages/AboutPage'
 import { AutomationsPage } from './pages/AutomationsPage'
 import { ConnectPolicyPage } from './pages/ConnectPolicyPage'
 import { HomePage } from './pages/HomePage'
@@ -21,7 +19,7 @@ import { RulesRetroPage } from './pages/RulesRetroPage'
 import { WorkflowsPage } from './pages/WorkflowsPage'
 import type { OverviewResponse } from './types'
 
-export type PageKey = 'home' | 'runs' | 'automations' | 'rules' | 'settings' | 'about'
+export type PageKey = 'home' | 'runs' | 'automations' | 'rules' | 'settings'
 
 export interface RouteIntent {
   runsTab?: 'queue' | 'pipeline'
@@ -44,7 +42,6 @@ const PAGE_PATHS: Record<PageKey, string> = {
   automations: '/automations',
   rules: '/rules',
   settings: '/settings',
-  about: '/about',
 }
 
 function parseLocation(pathname: string, search: string): {
@@ -107,8 +104,9 @@ function parseLocation(pathname: string, search: string): {
     }
     return { page: 'settings', intent }
   }
+  // The About page now lives at the foot of the settings page.
   if (clean === '/about') {
-    return { page: 'about', intent }
+    return { page: 'settings', intent }
   }
   return { page: 'home', intent }
 }
@@ -175,6 +173,14 @@ function AppShell() {
     }
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
+  }, [])
+
+  // `/about` is the settings page now: replace the address, so that a reload, a bookmark
+  // or the back button lands on the page that is really shown.
+  useEffect(() => {
+    if (window.location.pathname.replace(/\/+$/, '') === '/about') {
+      window.history.replaceState(null, '', '/settings')
+    }
   }, [])
 
   const refreshOverview = useCallback(() => {
@@ -253,7 +259,7 @@ function AppShell() {
 
   return (
     <div className="min-h-dvh flex bg-bg text-ink">
-      {/* Minimal Desktop Left Sidebar (5 main + About) */}
+      {/* Minimal Desktop Left Sidebar (5 main) */}
       <aside className="sticky top-0 hidden h-dvh w-[204px] shrink-0 flex-col border-r border-line bg-sidebar px-3 pb-3.5 pt-6 lg:flex">
         <button
           type="button"
@@ -326,22 +332,8 @@ function AppShell() {
           })}
         </nav>
 
-        {/* Bottom quiet area: About + Theme + Status */}
+        {/* Bottom quiet area: Theme + Status */}
         <div className="mt-2 space-y-2.5 px-1 pt-2.5 border-t border-line-soft">
-          <button
-            type="button"
-            onClick={() => navigate('about')}
-            aria-current={page === 'about' ? 'page' : undefined}
-            className={`pressable flex h-9 w-full items-center gap-2.5 rounded-[var(--radius-control)] px-2 text-[13.5px] ${
-              page === 'about'
-                ? 'bg-accent/10 font-semibold text-ink dark:bg-accent-soft'
-                : 'font-medium text-ink-3 hover:bg-bg-sunk hover:text-ink'
-            }`}
-          >
-            <Info className={`w-4 h-4 ${page === 'about' ? 'text-accent' : ''}`} />
-            <span>关于</span>
-          </button>
-
           <ThemeSwitch className="mx-0.5" />
 
           <div className="flex items-center justify-between px-1.5 text-[11px] text-ink-4">
@@ -381,15 +373,6 @@ function AppShell() {
           </button>
           <div className="flex items-center gap-2.5">
             <TodayLabel />
-            <button
-              type="button"
-              onClick={() => navigate('about')}
-              className={`pressable-sm px-2 py-1 rounded-[var(--radius-mark)] text-[12.5px] font-medium ${
-                page === 'about' ? 'bg-accent-soft text-accent' : 'text-ink-3 hover:text-ink'
-              }`}
-            >
-              关于
-            </button>
             <ThemeCycleButton />
           </div>
         </header>
@@ -422,13 +405,11 @@ function AppShell() {
             )}
             {page === 'settings' && (
               <ConnectPolicyPage
+                brand={overview?.site?.brand}
                 intent={routeIntent}
                 onNavigate={navigate}
                 onGlobalRefresh={refreshAll}
               />
-            )}
-            {page === 'about' && (
-              <AboutPage onNavigate={navigate} refreshToken={refreshToken} />
             )}
           </div>
         </main>

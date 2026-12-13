@@ -1709,7 +1709,7 @@ class PostApprovalStagesMixin:
             t0,
             summary=(
                 f"交付完成（Portal={delivery_res['local_portal']}, "
-                f"Git={delivery_res['git_closure']}, Webhook={delivery_res['webhook']}），全部节点终态校验 PASS 并释放锁"
+                f"Webhook={delivery_res['webhook']}），全部节点终态校验 PASS 并释放锁"
             ),
             internal_checks=[
                 {"name": "P06 预报告完备性检查", "status": "PASS"},

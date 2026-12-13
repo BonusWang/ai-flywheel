@@ -32,6 +32,9 @@ class MigrationsMixin:
             conn.execute("PRAGMA synchronous=NORMAL;")
             conn.executescript(SCHEMA_SQL)
             self._migrate_knowledge_fts(conn)
+            # The PreToolUse retry counter lives in memory (`core/hooks.py`): a database
+            # written before that still holds the table, and nothing reads it any more.
+            conn.execute("DROP TABLE IF EXISTS retry_counters")
             self._migrate_to_v2(conn, preexisting=preexisting)
             self._migrate_to_v3(conn, preexisting=preexisting)
             self._migrate_approval_recovery(conn)
@@ -100,7 +103,6 @@ class MigrationsMixin:
         self._ensure_column(conn, "workflow_lock", "expires_at", "TEXT")
         self._ensure_column(conn, "workflow_lock", "created_at", f"TEXT NOT NULL DEFAULT '{now}'")
         self._ensure_column(conn, "workflow_lock", "updated_at", f"TEXT NOT NULL DEFAULT '{now}'")
-        self._ensure_column(conn, "retry_counters", "created_at", f"TEXT NOT NULL DEFAULT '{now}'")
         self._ensure_column(conn, "preflight_receipts", "updated_at", f"TEXT NOT NULL DEFAULT '{now}'")
         self._ensure_column(conn, "outcomes", "updated_at", f"TEXT NOT NULL DEFAULT '{now}'")
         self._ensure_column(conn, "retro_queue", "linked_run_id", "TEXT")

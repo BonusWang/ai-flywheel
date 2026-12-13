@@ -7,7 +7,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from pathlib import Path
 
 HOOK_FORWARD_TIMEOUT_SECONDS = 2.5
 
@@ -99,8 +98,12 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("seed", help="Populate clean built-in demo data")
 
-    p_export = sub.add_parser("export-public", help="Export desensitized public showcase JSON snapshot")
-    p_export.add_argument("--output", default="public-snapshot.json")
+    p_config = sub.add_parser("config", help="Inspect the effective configuration (read-only)")
+    p_config_explain = p_config.add_subparsers(dest="config_command", required=True)
+    p_explain = p_config_explain.add_parser(
+        "explain", help="Print the core settings with the value in force and where it comes from"
+    )
+    p_explain.add_argument("--json", action="store_true", help="Print the report as JSON")
 
     p_hook = sub.add_parser("hook-forward", help="Thin fail-open hook forwarder reading stdin JSON")
     p_hook.add_argument("client", help="Client name, e.g. codex or claude-code")
@@ -144,6 +147,44 @@ def main(argv: list[str] | None = None) -> int:
     p_init.add_argument("--json", action="store_true", help="Print the result as JSON")
 
     args = parser.parse_args(argv)
+
+    if args.command == "config":
+        from ai_flywheel import __version__
+        from ai_flywheel.config import explain_config, load_config
+        from ai_flywheel.core.privacy import redact_secrets
+
+        try:
+            cfg = load_config(config_path=args.config, base_dir=args.base_dir)
+        except Exception as exc:
+            # A validation error quotes the input it rejected: a credential never enters the log.
+            print(f"cannot load configuration: {redact_secrets(str(exc))}", file=sys.stderr)
+            return 1
+        # Only the configuration file is read: no database is opened and no thread starts.
+        config_path = cfg.config_path if cfg.config_path and cfg.config_path.exists() else None
+        items = explain_config(cfg)
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "version": __version__,
+                        "config_path": str(config_path) if config_path else None,
+                        "base_dir": str(cfg.base_dir),
+                        "items": items,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            print(f"AI Flywheel config explain · v{__version__}")
+            print(f"config: {config_path if config_path else '(no flywheel.yaml: built-in defaults)'}")
+            print(f"base:   {cfg.base_dir}")
+            print(f"{'SOURCE':<7} {'KEY':<40} VALUE")
+            for item in items:
+                value = item["value"]
+                shown = value if isinstance(value, str) and value else json.dumps(value, ensure_ascii=False)
+                print(f"{item['source']:<7} {item['key']:<40} {shown}")
+        return 0
 
     if args.command == "doctor":
         from ai_flywheel.config import load_config
@@ -334,16 +375,6 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps(run.model_dump(mode="json"), ensure_ascii=False, indent=2))
         return 0 if run.status.value in {"PASS", "AWAITING_APPROVAL", "PARTIAL", "CANCELLED"} else 1
-
-    if args.command == "export-public":
-        from ai_flywheel.runtime import FlywheelRuntime
-
-        rt = FlywheelRuntime.create(config_path=args.config, base_dir=args.base_dir)
-        snap = rt.publication.export_public_snapshot()
-        out_path = Path(args.output).resolve()
-        out_path.write_text(json.dumps(snap, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"Exported sanitized public snapshot to {out_path}")
-        return 0
 
     return 1
 

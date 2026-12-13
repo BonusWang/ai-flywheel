@@ -865,24 +865,6 @@ class SessionRepoMixin:
             )
             return int(cur.rowcount)
 
-    # ---------------- Retry Counter ----------------
-    def bump_retry_counter(self, counter_key: str) -> int:
-        now = self._now_iso()
-        with self.connect() as conn:
-            row = conn.execute(
-                "SELECT count FROM retry_counters WHERE counter_key = ?", (counter_key,)
-            ).fetchone()
-            new_count = (int(row["count"]) + 1) if row else 1
-            conn.execute(
-                """
-                INSERT INTO retry_counters (counter_key, count, created_at, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(counter_key) DO UPDATE SET count = excluded.count, updated_at = excluded.updated_at
-                """,
-                (counter_key, new_count, now, now),
-            )
-            return new_count
-
     def get_preflight_knowledge_pointers(self, receipt_id: str) -> list[str]:
         if not receipt_id:
             return []

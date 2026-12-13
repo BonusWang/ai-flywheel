@@ -1612,7 +1612,6 @@ def _sandbox(tmp_path: Path, bash: str, *, approval_mode: str = "smart") -> Flyw
     cfg.safety_valves.auto_approve_writes = False
     cfg.delivery.feishu_cli.enabled = False
     cfg.delivery.webhook.enabled = False
-    cfg.delivery.git_closure.enabled = False
     cfg.sessions.scan_sources = []
     cfg.runner.mode = "api"
     cfg.runner.api.base_url = "http://127.0.0.1:9999/v1"  # never called: the model reply is canned

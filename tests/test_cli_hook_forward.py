@@ -136,9 +136,13 @@ def test_pre_tool_use_uses_in_memory_retry_counter_without_sqlite_writes(tmp_pat
     assert r3["continue"] is True
     assert "死循环保护" in r3["hookSpecificOutput"]["additionalContext"]
     assert rt.hooks.retry_counter_size() == 1
-    # Hot path must not write to SQLite retry_counters table
+    # The counter has no SQLite table at all any more: one written by an older build is
+    # dropped on open, so the hot path has nothing it could write to.
     with rt.db.connect() as conn:
-        assert int(conn.execute("SELECT COUNT(*) FROM retry_counters").fetchone()[0]) == 0
+        tables = conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'retry_counters'"
+        ).fetchone()[0]
+        assert int(tables) == 0
 
 
 def test_receive_thin_hook_offloads_to_threadpool(tmp_path: Path, monkeypatch) -> None:

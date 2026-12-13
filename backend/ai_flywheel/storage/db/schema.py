@@ -150,12 +150,6 @@ CREATE TABLE IF NOT EXISTS policy_overrides (
     updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS retry_counters (
-    counter_key TEXT PRIMARY KEY,
-    count INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL
-);
-
 CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
     doc_path UNINDEXED,
     title_index,

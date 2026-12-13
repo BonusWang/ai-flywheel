@@ -27,11 +27,6 @@ BUNDLED_PROFILE_DIR: Path = Path(__file__).resolve().parents[3] / "profile"
 #: unconditionally, even if a file happens to carry a ``policy_id`` key.
 NON_POLICY_ROOT_FILES = frozenset({"site.yaml", "taxonomy.yaml", "project_mappings.yaml"})
 
-#: The built-in default policies a public snapshot may carry, as metadata only. A public
-#: export is a whitelist, never "everything except one id": a private override, a web
-#: override or a custom policy has no way into it.
-PUBLIC_DEFAULT_POLICY_IDS: tuple[str, ...] = ("anti_laziness", "hard_gates")
-
 #: What a public export may show of the site profile: the brand block and the loop steps of
 #: the built-in default file, and of them only these keys. Text fields stay strings.
 PUBLIC_SITE_BRAND_KEYS: tuple[str, ...] = (
@@ -796,27 +791,6 @@ class PolicyEngine:
             payload={"reason": reason, "previous_snapshot": copy.deepcopy(row)},
         )
         events.append(event)
-
-    def list_public_default_policies(self) -> dict[str, dict[str, Any]]:
-        """The built-in default public policies, as metadata only.
-
-        Reads nothing but the built-in default directory, and only the whitelisted ids:
-        no external override, no web override, no custom policy. This is the single
-        source of the ``policies`` block of a public snapshot.
-        """
-        public: dict[str, dict[str, Any]] = {}
-        for pid, doc in self._policy_documents(BUNDLED_PROFILE_DIR / "policies"):
-            if pid not in PUBLIC_DEFAULT_POLICY_IDS:
-                continue
-            entry = {
-                key: doc[key]
-                for key in ("policy_id", "name", "version", "description", "enabled")
-                if key in doc
-            }
-            entry["policy_id"] = pid
-            entry["_source"] = "default"
-            public[pid] = entry
-        return public
 
     def get_policy(self, policy_id: str) -> dict[str, Any] | None:
         return self.list_policies().get(policy_id)

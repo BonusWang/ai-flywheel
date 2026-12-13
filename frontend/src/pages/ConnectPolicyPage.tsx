@@ -10,9 +10,11 @@ import { Switch } from '../components/ui/Switch'
 import { useToast } from '../components/ui/Toast'
 import { errorMessage } from '../lib/errors'
 import { FEISHU_LISTENER_STATE_LABELS, labelOf } from '../lib/labels'
-import type { ConnectPayload, FeishuCheckStatus } from '../types'
+import type { ConnectPayload, FeishuCheckStatus, SiteProfile } from '../types'
 
 interface Props {
+  /** The brand of the running build; shown in the compact footer that replaced the About page. */
+  brand?: SiteProfile['brand']
   intent?: RouteIntent
   onNavigate?: NavigateFn
   onGlobalRefresh: () => void
@@ -39,6 +41,7 @@ interface StorageDraft {
 }
 
 export const ConnectPolicyPage: React.FC<Props> = ({
+  brand,
   intent,
   onNavigate,
   onGlobalRefresh,
@@ -745,6 +748,23 @@ export const ConnectPolicyPage: React.FC<Props> = ({
       <div hidden={tab !== 'test'} className={tab === 'test' ? undefined : 'hidden'}>
         <ConnectSandboxTab onGlobalRefresh={onGlobalRefresh} />
       </div>
+
+      {/* What the former About page said, in one line: the build and how the repository describes itself */}
+      {brand && (
+        <footer className="mt-10 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5 text-[12.5px] text-ink-4">
+          <span>
+            {brand.name} · v{brand.version} · {brand.tagline}
+          </span>
+          <a
+            href="/llms.txt"
+            target="_blank"
+            rel="noreferrer"
+            className="transition-colors hover:text-accent"
+          >
+            llms.txt
+          </a>
+        </footer>
+      )}
     </div>
   )
 }

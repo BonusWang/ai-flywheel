@@ -3,7 +3,7 @@
 Covers the public-repo half of one read-only audit (P0-01, P1-02 .. P1-07, P2-01 .. P2-03)
 and the independent final review that followed it (B1, M1 .. M7):
 
-1. the public snapshot is a field whitelist over the built-in defaults, never the local view;
+1. the public overview is a field whitelist over the built-in defaults, never the local view;
 2. a web override is a typed, sparse patch that follows later YAML changes instead of masking them,
    validated against one editable contract, migrated, written and reset on a single transaction;
 3. the preferences card carries three dimensions and is re-injected when its content changes;
@@ -27,7 +27,6 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from ai_flywheel import cli
 from ai_flywheel.adapters.runners import normalize_rule_payload
 from ai_flywheel.adapters.runners.prompts import _build_p02_prompt, _build_p03_prompt
 from ai_flywheel.adapters.wiki.routing_models import IncidentRouting, RoutingCandidates
@@ -240,10 +239,10 @@ def _seed_local_records(rt: FlywheelRuntime) -> None:
     rt.db.acquire_workflow_lock(run_id=f"run-{PRIVATE_SESSION}", ttl_seconds=600)
 
 
-# ---------------------------------------------------------------- 1. the public snapshot
+# ---------------------------------------------------------------- 1. the public overview
 
 
-def test_the_private_view_still_sees_every_layer_while_the_public_snapshot_sees_none(tmp_path: Path):
+def test_the_private_view_still_sees_every_layer_while_the_public_overview_sees_none(tmp_path: Path):
     rt = _runtime(tmp_path, override=_private_override(tmp_path))
     # The top layer: a web override, stored the way the portal stores it.
     rt.policies.update_policy("anti_laziness", {"baseline": {"rules": [PRIVATE_WEB]}})
@@ -257,27 +256,8 @@ def test_the_private_view_still_sees_every_layer_while_the_public_snapshot_sees_
     assert policy_markers[PRIVATE_PROJECT] == 0
     assert "notes" not in rt.policies.list_policies()
 
-    dumped = json.dumps(rt.publication.export_public_snapshot(), ensure_ascii=False)
+    dumped = json.dumps(rt.publication.get_overview(public_mode=True), ensure_ascii=False)
     assert _marker_counts(dumped) == _NO_PRIVATE_MARKER
-    assert set(json.loads(dumped)["policies"]) == {"anti_laziness", "hard_gates"}
-
-
-def test_the_public_policies_are_whitelisted_metadata_read_from_the_defaults_alone(tmp_path: Path):
-    rt = _runtime(tmp_path, override=_private_override(tmp_path))
-    rt.policies.update_policy("anti_laziness", {"enabled": False})
-
-    public = rt.policies.list_public_default_policies()
-
-    assert set(public) == {"anti_laziness", "hard_gates"}
-    assert set(public["hard_gates"]) == {"policy_id", "name", "version", "description", "enabled", "_source"}
-    assert public["hard_gates"]["_source"] == "default"
-    # Not the merged document: no pattern list, no web override, no private custom policy.
-    assert "high_risk_patterns" not in public["hard_gates"]
-    assert "ignore_tools" not in public["hard_gates"]
-    assert public["hard_gates"]["name"] != PRIVATE_CUSTOM
-    assert public["anti_laziness"]["enabled"] is True
-    assert "custom_private" not in public
-    assert PRIVATE_CUSTOM not in json.dumps(public, ensure_ascii=False)
 
 
 def test_the_public_site_profile_is_the_shipped_default_file_and_its_whitelisted_keys(tmp_path: Path):
@@ -299,7 +279,7 @@ def test_the_public_site_profile_is_the_shipped_default_file_and_its_whitelisted
 
 
 def _assert_the_public_pages_carry_no_private_value(rt: FlywheelRuntime, client: TestClient) -> None:
-    for path in ("/api/v1/overview", "/api/v1/about", "/api/v1/public-snapshot", "/llms.txt"):
+    for path in ("/api/v1/overview", "/llms.txt"):
         resp = client.get(path)
         assert resp.status_code == 200, path
         assert _marker_counts(resp.text) == _NO_PRIVATE_MARKER, path
@@ -316,21 +296,15 @@ def test_the_public_pages_hold_whitelisted_states_and_counts_not_local_text(tmp_
     with TestClient(create_app(runtime=rt, process_role="cli")) as client:
         _assert_the_public_pages_carry_no_private_value(rt, client)
         overview = client.get("/api/v1/overview").json()
-        about = client.get("/api/v1/about").json()
-        snapshot = client.get("/api/v1/public-snapshot").json()
         # Positive control: the private pages show all of it. The public projection is what
         # keeps it in, not an empty store.
         private_overview = client.get("/api/site/overview")
-        private_about = client.get("/api/site/about")
         for marker in (PRIVATE_SITE, PRIVATE_RULE, PRIVATE_PATH, PRIVATE_SESSION, PRIVATE_TOOL, PRIVATE_NICKNAME):
             assert marker in private_overview.text, marker
-        assert PRIVATE_RULE in private_about.text and PRIVATE_SITE in private_about.text
 
-    assert snapshot["schema_version"] == 2
-    assert set(snapshot["overview"]) == set(overview)
     # The site profile is the default file's brand and loop steps, nothing merged over them.
     assert overview["site"] == rt.policies.load_public_site_profile()
-    (rule,) = snapshot["rules"]
+    (rule,) = overview["recent_rules"]
     assert rule == {
         "status": "unverified_active",
         "version": 1,
@@ -349,7 +323,7 @@ def test_the_public_pages_hold_whitelisted_states_and_counts_not_local_text(tmp_
         "updated_at": rule["updated_at"],
     }
     assert rule["effective_from"] and rule["created_at"]
-    (run,) = snapshot["runs"]
+    run = overview["latest_run"]
     assert set(run) == {
         "batch_date", "batch_seq", "trigger", "phase", "status", "started_at", "finished_at",
         "session_count", "node_count", "planned_write_count", "nodes", "planned_writes",
@@ -364,7 +338,6 @@ def test_the_public_pages_hold_whitelisted_states_and_counts_not_local_text(tmp_
     # A planned write is its kind and action: no title, no summary, no path, no preview.
     assert run["planned_writes"] == [{"target_kind": "knowledge_doc", "action": "create", "requires_approval": False}]
     # A value outside the closed lists leaves as "other", never as itself.
-    assert overview["latest_run"] == run
     assert overview["recent_rules"] == [rule]
     (retro,) = overview["recent_retro"]
     assert (set(retro), retro["kind"], retro["severity"], retro["status"]) == (
@@ -377,15 +350,10 @@ def test_the_public_pages_hold_whitelisted_states_and_counts_not_local_text(tmp_
     assert set(overview["queue_summary"]) == {"total", "by_status", "by_channel", "estimated_batches"}
     assert set(overview["safety_valves"]) == {
         "workflow_enabled", "cli_execution_enabled", "skill_write_enabled", "auto_approve_writes",
-        "git_closure_enabled", "model_execution_enabled",
+        "model_execution_enabled",
     }
     assert all(value is True or value is False for value in overview["safety_valves"].values())
     assert set(overview["workflow_lock"]) == {"acquired_at", "expires_at", "heartbeat_at"}
-    # The portal's "river" names a source by its kind alone.
-    assert {source["name"] for source in about["river_sources"]} == {"会话信号", "规则信号", "复盘信号"}
-    assert {source["kind"] for source in about["river_sources"]} == {"session", "rule", "retro"}
-    assert about["llms_txt"].startswith("# AI Flywheel\n")
-    assert "> 以目标开局" in about["llms_txt"]
 
 
 def test_a_stored_value_outside_the_closed_lists_is_exported_as_other(tmp_path: Path):
@@ -408,49 +376,15 @@ def test_a_stored_value_outside_the_closed_lists_is_exported_as_other(tmp_path: 
         )
     )
 
-    (exported,) = rt.publication.export_public_snapshot()["runs"]
+    overview = rt.publication.get_overview(public_mode=True)
+    exported = overview["latest_run"]
 
     assert (exported["batch_date"], exported["trigger"], exported["phase"]) == ("", "other", "other")
     assert [write["target_kind"] for write in exported["planned_writes"]] == ["other", "skill_improvement"]
     assert [write["action"] for write in exported["planned_writes"]] == ["other", "register_rule"]
-    (retro,) = rt.publication.get_overview(public_mode=True)["recent_retro"]
+    (retro,) = overview["recent_retro"]
     assert retro["severity"] == "other"
-    assert _marker_counts(json.dumps(rt.publication.get_overview(public_mode=True), ensure_ascii=False)) == _NO_PRIVATE_MARKER
-
-
-def test_the_http_and_cli_public_exports_carry_no_private_value(tmp_path: Path):
-    rt = _runtime(tmp_path, override=_private_override(tmp_path))
-    rt.policies.update_policy("user_preferences", {"address_as": PRIVATE_NICKNAME})
-    _seed_local_records(rt)
-    with TestClient(create_app(runtime=rt, process_role="cli")) as client:
-        _assert_the_public_pages_carry_no_private_value(rt, client)
-
-    # The CLI export reads its own configuration file and opens the same store: the same
-    # private override, the same local rules and runs, and the same result.
-    cli_dir = tmp_path / "cli"
-    cli_dir.mkdir()
-    config_path = cli_dir / "flywheel.yaml"
-    config_path.write_text(
-        yaml.safe_dump(
-            {
-                "server": {"data_dir": str(tmp_path / "data")},
-                "profile": {
-                    "default_dir": str(tmp_path / "profile"),
-                    "override_dir": str(tmp_path / "private-profile"),
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    out_path = cli_dir / "public-snapshot.json"
-    assert cli.main(["--config", str(config_path), "export-public", "--output", str(out_path)]) == 0
-    exported = out_path.read_text(encoding="utf-8")
-    assert _marker_counts(exported) == _NO_PRIVATE_MARKER
-    snapshot = json.loads(exported)
-    assert set(snapshot["policies"]) == {"anti_laziness", "hard_gates"}
-    # The local rule and run were exported — as state and counts.
-    assert [item["status"] for item in snapshot["rules"]] == ["unverified_active"]
-    assert [item["session_count"] for item in snapshot["runs"]] == [1]
+    assert _marker_counts(json.dumps(overview, ensure_ascii=False)) == _NO_PRIVATE_MARKER
 
 
 def test_a_root_level_yaml_without_a_policy_id_is_not_a_policy(tmp_path: Path):
@@ -918,8 +852,6 @@ def test_one_loading_rule_for_every_policy_directory(tmp_path: Path):
     assert PRIVATE_PROJECT not in json.dumps(policies, ensure_ascii=False)
     # The mappings file only counts in the root of the override directory, where its loader looks.
     assert all(rule["project"] != PRIVATE_PROJECT for rule in rt.cfg.sessions.triage.workspace_project_rules)
-    # The same rule for the public metadata, read from the built-in directory.
-    assert set(rt.policies.list_public_default_policies()) == {"anti_laziness", "hard_gates"}
 
 
 def test_an_orphan_override_and_malformed_values_are_migrated_in_one_pass(tmp_path: Path):
@@ -2465,23 +2397,18 @@ def test_public_exports_ignore_custom_default_dir_host_port_and_malformed_timest
 
     with TestClient(create_app(runtime=rt, process_role="cli")) as client:
         _assert_the_public_pages_carry_no_private_value(rt, client)
-        for path in ("/api/v1/overview", "/api/v1/about", "/api/v1/public-snapshot", "/llms.txt"):
+        for path in ("/api/v1/overview", "/llms.txt"):
             body = client.get(path).text
             assert private_host not in body, f"{private_host} leaked in {path}"
             assert str(private_port) not in body, f"{private_port} leaked in {path}"
-        pub_about = client.get("/api/v1/about").json()
-        assert pub_about["endpoints"]["portal_url"] == "/"
-        assert pub_about["endpoints"]["mcp_http_url"] == "/mcp"
-        assert pub_about["endpoints"]["llms_txt_url"] == "/llms.txt"
-        assert pub_about["endpoints"]["overview_api_url"] == "/api/v1/overview"
-        # Private local About continues exposing the real local instance address.
-        site_about = client.get("/api/site/about").json()
-        assert site_about["endpoints"]["portal_url"] == f"http://{private_host}:{private_port}"
-        assert site_about["endpoints"]["mcp_http_url"] == f"http://{private_host}:{private_port}/mcp"
-        snap = client.get("/api/v1/public-snapshot").json()
-        assert snap["rules"][0]["created_at"] is None
-        assert PRIVATE_SITE not in json.dumps(snap, ensure_ascii=False)
-        assert PRIVATE_CUSTOM not in json.dumps(snap, ensure_ascii=False)
+        overview = client.get("/api/v1/overview").json()
+        assert overview["recent_rules"][0]["created_at"] is None
+        assert PRIVATE_SITE not in json.dumps(overview, ensure_ascii=False)
+        assert PRIVATE_CUSTOM not in json.dumps(overview, ensure_ascii=False)
+        # Positive control: the private portal names the real local instance.
+        connect = client.get("/api/site/connect").json()
+        assert connect["guides"]["endpoints"]["portal_url"] == f"http://{private_host}:{private_port}"
+        assert connect["guides"]["endpoints"]["mcp_http_url"] == f"http://{private_host}:{private_port}/mcp"
 
 
 def test_blank_pattern_entries_are_rejected_and_ignored_defensively(tmp_path: Path):

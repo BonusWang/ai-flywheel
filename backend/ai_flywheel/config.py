@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
+
+from ai_flywheel.core.privacy import find_secret_shape
 
 
 def _normalize_workspace_project_rules(rules: Any) -> list[dict[str, Any]]:
@@ -286,12 +289,6 @@ class RunnerConfig(BaseModel):
     cli: CliRunnerConfig = Field(default_factory=CliRunnerConfig)
 
 
-class GitClosureConfig(BaseModel):
-    enabled: bool = False
-    remote: str = "origin"
-    branch: str = "main"
-
-
 class WebhookDeliveryConfig(BaseModel):
     """A generic JSON webhook: the outbound channel that is not tied to one vendor.
 
@@ -342,8 +339,15 @@ class FeishuCliConfig(BaseModel):
 
 
 class DeliveryConfig(BaseModel):
+    """The P07 delivery channels.
+
+    A ``flywheel.yaml`` written before v1.0 may still name the retired ``git_closure``
+    block and the ``safety_valves.git_closure_enabled`` valve: unknown keys are ignored
+    on load and dropped at the next save. The Git audit trail is
+    ``knowledge_sink.auto_git_commit``.
+    """
+
     local_portal: bool = True
-    git_closure: GitClosureConfig = Field(default_factory=GitClosureConfig)
     webhook: WebhookDeliveryConfig = Field(default_factory=WebhookDeliveryConfig)
     feishu_cli: FeishuCliConfig = Field(default_factory=FeishuCliConfig)
 
@@ -357,7 +361,6 @@ class SafetyValvesConfig(BaseModel):
     model_execution_enabled: bool | None = None
     skill_write_enabled: bool = True
     auto_approve_writes: bool = False
-    git_closure_enabled: bool = False
     # There is deliberately no valve for the public export: it always projects through
     # a field whitelist (`core/publication.py`). A switch that turned that off would turn
     # a public export into the local view, and a key of this name in an older
@@ -495,7 +498,6 @@ def _apply_env_valves(raw: dict[str, Any]) -> dict[str, Any]:
         "FLYWHEEL_CLI_EXECUTION_ENABLED": "cli_execution_enabled",
         "FLYWHEEL_MODEL_EXECUTION_ENABLED": "model_execution_enabled",
         "FLYWHEEL_AUTO_APPROVE_WRITES": "auto_approve_writes",
-        "FLYWHEEL_GIT_CLOSURE_ENABLED": "git_closure_enabled",
     }
     for env_key, field_name in env_map.items():
         val = os.environ.get(env_key)
@@ -655,3 +657,95 @@ def save_config(cfg: FlywheelConfig, path: Path | None = None) -> Path:
     tmp.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
     tmp.replace(target)
     return target
+
+
+# ---------------------------------------------------------------- what is in force, and where it came from
+
+
+#: The settings ``flywheel config explain`` reports: where data goes, what may run, and
+#: what may be written without a human.
+EXPLAINED_KEYS: tuple[str, ...] = (
+    "server.host",
+    "server.port",
+    "server.data_dir",
+    "profile.default_dir",
+    "profile.override_dir",
+    "knowledge_sink.type",
+    "knowledge_sink.root",
+    "knowledge_sink.auto_git_commit",
+    "workflow.schedule_enabled",
+    "workflow.daily_cron",
+    "workflow.approval_mode",
+    "workflow.max_sessions_per_run",
+    "runner.mode",
+    "runner.api.base_url",
+    "runner.api.model",
+    "runner.api.api_key",
+    "runner.api.review_model",
+    "runner.api.plan_model",
+    "runner.cli.command",
+    "delivery.webhook.enabled",
+    "delivery.webhook.secret",
+    "delivery.feishu_cli.enabled",
+    "safety_valves.workflow_enabled",
+    "safety_valves.cli_execution_enabled",
+    "safety_valves.model_execution_enabled",
+    "safety_valves.skill_write_enabled",
+    "safety_valves.auto_approve_writes",
+)
+
+#: The credentials among them: the report says whether one is set, never what it is.
+EXPLAINED_SECRET_KEYS = frozenset({"runner.api.api_key", "delivery.webhook.secret"})
+
+#: A URL that logs in on its own (``https://user:password@host``): as much a credential as a key.
+_URL_USERINFO_RE = re.compile(r"://[^\s/@]+@")
+
+
+def _leaf_paths(node: Any, prefix: str = "") -> set[str]:
+    """The dotted path of every leaf under ``node`` (a list or a scalar is one leaf)."""
+    if isinstance(node, dict) and node:
+        return set().union(*(_leaf_paths(value, f"{prefix}{key}.") for key, value in node.items()))
+    return {prefix[:-1]} if prefix else set()
+
+
+def explain_config(cfg: FlywheelConfig) -> list[dict[str, Any]]:
+    """The core settings with the value in force and where each one came from.
+
+    The source is ``env`` when an environment variable sets the key (the environment is
+    applied last and wins), ``yaml`` when the loaded ``flywheel.yaml`` names it, and
+    ``default`` otherwise. A credential is reported as ``configured`` or ``empty``, and
+    so is any other value that carries a credential. Read-only: nothing here opens the
+    database.
+    """
+    document: Any = None
+    if cfg.config_path and cfg.config_path.exists():
+        loaded = yaml.safe_load(cfg.config_path.read_text(encoding="utf-8"))
+        document = loaded if isinstance(loaded, dict) else None
+    # The environment is applied the same way to an empty document: what it leaves
+    # behind is exactly what it sets, whichever values the file holds.
+    from_env = _leaf_paths(_apply_env_delivery(_apply_env_knowledge_sink(_apply_env_valves({}))))
+    from_yaml = _leaf_paths(document)
+
+    def origin(path: str) -> str:
+        return "env" if path in from_env else "yaml" if path in from_yaml else "default"
+
+    items: list[dict[str, Any]] = []
+    for key in EXPLAINED_KEYS:
+        value: Any = cfg
+        for part in key.split("."):
+            value = getattr(value, part)
+        source = origin(key)
+        if key in EXPLAINED_SECRET_KEYS:
+            value = "configured" if value else "empty"
+        elif isinstance(value, str) and (
+            find_secret_shape(value, strict=True) or _URL_USERINFO_RE.search(value)
+        ):
+            value = "configured"
+        elif key == "safety_valves.model_execution_enabled" and value is None:
+            # The one tri-state valve: unset, it runs with `cli_execution_enabled`
+            # (`effective_model_execution_enabled`), so the report shows that value and
+            # where that one came from.
+            value = cfg.safety_valves.cli_execution_enabled
+            source = origin("safety_valves.cli_execution_enabled")
+        items.append({"key": key, "value": value, "source": source})
+    return items

@@ -735,28 +735,6 @@ export interface ConnectPayload {
   mcp_tools?: McpToolSummary[]
 }
 
-export interface RiverSource {
-  name: string
-  kind: string
-  signal_only: boolean
-}
-
-export interface AboutPayload {
-  site: SiteProfile
-  metrics: OverviewResponse['metrics']
-  endpoints: {
-    portal_url: string
-    mcp_http_url: string
-    mcp_stdio_cmd: string
-    llms_txt_url: string
-    overview_api_url: string
-  }
-  mcp_tools: McpToolSummary[]
-  llms_txt: string
-  river_sources: RiverSource[]
-  recent_rules: RuleRecord[]
-}
-
 export interface AutomationRunSummary {
   run_id: string
   batch_date: string

@@ -276,13 +276,6 @@ CREATE TABLE IF NOT EXISTS policy_overrides (
     created_at TEXT NOT NULL DEFAULT ''
 );
 
-CREATE TABLE IF NOT EXISTS retry_counters (
-    counter_key TEXT PRIMARY KEY,
-    count INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT ''
-);
-
 -- ------------------------------------------------------------- audit trail
 CREATE TABLE IF NOT EXISTS audit_events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
