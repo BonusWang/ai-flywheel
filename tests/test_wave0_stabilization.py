@@ -19,7 +19,7 @@ import pytest
 
 from ai_flywheel.adapters.knowledge import KnowledgeWriteError
 from ai_flywheel.adapters.runners import OpenAICompatibleRunner
-from ai_flywheel.adapters.wiki import (
+from ai_flywheel.plugins.wiki_schema import (
     WikiGate,
     resolve_bash_executable,
     split_frontmatter,
@@ -463,8 +463,8 @@ def test_model_api_http_error_is_sanitized(tmp_path: Path):
 
 
 def _wiki_package_source() -> str:
-    """The source of the Wiki gate package (the gate itself moved into a package)."""
-    package = REPO_ROOT / "backend" / "ai_flywheel" / "adapters" / "wiki"
+    """The source of the Wiki gate plugin package."""
+    package = REPO_ROOT / "backend" / "ai_flywheel" / "plugins" / "wiki_schema"
     return "\n".join(
         path.read_text(encoding="utf-8") for path in sorted(package.glob("*.py"))
     )
@@ -479,7 +479,7 @@ def test_public_repo_has_no_personal_paths_in_the_workflow_root_env():
 
 def test_bash_helper_is_used_by_the_postflight_paths():
     """D2 脚本用的是解析后的 bash，而不是裸的 'bash'。"""
-    source = (REPO_ROOT / "backend" / "ai_flywheel" / "adapters" / "wiki" / "postflight.py").read_text(
+    source = (REPO_ROOT / "backend" / "ai_flywheel" / "plugins" / "wiki_schema" / "postflight.py").read_text(
         encoding="utf-8"
     )
     assert source.count("resolve_bash_executable(") >= 3

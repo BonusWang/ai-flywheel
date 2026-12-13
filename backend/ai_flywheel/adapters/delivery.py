@@ -1,11 +1,26 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ai_flywheel.adapters.channels.webhook import WebhookChannel
-from ai_flywheel.adapters.lark_cli import LarkCliRunner
 from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.models import PlannedWrite, WorkflowRunRecord
+
+if TYPE_CHECKING:
+    from ai_flywheel.plugins.feishu.lark_cli import LarkCliRunner
+
+
+def resolve_feishu_cli(command: str) -> tuple[list[str], str]:
+    """The invocation the Feishu plugin would run for ``command``: ``(argv prefix, kind)``.
+
+    Raises ``plugins.contracts.PluginCliUnavailableError``. It lives here because the
+    delivery layer is where the kernel assembles the plugin: a kernel module that only
+    needs to ask whether the CLI resolves (``core.doctor``) calls this and never imports
+    the plugin.
+    """
+    from ai_flywheel.plugins.feishu.lark_cli import LarkCliRunner
+
+    return LarkCliRunner.resolve(command)
 
 
 class DeliveryAdapter:
@@ -40,6 +55,8 @@ class DeliveryAdapter:
     @property
     def lark(self) -> LarkCliRunner:
         if self._lark is None:
+            from ai_flywheel.plugins.feishu.lark_cli import LarkCliRunner
+
             fcfg = self.cfg.delivery.feishu_cli
             self._lark = LarkCliRunner(fcfg.command, fcfg.command_args, identity=fcfg.identity)
         return self._lark

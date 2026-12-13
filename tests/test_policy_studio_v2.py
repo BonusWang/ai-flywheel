@@ -29,7 +29,7 @@ from fastapi.testclient import TestClient
 
 from ai_flywheel.adapters.runners import normalize_rule_payload
 from ai_flywheel.adapters.runners.prompts import _build_p02_prompt, _build_p03_prompt
-from ai_flywheel.adapters.wiki.routing_models import IncidentRouting, RoutingCandidates
+from ai_flywheel.plugins.wiki_schema.routing_models import IncidentRouting, RoutingCandidates
 from ai_flywheel.app import create_app
 from ai_flywheel.config import FlywheelConfig, _merge_external_project_mappings
 from ai_flywheel.core.activation import ObservationPromotionError, rule_content_version

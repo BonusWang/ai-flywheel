@@ -41,7 +41,7 @@ from ai_flywheel.adapters.knowledge_write import (
     KnowledgeWriteMixin,
     _format_gate_failure,
 )
-from ai_flywheel.adapters.wiki import (
+from ai_flywheel.plugins.wiki_schema import (
     FORBIDDEN_PATH_SEGMENTS,
     PracticeIndexError,
     PracticeIndexRegistration,
@@ -59,7 +59,7 @@ from ai_flywheel.adapters.wiki import (
     preserves_existing,
     split_frontmatter,
 )
-from ai_flywheel.adapters.wiki.validator import WikiGateResult
+from ai_flywheel.plugins.wiki_schema.validator import WikiGateResult
 from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.privacy import refuse_credential_shapes, sanitize_and_check_secrets
 from ai_flywheel.core.time_utils import compute_valid_until, shanghai_today_ymd

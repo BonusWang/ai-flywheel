@@ -14,12 +14,12 @@ from typing import Any, Callable
 
 import yaml
 
-from ai_flywheel.adapters.wiki.domain_pages import (
+from ai_flywheel.plugins.wiki_schema.domain_pages import (
     build_domain_page,
     is_single_table_name,
     merge_domain_increment,
 )
-from ai_flywheel.adapters.wiki.routing_models import (
+from ai_flywheel.plugins.wiki_schema.routing_models import (
     CREATE_TARGET_EXISTS,
     DOMAIN_INVENTORY_LIMIT,
     INCIDENT_FILE_NAME_RE,
@@ -49,7 +49,7 @@ from ai_flywheel.adapters.wiki.routing_models import (
     _plain_directory,
     write_prefix_allows,
 )
-from ai_flywheel.adapters.wiki.schema import (
+from ai_flywheel.plugins.wiki_schema.schema import (
     DEPOSIT_ROUTING_KEY,
     FORBIDDEN_PATH_SEGMENTS,
     _mapping,
@@ -57,7 +57,7 @@ from ai_flywheel.adapters.wiki.schema import (
     normalize_relative_path,
     split_frontmatter,
 )
-from ai_flywheel.adapters.wiki.t5_adapter import INCIDENT_SECTIONS, build_incident_card
+from ai_flywheel.plugins.wiki_schema.t5_adapter import INCIDENT_SECTIONS, build_incident_card
 from ai_flywheel.config import KnowledgeSinkConfig
 from ai_flywheel.core.markdown_utils import parse_frontmatter, parse_frontmatter_file
 from ai_flywheel.core.privacy import find_secret_shape

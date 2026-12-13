@@ -17,7 +17,7 @@ from typing import Any
 
 from ai_flywheel.adapters.knowledge import KnowledgeSinkAdapter
 from ai_flywheel.adapters.runners.contracts import observation_promotion_missing_fields
-from ai_flywheel.adapters.wiki import (
+from ai_flywheel.plugins.wiki_schema import (
     CREATE_TARGET_EXISTS,
     UNROUTED_REASON_LABEL,
     RouteDecision,

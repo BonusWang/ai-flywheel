@@ -17,8 +17,8 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from ai_flywheel.adapters.wiki.schema import split_frontmatter
-from ai_flywheel.adapters.wiki.validator import T5_V5_SECTIONS, T5B_SECTIONS
+from ai_flywheel.plugins.wiki_schema.schema import split_frontmatter
+from ai_flywheel.plugins.wiki_schema.validator import T5_V5_SECTIONS, T5B_SECTIONS
 from ai_flywheel.core.markdown_utils import (
     fence_closes as _fence_closes,
     fence_open as _fence_open,
@@ -31,7 +31,7 @@ from ai_flywheel.models import INCIDENT_PAGE_TYPE
 if TYPE_CHECKING:
     # Annotations only. `router` imports this module for the incident card, so this module
     # must not import `router` back at run time.
-    from ai_flywheel.adapters.wiki.router import RouteDecision
+    from ai_flywheel.plugins.wiki_schema.router import RouteDecision
 
 MAX_DESCRIPTION_CHARS = 120
 _GENERIC_SUMMARY_RE = re.compile(r"^沉淀来自\s+\S+\s+的协作经验卡$")

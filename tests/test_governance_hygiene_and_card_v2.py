@@ -36,7 +36,7 @@ from ai_flywheel.adapters.runners import (
     _build_p03_prompt,
 )
 from ai_flywheel.adapters.runners.normalizers import normalize_rule_evaluations
-from ai_flywheel.adapters.wiki import (
+from ai_flywheel.plugins.wiki_schema import (
     T5_SECTIONS,
     T5_V5_SECTIONS,
     T5B_SECTIONS,

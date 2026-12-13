@@ -15,7 +15,7 @@ from typing import Any
 import yaml
 
 from ai_flywheel.adapters.knowledge_types import KnowledgeWriteError
-from ai_flywheel.adapters.wiki import (
+from ai_flywheel.plugins.wiki_schema import (
     FORBIDDEN_PATH_SEGMENTS,
     SCHEMA_FILE_NAME,
     WikiGateError,

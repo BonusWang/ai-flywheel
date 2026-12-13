@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ai_flywheel.adapters.wiki.validator import WikiGateResult
+from ai_flywheel.plugins.wiki_schema.validator import WikiGateResult
 
 
 class KnowledgeWriteError(ValueError):

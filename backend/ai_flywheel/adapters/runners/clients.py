@@ -52,7 +52,7 @@ from ai_flywheel.adapters.runners.prompts import (
     _existing_skill_sections,
     split_prompt_for_prefix_cache,
 )
-from ai_flywheel.adapters.wiki.router import RoutingCandidates
+from ai_flywheel.plugins.wiki_schema.router import RoutingCandidates
 from ai_flywheel.config import ApiRunnerConfig, FlywheelConfig
 from ai_flywheel.models import PlannedWrite, RetroItem, RuleRecord, SessionRecord
 from ai_flywheel.storage.fs_store import ImmutableFileStore, canonical_hash

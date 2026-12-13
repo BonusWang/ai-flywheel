@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 import yaml
 
-from ai_flywheel.adapters.wiki.schema import (
+from ai_flywheel.plugins.wiki_schema.schema import (
     FORBIDDEN_PATH_SEGMENTS,
     PROJECTS_PARTITION_ID,
     SENSITIVE_LOAD_POLICY,

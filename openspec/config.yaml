@@ -7,7 +7,7 @@ context: |
 
   ## 是什么
   本地优先、方法论策略与知识库彻底解耦的证据驱动 AI 协作飞轮：通过 MCP / Hook 接入各类 AI 工具，
-  后台按 P00–P07 固定 8 节点工作流把会话沉淀为知识，并提供 5+1 Web 控制台。版本演进见 CHANGELOG.md。
+  后台按 P00–P07 固定 8 节点工作流把会话沉淀为知识，并提供 4 空间纯桌面 Web 控制台（Inbox / Runs / Governance / System）。版本演进见 CHANGELOG.md。
 
   ## 技术栈
   - 后端：Python 3.11+，FastAPI + Pydantic v2 + PyYAML + SQLite（FTS5）+ APScheduler + MCP SDK + httpx
@@ -15,15 +15,16 @@ context: |
   - 代码图谱：codegraph（.codegraph/ 为本机索引，不入库）
 
   ## 目录与分层
-  - backend/ai_flywheel/core/      领域引擎：orchestrator（薄兼容外观，转导出 core/pipeline/）、pipeline/（P00–P07 状态机：constants/events/helpers/recovery/git_commit/stage_pre_approval/stage_post_approval/coordinator）、queue_service（沉淀队列状态机，配合 queue_compaction、queue_reconcile 与 queue_hand_distilled）、governance（错题/线索/保鲜/技能治理服务）、approval_channel（审批通道契约，编排器与运行时共同依赖）、automation（上海时区热重载调度与守护控制面）、activation（预检/规则）、triage（会话初筛与不沉淀/原因码映射）、dream（周五蒸馏与只读预览）、core_card（派生索引卡）、doctor（只读环境体检）、onboarding（init-client MCP 配置合并）、privacy、markdown_utils、receipts、heartbeat、publication、hooks、policies、connect_templates、time_utils（上海时区日期）
-  - backend/ai_flywheel/adapters/  出站适配：channels/（feishu/ 卡片/通道/监听/自检 + webhook 通用脱敏 Webhook）、runners/（dry_run / cli / api 执行器与契约、提示词、归一化）、wiki/（挂载 Wiki 的 schema、routing_models、router、gate、validator、t5_adapter、postflight）、knowledge（知识落点 + 写入链路）、skills（Skill 追加式写入）、sessions、transcripts、delivery、lark_cli
+  - backend/ai_flywheel/core/      领域引擎：orchestrator（薄兼容外观，转导出 core/pipeline/）、pipeline/（P00–P07 状态机：constants/events/helpers/recovery/git_commit/stage_pre_approval/stage_post_approval/coordinator）、queue_service（沉淀队列状态机，配合 queue_compaction、queue_reconcile、queue_hand_distilled、queue_archive_ingress、queue_explicit、queue_lifecycle）、governance（错题/线索/保鲜/技能治理服务）、approval_channel（审批通道契约，编排器与运行时共同依赖）、automation（上海时区热重载调度与守护控制面）、activation（预检/规则，含内存热缓存与单次批量命中计数）、policies（三层纯文件 YAML 合并：profile/ → override_dir → data/policies/*.yaml）、triage（会话初筛与不沉淀/原因码映射）、dream（高位格规则审计、15 条活跃上限、`parked` 盲测淘汰与周五蒸馏预览）、core_card（派生索引卡）、doctor（只读环境体检）、onboarding（init-client MCP 配置合并）、privacy、markdown_utils、receipts、heartbeat、publication、hooks、connect_templates、time_utils（上海时区日期）
+  - backend/ai_flywheel/adapters/  内核出站适配：channels/webhook.py（通用脱敏 Webhook）、runners/（dry_run / cli / api 执行器与前缀缓存分段、json_mode、契约、提示词、归一化）、knowledge（知识落点 + 增量 FTS5 同步 + 写入链路）、skills（Skill 追加式写入）、sessions、transcripts、delivery
+  - backend/ai_flywheel/plugins/   物理隔离的可选内置插件：contracts.py（薄协议/常量叶子边界）、wiki_schema/（挂载 Wiki 的 schema、routing_models、router、gate、validator、t5_adapter、postflight、domain_pages、practice_index、global_index）、feishu/（card、channel、check、listen、lark_cli）
   - backend/ai_flywheel/storage/   db/（SQLite 存储与 v4 幂等迁移，按仓储拆分：workflow/session/rule/knowledge/asset/audit/dict/queue）、fs_store.py（不可变回执）、outbox.py（受管投递外发箱）、clock.py（可注入时钟）、seed.py
-  - backend/ai_flywheel/           app.py（装配：lifespan 含 recovery 与 archive-sync 守护、MCP 挂载、CORS、SSE、SPA 托管）、routes/（按域拆分的门户 API：overview/governance/runs/automations）、mcp_server.py（7 Tools + 4 Resources）、cli.py、config.py、models.py、runtime.py（依赖容器）
-  - profile/                       与知识库解耦的方法论策略（policies/）与默认模板
-  - frontend/src/                  5+1 控制台：pages/（今日态势、沉淀与审批含沉淀队列库存双 Tab、自动化调度、规则与进化、接入与设置 + 关于）、components/、api.ts、types.ts、lib/labels.ts、lib/errors.ts
+  - backend/ai_flywheel/           app.py（装配：lifespan 含 recovery 与 archive-sync 守护、MCP 挂载、CORS、SSE、SPA 托管）、routes/（按域拆分的门户 API：overview/governance/runs/automations）、mcp_server.py（7 Tools + 4 Resources）、cli.py（serve / run / doctor / config explain / audit-rules / init-client / hook-forward / feishu-check）、config.py、models.py、runtime.py（依赖容器）
+  - profile/                       与知识库解耦的内置默认策略（policies/）与品牌模板；本机覆盖存放在 data/policies/*.yaml
+  - frontend/src/                  4 空间纯桌面 OLED Dark 控制台：pages/（InboxPage 审批/错题/分歧/审计、RunsPage 沉淀队列/流水线/定时调度、RulesRetroPage 规则/资产/单层 YAML 策略编辑、ConnectPolicyPage 接入/目录与模型/沙箱）、components/、api.ts、types.ts、lib/{labels,errors,yamlLite,lineDiff,policyPreview}.ts
   - docs/                          architecture.svg（3+1 通用生态架构图）、schema.sql（权威 SQLite v4 DDL）、data-model.md（全库数据模型、ER 图与字典清册）
-  - tests/                         pytest（asyncio auto 模式）；test_arch_invariants.py 固化跨层不变量
-  - scripts/verify_repo.py         一次性验收闸门：卫生 → openspec 校验 → pytest → 前端构建
+  - tests/                         pytest（asyncio auto 模式）；test_arch_invariants.py 固化跨层与 plugins/ AST 隔离不变量；tests/plugins/ 存放 Wiki Schema 与飞书插件专属套件
+  - scripts/verify_repo.py         一次性验收闸门：卫生 → openspec 校验 → pytest（支持 --core-only 跳过 tests/plugins）→ 前端构建（--frontend）
   - openspec/                      规格驱动开发：specs/（现行基线）、changes/（进行中与已归档变更）
 
   ## 流水线副作用边界（P00–P07）
@@ -47,8 +48,8 @@ context: |
 
   ## 常用命令
   - 安装：python -m venv .venv 后激活，pip install -e ".[dev]"
-  - 测试：python -m pytest tests -q
-  - 一键验收：python scripts/verify_repo.py --frontend
+  - 测试：python -m pytest tests -q（纯内核：python -m pytest tests --ignore=tests/plugins -q）
+  - 一键验收：python scripts/verify_repo.py --frontend（纯内核门禁：python scripts/verify_repo.py --core-only）
   - 启动：flywheel serve --seed  →  http://127.0.0.1:8765 （MCP HTTP: /mcp；stdio: flywheel mcp-stdio）
   - 前端构建：cd frontend && npm install && npm run build
   - 代码图谱：codegraph status / codegraph sync / codegraph callers|impact|affected <symbol>

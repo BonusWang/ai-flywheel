@@ -16,10 +16,10 @@ from pathlib import Path
 from typing import Any
 
 from ai_flywheel import __version__
-from ai_flywheel.adapters.lark_cli import LarkCliRunner, LarkCliUnavailableError
+from ai_flywheel.adapters.delivery import resolve_feishu_cli
 from ai_flywheel.adapters.runners.clients import api_model_label, resolve_runner_mode
-from ai_flywheel.adapters.wiki.schema import SCHEMA_FILE_NAME
 from ai_flywheel.config import FlywheelConfig
+from ai_flywheel.plugins.contracts import SCHEMA_FILE_NAME, PluginCliUnavailableError
 
 PASS = "PASS"
 WARN = "WARN"
@@ -335,8 +335,8 @@ def _check_channels(cfg: FlywheelConfig) -> dict[str, str]:
         feishu_summary = "interactive cards are on but incomplete"
     else:
         try:
-            argv, kind = LarkCliRunner.resolve(feishu.command)
-        except LarkCliUnavailableError as exc:
+            argv, kind = resolve_feishu_cli(feishu.command)
+        except PluginCliUnavailableError as exc:
             statuses.append(FAIL)
             lines.append(f"lark-cli cannot be resolved: {exc}")
             feishu_summary = "interactive cards are on but lark-cli cannot be resolved"

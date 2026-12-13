@@ -65,7 +65,7 @@ def _wait_for_status(rt: FlywheelRuntime, run_id: str, wanted: set[RunStatus], t
 
 
 def test_the_sensitivity_predicate_has_one_source():
-    from ai_flywheel.adapters.channels.feishu.card import is_sensitive
+    from ai_flywheel.plugins.feishu.card import is_sensitive
 
     skill = PlannedWrite(target_kind="skill_improvement", action="create", title="t", summary="s")
     note = PlannedWrite(target_kind="knowledge_doc", action="create", title="t", summary="s")
@@ -382,7 +382,7 @@ def test_the_observation_promotion_lives_in_the_engine(tmp_path: Path):
 
 
 def test_the_lark_runner_carries_the_identity(tmp_path: Path):
-    from ai_flywheel.adapters.lark_cli import LarkCliRunner
+    from ai_flywheel.plugins.feishu.lark_cli import LarkCliRunner
 
     exe = tmp_path / "fake_lark.py"
     exe.write_text("#!/usr/bin/env python3\n", encoding="utf-8")

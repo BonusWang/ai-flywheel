@@ -20,7 +20,7 @@ from urllib.parse import unquote
 
 import yaml
 
-from ai_flywheel.adapters.wiki.schema import (
+from ai_flywheel.plugins.wiki_schema.schema import (
     FORBIDDEN_PATH_SEGMENTS,
     normalize_relative_path,
     split_frontmatter,

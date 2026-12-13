@@ -59,11 +59,11 @@ flowchart LR
 
 AI Flywheel 采用「**3+1**」通用生态定位：最外层是一个不持有事实源的**客户端网关与分发层**（Model Routing `/v1` · MCP Hub · Static Asset Sync，明确标注 **Non-SSOT**），面向 Claude Code、Codex、Claude Desktop、Antigravity 等 AI 客户端；其内是三个可独立治理的内核角色：
 
-- **AI Flywheel（治理与进化引擎）**：MCP 7 Tools + 4 Resources、执行期证据门禁、显式沉淀队列（`distill_queue` + 统一字典表 + 通用轨迹）、P00–P07 受控流水线、SQLite FTS5、5+1 控制面与多通道审批——所有决策事实源的唯一归属。
-- **外部策略与装备仓（可选覆盖）**：通过 `profile.override_dir` 只读挂载 policies / triggers、`skills/` 与 `agents/`；P04 对 `SKILL.md` 只做追加式更新（旧文件逐字节为新文件前缀）。
-- **挂载知识库（本地 Markdown / Obsidian Wiki）**：人类可读、可进 Git 的知识资产；`.wiki-schema.md` 写入门禁、FTS5 回读索引与 P04 审批后受控写入。
+- **AI Flywheel（治理与进化引擎）**：MCP 7 Tools + 4 Resources、执行期证据门禁、显式沉淀队列（`distill_queue` + 统一字典表 + 通用轨迹）、P00–P07 受控流水线、高位格规则治理（15 条活跃上限 + `parked` 盲测淘汰）、SQLite FTS5 增量索引、4 空间纯桌面控制面（`Inbox` / `Runs` / `Governance` / `System`）与多通道审批——所有决策事实源的唯一归属；Wiki Schema 与飞书通道作为可选内置插件物理隔离于 `backend/ai_flywheel/plugins/`。
+- **外部策略与装备仓（可选覆盖）**：通过 `profile.override_dir` 只读挂载 policies / triggers、`skills/` 与 `agents/`；本机策略覆盖以纯 YAML 文件存放在 `data/policies/*.yaml`；P04 对 `SKILL.md` 只做追加式更新（旧文件逐字节为新文件前缀）。
+- **挂载知识库（本地 Markdown / Obsidian Wiki）**：人类可读、可进 Git 的知识资产；`.wiki-schema.md` 写入门禁（`plugins/wiki_schema/`）、FTS5 增量回读索引与 P04 审批后受控写入。
 
-> **v0.9.0 更新指引**：全面升级**双轨沉淀与高保真蒸馏闭环**与**执行规矩策略工作台 v2**——新增 `flywheel_session_intent(action="hand_distilled")` 复杂会话手工沉淀回调（`governance_only=true` 跳过重复写 Wiki 但仍提炼错题/规则/分歧/Skill）与 `structured_brief` 结构化证据入队；原生支持 **Antigravity `transcript.jsonl` 解析 + 静默窗口被动扫盘 + 续聊增量重入队**；P02/P03 升级为 **16,000 字保头保尾上下文 + 分阶段模型/推理强度分层（`review_model`/`plan_model`）+ 多事件拆分（`events`）+ 4 类项目领域页无损增量落盘与受控事故卡路由（强制人工审批）**；策略层升级为 **3+4 行为契约 + 三维协作方式（沟通表达 / 思考判断含第一性原理追根因 / 协作红线）+ 类型校验稀疏网页覆盖 + 严格白名单公开快照导出**，并同步重绘 Archify 3+1 通用生态架构图；补齐上海时区**定时任务漏跑审计与宽限期自动补跑**，强化缓存/回执全链路脱敏与安全阀跨入口一致性。
+> **v1.0.0 正式版亮点**：完成全栈瘦身与内核/插件解耦封板——① **热路径提速与 LLM 降耗**（预检内存缓存 + 单事务批量计数、增量 FTS5 同步、P03 零信号短路、P02/P03 前缀缓存分段与 `runner.api.json_mode`）；② **高位格规则治理**（`max_active_rules=15` 硬上限、规则必填 `why` / `apply_when`、单项目规则准入拦截、`parked` 盲测自动淘汰、只读 `flywheel audit-rules` 与规则停放/恢复 API）；③ **纯文件策略覆盖与零风险瘦身**（策略覆盖迁移至 `data/policies/*.yaml` 零数据库写锁、新增只读 `flywheel config explain`、移除过期展示导出与死表/死键）；④ **4 空间纯桌面 OLED Dark 控制面**（`Inbox` / `Runs` / `Governance` / `System` + 单层 YAML 策略编辑器 + 命令面板）；⑤ **同仓 `plugins/` 物理隔离与分层验收**（`plugins/wiki_schema/`、`plugins/feishu/`、`plugins/contracts.py` + AST 硬门禁 + `tests/plugins/` + `verify_repo.py --core-only`）。
 
 ---
 
@@ -97,13 +97,13 @@ AI 工具通过 `http://127.0.0.1:8765/mcp`（Streamable HTTP）或 `flywheel mc
 
 ---
 
-## 核心能力（v0.9.0）
+## 核心能力（v1.0.0）
 
-### 1. 策略与知识解耦 + 执行期实证门禁
-- 行为契约（`3+4` 精简基线与执行条款）、三维协作方式（`沟通表达` / `思考判断` 含第一性原理追根因 / `协作红线`）、失败开放运行护栏（重复调用提醒阈值与高危命令观察）以及证据分级（`real / test / static / unknown`）独立托管在 `profile/policies/`，无需绑定特定知识库；网页自定义采用**按字段类型校验稀疏覆盖**（仅覆盖实际修改项，不遮蔽下层 YAML 基线），公开快照导出仅白名单输出公有默认策略。
-- 知识落点完全可插拔：默认内置 `./data/knowledge`（零配置开箱即用），也可无侵入挂载任意本地 Markdown / Obsidian Wiki。
+### 1. 策略与知识解耦 + 纯文件 YAML 覆盖 + 执行期实证门禁
+- 行为契约（`3+4` 精简基线与执行条款）、三维协作方式（`沟通表达` / `思考判断` 含第一性原理追根因 / `协作红线`）、失败开放运行护栏（重复调用提醒阈值与高危命令观察）以及证据分级（`real / test / static / unknown`）独立托管在 `profile/policies/`；采用**三层纯文件 YAML 合并**（内置 `profile/policies/` → 只读外部 `profile.override_dir` → 本机覆盖 `data/policies/*.yaml`），控制台提供单层 YAML 策略编辑器与注入文本实时预览，彻底移除 SQLite 策略覆盖表。
+- 知识落点完全可插拔：默认内置 `./data/knowledge`（零配置开箱即用，支持进程内增量 FTS5 同步），也可无侵入挂载任意本地 Markdown / Obsidian Wiki。
 
-### 2. 显式沉淀队列、双轨意图与多端原生接入（v0.9.0）
+### 2. 显式沉淀队列、双轨意图与多端原生接入
 - **可见的流水线库存（`distill_queue`）**：将客户端会话主档（`sessions`）与流水线沉淀任务解耦，提供 6 态库存（`queued` / `processing` / `processed` / `excluded` / `withdrawn` / `dead_letter`）、工作区来源徽标、按工具分片统计与预计清仓批次数；同一会话支持撤回后再输入增量入队（`rev + 1` 水位线）与独立失败重试/死信隔离。
 - **身份归一化、可读标题与父子树形归组**：从 Codex `session_meta`、Claude Code 与 Antigravity JSONL 自动提取规范会话标识、可读标题与 `parent_session_key`；同会话多分片与派生子代理在队列看板折叠归组至主会话下，子代理默认隔离子批次自动认领（支持展开按需勾选插队）；支持配置 `sessions.triage.exclude_content_prefixes`、`controlled_write_markers` 与单轮无工具脚本拦截，并在「按最新规则重筛」中一键刷新存量标题、父子关系与去重。
 - **三端精准触发 + 双轨 MCP 控制**：
@@ -114,12 +114,13 @@ AI 工具通过 `http://127.0.0.1:8765/mcp`（Streamable HTTP）或 `flywheel mc
 - **高保真上下文保留与保头保尾分片**：队列预算内（默认 24,000 字）原文直传不折损中段事实；超预算时 0-Token 剥离 `tool_result`/`thinking`/`reasoning` 并按轮次边界拆片（上限 4 片，强制保头保尾）；P02 审查默认提供 **16,000 字**保头保尾上下文、多事件拆分（`events`）与分阶段模型/推理强度分层（`review_model`/`plan_model`）。
 - **统一字典表 + 通用状态轨迹 + 权威 DDL**：`sys_dict_items` 统一托管 9 类 55 项内置码值与扩展元数据（`GET /api/site/dicts`）；复用 `audit_events` 承接全系统状态变迁轨迹；权威建模脚本 [`docs/schema.sql`](./docs/schema.sql) 与 [`docs/data-model.md`](./docs/data-model.md) 受架构不变量测试强守护。
 
-### 3. 抗熵增进化引擎（防记忆投毒、敢做减法、规则可回溯）
-- **两级会话初筛**：一级 0-Token 规则硬筛自动过滤子代理碎片、无头批处理脚本与空会话；二级 P02 语义价值闸门直接丢弃翻译、闲聊与一次性问答，绝不硬凑笔记。
+### 3. 抗熵增进化引擎与高位格规则治理（防记忆投毒、敢做减法、规则可回溯）
+- **两级会话初筛与 P03 零信号短路**：一级 0-Token 规则硬筛自动过滤子代理碎片、无头批处理脚本与空会话；二级 P02 语义价值闸门直接丢弃翻译、闲聊与一次性问答；当 P02 审查结果无可写信号时，P03 直接零成本短路（`short_circuit_empty`），不发多余模型请求。
+- **高位格规则治理与 `parked` 盲测淘汰**：活跃规则执行硬上限（默认 `governance.max_active_rules = 15`），新建规则要求具备跨项目通用性与 `why` / `apply_when` 证据，默认拦截单项目专属规则进入全局规则库；长期未验证或低收益规则可先转入 `parked`（停放观察期，暂停注入但不立即删除，支持 `flywheel audit-rules [--json]` 只读评估与控制台一键停放/恢复），盲测期满无复发则自动归档退役。
 - **双轨错题观察池 + 实时异常线索闭环**：失误分 `red_silent`（🔴 沉默错误）/ `yellow_caught`（🟡 自查拦截）/ `green_minor`（🟢 轻微）；普通失误按 `root_cause_key` 聚类满 **3 次（事不过三）** 才晋升规则，高危沉默错误支持首次直通试运行；实时异常线索透出「随下次沉淀自动结算 / 无关联待审会话」归属，支持高价值或孤立线索一键「转入错题观察池」（`POST /api/site/retro/promote`）直接沉淀并结案。
 - **分歧反例保留 + 轻量规则双时态沿革**：规则复测失败或出现例外时写入 `dissent_records` 绝不静默覆盖；规则替代与停用自动记录 `supersedes_rule_id`、`effective_from`、`effective_to`（纯 SQLite 幂等迁移，无需图库），完整保留规则演进时间线。
 - **经验卡新鲜度偏自动化保鲜**：按 `volatile`（30 天）/ `evolving`（90 天）/ `evergreen`（180 天）管理有效期；超期自动降权并提示复核，在真实任务中通过 `real` 验证引用时自动续期；同步识别 Wiki 原文 `status: archived`（同步退场且不进入 FTS 召回），每周蒸馏对超期满 30 天且零助益卡片在飞轮台账自动归档，并在阅读弹窗提供纯台账兜底操作（`POST /api/site/knowledge/freshness`，绝不改写 Wiki 源文件）。
-- **周五分层蒸馏 + 反 Skill 表演**：支持只读预览（`GET /api/site/dream` / 控制台一键预览）与自动/手动执行——将 14 天零命中试运行规则转入 `dormant`、自动归档 30 天低危单次错题与超期零助益经验卡台账、检测触发词重合规则及 21 天零调用或连续失败 Skill。
+- **周五分层蒸馏 + 反 Skill 表演**：支持只读预览（`GET /api/site/dream` / 控制台一键预览）与自动/手动执行——将超期零命中试运行规则转入 `dormant` / `parked` 盲测、自动归档 30 天低危单次错题与超期零助益经验卡台账、检测触发词重合规则及 21 天零调用或连续失败 Skill。
 
 ### 4. 人机可控的资产变更、领域页增量落盘、Git 审计与多通道通知
 - **合同驱动的 Schema 写入门禁、4 类项目领域页增量落盘与受控事故卡**：挂载含 `.wiki-schema.md` 的 Wiki 时，P03 由模型从现场候选集中声明路由并经证据交叉校验（归属不明或冲突绝不写入，记 `planned_doc_unrouted`）；支持数据库表结构、项目配置、架构流程、业务算法 4 类项目领域页的**按章节/按表去重无损增量合并**（含同目标串行锁与前像 SHA-256 并发重合并保护）与独立配额 `workflow.max_domain_writes_per_run`；支持受控路由 `incident` 事故卡（强制人工审批，即使 `auto` 模式亦不可绕过）；支持中性 `postflight_hook_script` 写后校验钩子（向后兼容 `wiki_d2_postflight_script`）。
@@ -134,9 +135,18 @@ AI 工具通过 `http://127.0.0.1:8765/mcp`（Streamable HTTP）或 `flywheel mc
 - **原子审批、崩溃恢复与漏跑自动补跑**：认领审批、状态迁移与审计事件在同一事务落盘；执行中每 15 秒续锁打心跳，`serve` 进程每 30 秒自动收割僵尸批次，并在上海时区宽限窗口（默认 4 小时，支持跨午夜）内对休眠/重启错过的每日定时批次执行单次审计与共享认领去重补跑。
 - **极薄失败开放 Hook 转发器与非阻塞服务端热路径**：`flywheel hook-forward` 仅依赖标准库（不加载 Web 服务与模型栈），内置守护线程 **2.5 秒硬墙钟上限**、UTF-8 安全读取与 JSON 对象响应校验，服务离线、挂起或返回异常内容时先失败开放输出 `{"continue": true}`（对高频 `PreToolUse` 也推荐搭配原生 `curl --noproxy "*"` 薄封装以彻底跳过解释器冷启动）；服务端 `POST /api/hooks/{client}` 通过线程池调度执行，正常 `PreToolUse` 的死循环计数与策略 YAML/覆盖配置均走进程内线程安全缓存（零 SQLite 写锁竞争），并发会话入队按 `session_key` 串行隔离。
 
-### 6. 极简 `5+1` 控制面与零摩擦引导 CLI
-- **控制面 Web UI**：`今日态势`（实证通过率 / 规则健康 / 错题池 / 实时调度与安全阀 / 核心索引卡）/ `沉淀与审批`（顶部 6 态队列库存进度条 + 「沉淀队列（库存）」与「执行流水线（P00–P07）」双 Tab / 轨迹展开 / 规则重筛预览 / 批量插队与审批抽屉）/ `自动化调度`（上海时区 Cron 热重载 / 周五蒸馏预览与触发 / 守护巡检）/ `规则与进化`（避坑规则含沿革徽标 / 错题与分歧 / Skill 实效与经验保鲜 / 证据台账 / 执行规矩策略工作台：按「执行纪律」含可折叠运行护栏与「协作方式」三维偏好分层编辑、支持注入文本实时预览与按字段稀疏保存）/ `接入与设置` + `关于`。
-- **引导与诊断 CLI**：内置只读环境体检 `flywheel doctor [--json]` 与多端 MCP 配置向导 `flywheel init-client <claude-code|codex|claude-desktop|antigravity> [--apply]`（默认安全 dry-run，应用时自动备份并幂等合并）。
+### 6. 4 空间纯桌面控制面、内核/插件边界与诊断 CLI
+- **控制面 Web UI（OLED Dark 4 空间 + 命令面板）**：
+  - **`Inbox`（`/`）**：等你拍板的事——待审批写入计划（含行级 Diff 视图）、高危错题、分歧反例与规则审计建议集中处置；
+  - **`Runs`（`/runs`）**：沉淀队列库存、P00–P07 执行流水线详情与上海时区定时调度/漏跑补跑/周五蒸馏一体化面板；
+  - **`Governance`（`/rules`）**：高位格规则（含上限监控、沿革徽标与停放/恢复操作）、知识保鲜与 Skill 实效台账、单层 YAML 策略编辑器（直写 `data/policies/*.yaml` 并实时预览注入文本）；
+  - **`System`（`/settings`）**：客户端接入向导、目录/知识落点与模型运行器配置、预检沙箱以及品牌版本信息。
+- **同仓 `plugins/` 物理隔离**：可选内置插件（`backend/ai_flywheel/plugins/wiki_schema/` 与 `backend/ai_flywheel/plugins/feishu/`）与内核彻底解耦，经 `plugins/contracts.py` 与 `core/approval_channel.py` 薄协议边界交互，并受 `tests/test_arch_invariants.py` 的 AST 门禁强守护（`storage/` 禁引 `plugins/`、`core/` 禁引 `plugins.feishu`、仅显式装配入口可引用具体插件，零循环依赖）；插件专属测试独立收敛在 `tests/plugins/`。
+- **只读诊断、配置解释与规则审计 CLI**：
+  - `flywheel doctor [--json]`：只读环境与配置自检（零写盘）；
+  - `flywheel config explain [--json]`：逐项输出核心配置生效值与来源（`default` / `yaml` / `env`，凭据仅报 `configured` / `empty`，不加载数据库与运行时）；
+  - `flywheel audit-rules [--json]`：只读评估全库规则健康度与处置建议（`keep` / `merge` / `demote` / `park` / `graduate`，零写库）；
+  - `flywheel init-client <claude-code|codex|claude-desktop|antigravity> [--apply]`：多端 MCP 配置向导（默认安全 dry-run，应用时自动备份并幂等合并）。
 
 ---
 
@@ -180,6 +190,8 @@ cd ..
 
 ```bash
 flywheel doctor           # 只读环境与配置自检（支持 --json）
+flywheel config explain   # 逐项查看核心配置生效值与来源（支持 --json）
+flywheel audit-rules      # 只读规则健康审计与上限检查（支持 --json）
 flywheel serve --seed     # 启动本地控制面与 MCP 服务
 ```
 
@@ -297,10 +309,12 @@ delivery:
 
 本仓库采用 **OpenSpec** 规格驱动开发（`openspec/specs/` 为现行基线，`openspec/changes/` 管理变更），架构地图、P00–P07 副作用矩阵与不可协商护栏见 [`AGENTS.md`](./AGENTS.md)。
 
-提交或宣称完成前，运行一条命令完成全量门禁（公开仓卫生 → CHANGELOG 检查 → OpenSpec 严格校验 → pytest 含跨层不变量测试 → 前端构建）：
+提交或宣称完成前，运行一条命令完成门禁（公开仓卫生 → CHANGELOG 检查 → OpenSpec 严格校验 → pytest 含跨层与插件隔离不变量 → 可选前端构建）：
 
 ```bash
-python scripts/verify_repo.py --frontend
+python scripts/verify_repo.py --core-only  # 快速内核门禁（跳过 tests/plugins，适合内核贡献者）
+python scripts/verify_repo.py              # 全量后端门禁（含 tests/plugins 的 Wiki Schema 与飞书套件）
+python scripts/verify_repo.py --frontend   # 全量门禁 + 前端构建
 ```
 
 ---

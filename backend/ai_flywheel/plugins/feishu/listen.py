@@ -15,7 +15,7 @@ import subprocess
 import threading
 from typing import Callable
 
-from ai_flywheel.adapters.lark_cli import LarkCliRunner
+from ai_flywheel.plugins.feishu.lark_cli import LarkCliRunner
 
 logger = logging.getLogger("ai_flywheel.feishu_listen")
 

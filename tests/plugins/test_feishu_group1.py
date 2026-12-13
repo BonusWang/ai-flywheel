@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 
 from ai_flywheel.adapters.delivery import DeliveryAdapter
-from ai_flywheel.adapters.lark_cli import LarkCliRunner, LarkCliUnavailableError
+from ai_flywheel.plugins.feishu.lark_cli import LarkCliRunner, LarkCliUnavailableError
 from ai_flywheel.config import FeishuCliConfig, FlywheelConfig
-from ai_flywheel.adapters.channels.feishu.check import CHECK_SETTING_KEY, FeishuCheckService, event_card_id, render_check_card
-from ai_flywheel.adapters.channels.feishu.listen import classify_failure
+from ai_flywheel.plugins.feishu.check import CHECK_SETTING_KEY, FeishuCheckService, event_card_id, render_check_card
+from ai_flywheel.plugins.feishu.listen import classify_failure
 from ai_flywheel.storage.db import FlywheelDB
 
 
@@ -216,13 +216,13 @@ class FakeCheckRunner:
 
     def send_interactive(self, *, user_id, card_json, idempotency_key):
         self.sends.append(card_json)
-        from ai_flywheel.adapters.lark_cli import LarkResult
+        from ai_flywheel.plugins.feishu.lark_cli import LarkResult
 
         return LarkResult(self.send_status, message_id="om_check" if self.send_status == "sent" else None, error=None if self.send_status == "sent" else "boom")
 
     def patch_card(self, *, message_id, card_json):
         self.patches.append(card_json)
-        from ai_flywheel.adapters.lark_cli import LarkResult
+        from ai_flywheel.plugins.feishu.lark_cli import LarkResult
 
         return LarkResult(self.patch_status, error=None if self.patch_status == "sent" else "patch boom")
 
@@ -349,7 +349,7 @@ def test_classify_failure():
 
 
 def test_listener_dedups_duplicate_event_lines():
-    from ai_flywheel.adapters.channels.feishu.listen import FeishuClickListener
+    from ai_flywheel.plugins.feishu.listen import FeishuClickListener
 
     seen: list[dict] = []
     listener = FeishuClickListener.__new__(FeishuClickListener)
@@ -419,7 +419,7 @@ class _FakeListenerRunner:
 
 
 def test_listener_idle_when_interactive_off():
-    from ai_flywheel.adapters.channels.feishu.listen import FeishuClickListener
+    from ai_flywheel.plugins.feishu.listen import FeishuClickListener
 
     runner = _FakeListenerRunner()
     listener = FeishuClickListener(runner, on_click=lambda e: None, should_run=lambda: False)
@@ -431,7 +431,7 @@ def test_listener_idle_when_interactive_off():
 
 
 def test_listener_stops_consumer_when_interactive_turned_off():
-    from ai_flywheel.adapters.channels.feishu.listen import FeishuClickListener
+    from ai_flywheel.plugins.feishu.listen import FeishuClickListener
 
     flag = {"on": True}
     runner = _FakeListenerRunner()
@@ -461,7 +461,7 @@ def test_listener_startup_audit_records_exe_version_hash(tmp_path: Path):
     from ai_flywheel.config import load_config
     from ai_flywheel.runtime import FlywheelRuntime
 
-    shutil.copytree(Path(__file__).resolve().parent.parent / "profile", tmp_path / "profile")
+    shutil.copytree(Path(__file__).resolve().parents[2] / "profile", tmp_path / "profile")
     cfg = load_config(base_dir=tmp_path)
     # interactive off: the listener stays idle (no consumer is spawned), but the startup audit is still written
     cfg.delivery.feishu_cli = FeishuCliConfig(enabled=True, user_id="ou_x", command=sys.executable)
@@ -523,7 +523,7 @@ class _AuthFailRunner:
 
 def test_listener_does_not_spin_after_the_permanent_failure_limit():
     """达到永久失败上限后不再空转重拉消费者，而是停下来等交互模式重新打开。"""
-    from ai_flywheel.adapters.channels.feishu.listen import FeishuClickListener
+    from ai_flywheel.plugins.feishu.listen import FeishuClickListener
 
     runner = _AuthFailRunner()
     listener = FeishuClickListener(
@@ -550,7 +550,7 @@ def test_listener_does_not_spin_after_the_permanent_failure_limit():
 
 def test_listener_resumes_after_interactive_mode_is_toggled():
     """交互模式关闭再打开后，监听器恢复并重置永久失败计数。"""
-    from ai_flywheel.adapters.channels.feishu.listen import FeishuClickListener
+    from ai_flywheel.plugins.feishu.listen import FeishuClickListener
 
     flag = {"on": True}
     runner = _AuthFailRunner()
@@ -633,7 +633,7 @@ def test_check_persists_the_running_state_for_startup_cleanup(tmp_path: Path):
 
 
 def test_check_source_has_no_dead_branch():
-    source = (Path(__file__).resolve().parent.parent / "backend" / "ai_flywheel" / "adapters" / "channels" / "feishu" / "check.py").read_text(
+    source = (Path(__file__).resolve().parents[2] / "backend" / "ai_flywheel" / "plugins" / "feishu" / "check.py").read_text(
         encoding="utf-8"
     )
     assert "if False" not in source
@@ -641,7 +641,7 @@ def test_check_source_has_no_dead_branch():
 
 def test_listener_deduplicates_repeated_backoff_audit_events_and_audits_recovery():
     """Repeated backoff <-> starting retries must not flood audit_events, while kind changes and recovery still audit."""
-    from ai_flywheel.adapters.channels.feishu.listen import FeishuClickListener
+    from ai_flywheel.plugins.feishu.listen import FeishuClickListener
 
     class _ScriptedProc:
         def __init__(self, *, stderr_lines=(), returncode=0, block=False):

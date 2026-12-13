@@ -29,7 +29,7 @@ from ai_flywheel.adapters.runners.contracts import (
     observation_promotion_missing_fields,
 )
 from ai_flywheel.adapters.runners.normalizers import empty_domain_signals
-from ai_flywheel.adapters.wiki.router import RoutingCandidates
+from ai_flywheel.plugins.wiki_schema.router import RoutingCandidates
 from ai_flywheel.core.privacy import SecretLeakError, sanitize_and_check_secrets
 from ai_flywheel.core.time_utils import compute_valid_until, shanghai_today_ymd
 from ai_flywheel.models import PlannedWrite, RetroItem, RuleRecord, SessionRecord

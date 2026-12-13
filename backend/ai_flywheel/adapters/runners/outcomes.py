@@ -40,7 +40,7 @@ from ai_flywheel.adapters.runners.normalizers import (
     sanitize_review_payload,
     sanitize_review_text,
 )
-from ai_flywheel.adapters.wiki.router import RoutingCandidates
+from ai_flywheel.plugins.wiki_schema.router import RoutingCandidates
 from ai_flywheel.core.privacy import find_secret_shape, has_private_tags, mask_credential_shapes
 from ai_flywheel.models import PlannedWrite
 

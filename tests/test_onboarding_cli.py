@@ -18,8 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from ai_flywheel.adapters.wiki.postflight import resolve_bash_executable, run_postflight
-from ai_flywheel.adapters.wiki.validator import WikiGateResult
+from ai_flywheel.plugins.wiki_schema.postflight import resolve_bash_executable, run_postflight
+from ai_flywheel.plugins.wiki_schema.validator import WikiGateResult
 from ai_flywheel.cli import main
 from ai_flywheel.config import FlywheelConfig, KnowledgeSinkConfig, load_config
 from ai_flywheel.core.doctor import run_doctor

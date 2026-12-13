@@ -13,9 +13,7 @@ import yaml
 
 from ai_flywheel.core.markdown_utils import split_frontmatter
 from ai_flywheel.models import SENSITIVE_CONFIG_PAGE_TYPE
-
-# The schema contract of a mounted Wiki: never read back through the document surface.
-SCHEMA_FILE_NAME = ".wiki-schema.md"
+from ai_flywheel.plugins.contracts import SCHEMA_FILE_NAME
 
 # Path segments no P04 write may touch (raw material, archives, process memory).
 FORBIDDEN_PATH_SEGMENTS = {"raw", "raw-原始素材", ".wiki-tmp", ".wiki-agent-memory"}

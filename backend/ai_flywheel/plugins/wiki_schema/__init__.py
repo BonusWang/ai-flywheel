@@ -12,8 +12,8 @@ Six collaborators, one contract:
 """
 from __future__ import annotations
 
-from ai_flywheel.adapters.wiki.gate import WikiGate
-from ai_flywheel.adapters.wiki.domain_pages import (
+from ai_flywheel.plugins.wiki_schema.gate import WikiGate
+from ai_flywheel.plugins.wiki_schema.domain_pages import (
     MergeResult,
     build_domain_page,
     is_single_table_name,
@@ -21,7 +21,7 @@ from ai_flywheel.adapters.wiki.domain_pages import (
     page_section_sketch,
     preserves_existing,
 )
-from ai_flywheel.adapters.wiki.postflight import (
+from ai_flywheel.plugins.wiki_schema.postflight import (
     _GIT_BASH_FALLBACKS,
     _WSL_BASH_MARKERS,
     _git_bash_candidates,
@@ -32,7 +32,7 @@ from ai_flywheel.adapters.wiki.postflight import (
     run_topic_lint,
     work_root_env,
 )
-from ai_flywheel.adapters.wiki.global_index import (
+from ai_flywheel.plugins.wiki_schema.global_index import (
     WIKI_INDEX_SIDE_EFFECT_KIND,
     WIKI_INDEX_TYPE,
     WikiIndexError,
@@ -40,7 +40,7 @@ from ai_flywheel.adapters.wiki.global_index import (
     approved_wiki_index_registration_matches,
     plan_wiki_index_registration,
 )
-from ai_flywheel.adapters.wiki.practice_index import (
+from ai_flywheel.plugins.wiki_schema.practice_index import (
     PRACTICE_INDEX_FILE,
     PRACTICE_INDEX_MARKER,
     PRACTICE_INDEX_TYPE,
@@ -50,7 +50,7 @@ from ai_flywheel.adapters.wiki.practice_index import (
     plan_practice_index_registration,
     practice_index_write_lock,
 )
-from ai_flywheel.adapters.wiki.router import (
+from ai_flywheel.plugins.wiki_schema.router import (
     CREATE_TARGET_EXISTS,
     DOMAIN_INVENTORY_LIMIT,
     ROUTE_DECLARED,
@@ -86,7 +86,7 @@ from ai_flywheel.adapters.wiki.router import (
     routable_page_types,
     select_practice_project,
 )
-from ai_flywheel.adapters.wiki.schema import (
+from ai_flywheel.plugins.wiki_schema.schema import (
     DEPOSIT_ROUTING_KEY,
     FORBIDDEN_PATH_SEGMENTS,
     REQUIRED_SCHEMA_BLOCKS,
@@ -97,7 +97,7 @@ from ai_flywheel.adapters.wiki.schema import (
     normalize_relative_path,
     split_frontmatter,
 )
-from ai_flywheel.adapters.wiki.t5_adapter import (
+from ai_flywheel.plugins.wiki_schema.t5_adapter import (
     _CARD_BODY_MAPPERS,
     _FRESHNESS_TIERS,
     _GENERIC_SUMMARY_RE,
@@ -115,7 +115,7 @@ from ai_flywheel.adapters.wiki.t5_adapter import (
     INCIDENT_KEPT_FIELDS,
     normalize_planned_document,
 )
-from ai_flywheel.adapters.wiki.validator import (
+from ai_flywheel.plugins.wiki_schema.validator import (
     ALLOWED_LOAD_POLICIES,
     MAX_DESCRIPTION_CHARS,
     MAX_TAGS,

@@ -14,22 +14,22 @@ from typing import Any
 
 import yaml
 
-from ai_flywheel.adapters.wiki.domain_pages import page_section_sketch
-from ai_flywheel.adapters.wiki.postflight import (
+from ai_flywheel.plugins.wiki_schema.domain_pages import page_section_sketch
+from ai_flywheel.plugins.wiki_schema.postflight import (
     resync_after_rollback,
     run_postflight,
     run_preflight,
     run_topic_lint,
 )
-from ai_flywheel.adapters.wiki.global_index import (
+from ai_flywheel.plugins.wiki_schema.global_index import (
     WikiIndexRegistration,
     plan_wiki_index_registration,
 )
-from ai_flywheel.adapters.wiki.practice_index import (
+from ai_flywheel.plugins.wiki_schema.practice_index import (
     PracticeIndexRegistration,
     plan_practice_index_registration,
 )
-from ai_flywheel.adapters.wiki.router import (
+from ai_flywheel.plugins.wiki_schema.router import (
     RouteContext,
     RouteDecision,
     RoutingCandidates,
@@ -42,14 +42,14 @@ from ai_flywheel.adapters.wiki.router import (
     evaluate_route,
     routable_page_types,
 )
-from ai_flywheel.adapters.wiki.schema import (
+from ai_flywheel.plugins.wiki_schema.schema import (
     SCHEMA_FILE_NAME,
     WikiGateError,
     WikiSchemaLoader,
     normalize_relative_path,
 )
-from ai_flywheel.adapters.wiki.t5_adapter import _CARD_BODY_MAPPERS, normalize_planned_document
-from ai_flywheel.adapters.wiki.validator import WikiGateResult, validate_document
+from ai_flywheel.plugins.wiki_schema.t5_adapter import _CARD_BODY_MAPPERS, normalize_planned_document
+from ai_flywheel.plugins.wiki_schema.validator import WikiGateResult, validate_document
 from ai_flywheel.config import FlywheelConfig, KnowledgeSinkConfig
 from ai_flywheel.models import INCIDENT_PAGE_TYPE, SENSITIVE_CONFIG_PAGE_TYPE, declares_private_page
 

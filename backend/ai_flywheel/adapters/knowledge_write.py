@@ -30,7 +30,7 @@ from ai_flywheel.adapters.knowledge_types import (
     KnowledgeWriteError,
     _PageChangedUnderMerge,
 )
-from ai_flywheel.adapters.wiki import (
+from ai_flywheel.plugins.wiki_schema import (
     PracticeIndexError,
     PracticeIndexRegistration,
     UPDATE_NO_NEW_CONTENT,
@@ -41,7 +41,7 @@ from ai_flywheel.adapters.wiki import (
     approved_wiki_index_registration_matches,
     practice_index_write_lock,
 )
-from ai_flywheel.adapters.wiki.validator import WikiGateResult
+from ai_flywheel.plugins.wiki_schema.validator import WikiGateResult
 from ai_flywheel.core.privacy import sanitize_and_check_secrets
 from ai_flywheel.core.time_utils import compute_valid_until, shanghai_today_ymd
 from ai_flywheel.storage.fs_store import file_sha256

@@ -16,7 +16,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
-from ai_flywheel.adapters.channels.feishu.card import (
+from ai_flywheel.plugins.feishu.card import (
     APPROVAL_MODE_LABEL,
     KIND_LABEL,
     is_sensitive,
@@ -25,7 +25,7 @@ from ai_flywheel.adapters.channels.feishu.card import (
     sanitize,
     with_notice,
 )
-from ai_flywheel.adapters.lark_cli import LarkCliRunner
+from ai_flywheel.plugins.feishu.lark_cli import LarkCliRunner
 from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.approval_channel import ApprovalBusyError
 from ai_flywheel.storage.db import FlywheelDB
@@ -423,7 +423,7 @@ class FeishuChannel:
             logger.exception("click handling failed")
 
     def _handle_click(self, event: dict[str, Any]) -> None:
-        from ai_flywheel.adapters.channels.feishu.check import event_card_id
+        from ai_flywheel.plugins.feishu.check import event_card_id
 
         card_id = event_card_id(event)
         if not card_id:

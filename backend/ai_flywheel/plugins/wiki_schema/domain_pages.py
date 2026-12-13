@@ -27,8 +27,8 @@ from typing import Any
 
 import yaml
 
-from ai_flywheel.adapters.wiki.schema import split_frontmatter
-from ai_flywheel.adapters.wiki.validator import _section_name
+from ai_flywheel.plugins.wiki_schema.schema import split_frontmatter
+from ai_flywheel.plugins.wiki_schema.validator import _section_name
 from ai_flywheel.core.markdown_utils import trim_blank_lines
 
 # The line the Wiki's templates prescribe for a section that has no content yet.

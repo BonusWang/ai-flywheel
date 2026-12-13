@@ -17,7 +17,7 @@ from ai_flywheel.adapters.runners.contracts import (
     concrete_check_items,
     observation_promotion_missing_fields,
 )
-from ai_flywheel.adapters.wiki import (
+from ai_flywheel.plugins.wiki_schema import (
     UPDATE_NO_NEW_CONTENT,
     WIKI_INDEX_SIDE_EFFECT_KIND,
     approved_registration_matches,

@@ -198,7 +198,7 @@ def test_the_gate_judges_dates_against_the_shanghai_day(monkeypatch, tmp_path: P
     gate = rt.knowledge.wiki_gate
     # The Shanghai day is what the gate compares against; the host date may be a day behind.
     monkeypatch.setattr(
-        "ai_flywheel.adapters.wiki.validator.shanghai_today_ymd", lambda: "2026-03-10"
+        "ai_flywheel.plugins.wiki_schema.validator.shanghai_today_ymd", lambda: "2026-03-10"
     )
 
     def _note(created: str) -> str:

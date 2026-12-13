@@ -11,7 +11,7 @@ from typing import Iterator
 
 import yaml
 
-from ai_flywheel.adapters.wiki.schema import split_frontmatter
+from ai_flywheel.plugins.wiki_schema.schema import split_frontmatter
 from ai_flywheel.core.time_utils import compute_valid_until, shanghai_today_ymd
 from ai_flywheel.storage.fs_store import text_sha256
 

@@ -17,8 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from ai_flywheel.adapters.channels.feishu.card import callback_button, render_message_card
-from ai_flywheel.adapters.lark_cli import LarkCliRunner
+from ai_flywheel.plugins.feishu.card import callback_button, render_message_card
+from ai_flywheel.plugins.feishu.lark_cli import LarkCliRunner
 from ai_flywheel.config import FlywheelConfig
 
 CHECK_SETTING_KEY = "feishu_check"

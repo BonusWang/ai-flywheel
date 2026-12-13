@@ -33,7 +33,7 @@ from ai_flywheel.adapters.runners.prompts import (
     p03_has_writable_input,
 )
 from ai_flywheel.adapters.runners.normalizers import normalize_rule_evaluations
-from ai_flywheel.adapters.wiki import (
+from ai_flywheel.plugins.wiki_schema import (
     ROUTE_DECLARED,
     ROUTE_EVIDENCE,
 )

@@ -30,7 +30,7 @@ import pytest
 
 from ai_flywheel.adapters.runners import OpenAICompatibleRunner, _build_p03_prompt
 from ai_flywheel.adapters.runners.prompts import P02_APPENDED_BRIEF_HEADER, P02_BRIEF_MARKER
-from ai_flywheel.adapters.wiki.router import RouteDecision
+from ai_flywheel.plugins.wiki_schema.router import RouteDecision
 from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.orchestrator import WorkflowOrchestrator
 from ai_flywheel.core.pipeline.helpers import (

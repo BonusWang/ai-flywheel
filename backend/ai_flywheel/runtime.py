@@ -115,10 +115,10 @@ class FlywheelRuntime:
         fcfg = self.cfg.delivery.feishu_cli
         if not (fcfg.enabled and fcfg.identity == "bot" and fcfg.user_id):
             return
-        from ai_flywheel.adapters.channels.feishu.channel import FeishuChannel
-        from ai_flywheel.adapters.channels.feishu.check import FeishuCheckService
-        from ai_flywheel.adapters.channels.feishu.listen import FeishuClickListener
-        from ai_flywheel.adapters.lark_cli import LarkCliRunner
+        from ai_flywheel.plugins.feishu.channel import FeishuChannel
+        from ai_flywheel.plugins.feishu.check import FeishuCheckService
+        from ai_flywheel.plugins.feishu.lark_cli import LarkCliRunner
+        from ai_flywheel.plugins.feishu.listen import FeishuClickListener
         from ai_flywheel.storage.outbox import OutboxDB
 
         runner = LarkCliRunner(fcfg.command, fcfg.command_args, identity=fcfg.identity)

@@ -1,6 +1,6 @@
 """Routing data models, reason vocabularies, and contract schema projections.
 
-Extracted from :mod:`ai_flywheel.adapters.wiki.router` so the data contracts
+Extracted from :mod:`ai_flywheel.plugins.wiki_schema.router` so the data contracts
 (``IncidentRouting``, ``DepositRouting``, ``RoutingCandidates``,
 ``RouteDecision``, ``RouteContext``) evolve independently of the evidence and
 verdict evaluation logic.
@@ -11,13 +11,13 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from ai_flywheel.adapters.wiki.schema import (
+from ai_flywheel.plugins.wiki_schema.schema import (
     DEPOSIT_ROUTING_KEY,
     FORBIDDEN_PATH_SEGMENTS,
     _mapping,
     deposit_routing_rules,
 )
-from ai_flywheel.adapters.wiki.t5_adapter import INCIDENT_SECTIONS
+from ai_flywheel.plugins.wiki_schema.t5_adapter import INCIDENT_SECTIONS
 from ai_flywheel.config import KnowledgeSinkConfig
 from ai_flywheel.models import INCIDENT_DIRECTORY_MARKER, INCIDENT_PAGE_TYPE
 

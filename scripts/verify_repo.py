@@ -8,12 +8,15 @@ Four checks, one command, one exit code:
    hooks, and no duplicated CHANGELOG heading inside a release section.
 2. **openspec** — `openspec validate --all --strict`.
 3. **pytest** — the whole test suite, with the interpreter that runs this script.
+   The whole suite includes `tests/plugins` (the Wiki-contract and Feishu suites);
+   `--core-only` leaves that directory out.
 4. **frontend** — `npm run build` (only with `--frontend`).
 
 Usage::
 
-    python scripts/verify_repo.py            # hygiene + openspec + pytest
-    python scripts/verify_repo.py --frontend # ... and the frontend build
+    python scripts/verify_repo.py              # hygiene + openspec + pytest (plugins included)
+    python scripts/verify_repo.py --core-only  # ... with tests/plugins left out
+    python scripts/verify_repo.py --frontend   # ... and the frontend build
 
 The script exits non-zero as soon as any check it ran failed. It never fixes
 anything: a failing check is a report, not a repair.
@@ -386,10 +389,23 @@ def check_openspec() -> CheckResult:
     return CheckResult("openspec", False, f"exit code {proc.returncode}", output.strip().splitlines()[-25:])
 
 
-def check_pytest() -> CheckResult:
-    """The whole test suite, with the interpreter that runs this script."""
+#: The directory that holds the plugin suites (the Wiki contract and Feishu). It is part of the
+#: default run; `--core-only` is for a contributor who works on the kernel alone.
+PLUGIN_TEST_DIR = "tests/plugins"
+
+
+def pytest_command(*, core_only: bool = False) -> list[str]:
+    """The pytest invocation: the whole suite, or the kernel's tests without the plugin suites."""
+    command = [sys.executable, "-m", "pytest", "tests"]
+    if core_only:
+        command.append(f"--ignore={PLUGIN_TEST_DIR}")
+    return [*command, "-q"]
+
+
+def check_pytest(*, core_only: bool = False) -> CheckResult:
+    """The test suite, with the interpreter that runs this script."""
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "tests", "-q"],
+        pytest_command(core_only=core_only),
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
@@ -398,10 +414,11 @@ def check_pytest() -> CheckResult:
     )
     output = (proc.stdout or "") + (proc.stderr or "")
     tail = [line for line in output.strip().splitlines() if line.strip()][-25:]
+    name = "pytest (core-only)" if core_only else "pytest"
     if proc.returncode == 0:
         summary = next((line for line in reversed(output.splitlines()) if "passed" in line), "all tests passed")
-        return CheckResult("pytest", True, summary.strip())
-    return CheckResult("pytest", False, f"exit code {proc.returncode}", tail)
+        return CheckResult(name, True, summary.strip())
+    return CheckResult(name, False, f"exit code {proc.returncode}", tail)
 
 
 def check_frontend() -> CheckResult:
@@ -422,13 +439,18 @@ def check_frontend() -> CheckResult:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Verify the AI Flywheel repository in one shot.")
     parser.add_argument("--frontend", action="store_true", help="also run the frontend build")
+    parser.add_argument(
+        "--core-only",
+        action="store_true",
+        help=f"run the kernel's tests only ({PLUGIN_TEST_DIR} is left out)",
+    )
     args = parser.parse_args(argv)
 
-    results = [check_hygiene(), check_openspec(), check_pytest()]
+    results = [check_hygiene(), check_openspec(), check_pytest(core_only=args.core_only)]
     if args.frontend:
         results.append(check_frontend())
 
-    print("AI Flywheel · repository verification")
+    print("AI Flywheel · repository verification" + (" · core-only" if args.core_only else ""))
     print("=" * 60)
     for result in results:
         print(result.render())

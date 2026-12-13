@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ai_flywheel.plugins.contracts import PluginCliUnavailableError
+
 MIN_LARK_CLI_VERSION = (1, 0, 64)
 
 _LARK_ENV = {
@@ -22,7 +24,7 @@ _LARK_ENV = {
 }
 
 
-class LarkCliUnavailableError(RuntimeError):
+class LarkCliUnavailableError(PluginCliUnavailableError):
     """The configured lark-cli command cannot be resolved to a safe invocation."""
 
 

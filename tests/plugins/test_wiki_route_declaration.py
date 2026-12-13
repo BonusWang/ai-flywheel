@@ -40,7 +40,7 @@ from ai_flywheel.adapters.runners import (
     _plan_from_runner_output,
     empty_domain_signals,
 )
-from ai_flywheel.adapters.wiki import (
+from ai_flywheel.plugins.wiki_schema import (
     CREATE_TARGET_EXISTS,
     DOMAIN_INVENTORY_LIMIT,
     ROUTE_DECLARED,
@@ -64,8 +64,8 @@ from ai_flywheel.adapters.wiki import (
     resolve_bash_executable,
     split_frontmatter,
 )
-from ai_flywheel.adapters.wiki.router import INCIDENT_FILE_NAME_RE, IncidentRouting
-from ai_flywheel.adapters.wiki.t5_adapter import INCIDENT_EMPTY_SECTION, INCIDENT_SECTIONS, build_incident_card
+from ai_flywheel.plugins.wiki_schema.router import INCIDENT_FILE_NAME_RE, IncidentRouting
+from ai_flywheel.plugins.wiki_schema.t5_adapter import INCIDENT_EMPTY_SECTION, INCIDENT_SECTIONS, build_incident_card
 from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core import orchestrator
 from ai_flywheel.core.time_utils import shanghai_today_ymd
@@ -1238,7 +1238,7 @@ def test_p04_fails_closed_when_the_approved_index_disappears_before_write(
 # every test above and keeps its behaviour unchanged.
 
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 PROJECTS = "wiki-知识库/projects-项目"

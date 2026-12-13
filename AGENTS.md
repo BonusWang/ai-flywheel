@@ -6,8 +6,11 @@
 
 A **local-first, evidence-driven AI collaboration flywheel**. AI clients (Claude Code, Codex,
 Claude Desktop, Antigravity, …) talk to it over **MCP**; a thin forwarding hook serves clients that
-cannot. A fixed **P00–P07** pipeline turns conversations into knowledge, and a **5+1** console shows
-batches, automations, rules and audit. Policies sit in `profile/`; the knowledge sink is pluggable.
+cannot. A fixed **P00–P07** pipeline turns conversations into knowledge, and a **4-space desktop
+console** (`Inbox` / `Runs` / `Governance` / `System`) shows approvals, runs, rules, policies and
+audit. Bundled policies sit in `profile/`, local overrides live as pure YAML in `data/policies/*.yaml`,
+optional Wiki-schema and Feishu integrations live isolated under `plugins/`, and the knowledge sink is
+pluggable.
 
 | Layer | Owns | Never owns |
 |---|---|---|
@@ -26,17 +29,22 @@ React 19 + TypeScript + Vite. Version: `ai_flywheel.__version__` only.
 ## 2. Package map & single sources of truth
 
 **Dependency direction:** `app.py` / `cli.py` / `mcp_server.py` → `runtime.py` → `core/` →
-`adapters/` → `storage/`. Adapters never import the app layer; the core never imports an adapter's
-transport.
+`adapters/` → `plugins/` → `storage/` → leaf primitives (`models`, `config`, `core/time_utils`,
+`core/privacy`, `core/markdown_utils`, `core/approval_channel`, `plugins/contracts`). Adapters and
+plugins never import the app layer; `storage/` never imports `plugins/`; `core/` never imports
+`plugins/feishu/` (decoupled via `core/approval_channel.ApprovalChannel`); concrete plugins are
+imported only at explicit assembly points (`runtime.py`, `adapters/delivery.py`,
+`adapters/knowledge*.py`, `adapters/runners/*`, `core/pipeline/*`).
 
 | Path | Owns |
 |---|---|
-| `backend/ai_flywheel/` | Entry points & assembly: `app.py` (lifespan daemons, MCP mount, CORS, SSE, SPA hosting), `routes/` (`overview`, `governance`, `runs`, `automations`), `mcp_server.py` (7 tools, 4 resources), `cli.py`, `config.py`, `models.py`, `runtime.py` (dependency container) |
-| `core/` | Domain engine: `pipeline/` (P00–P07 state machine; `orchestrator.py` is its compatibility facade and monkeypatch seam), `queue_service` + `queue_{compaction,reconcile,hand_distilled,archive_ingress,explicit,lifecycle}`, `governance`, `automation`, `activation`, `triage`, `dream`, `core_card`, `doctor`, `onboarding`, `approval_channel`, `privacy`, `receipts`, `time_utils` |
-| `adapters/` | `channels/` (`feishu/`, vendor-neutral `webhook.py`), `runners/` (CLI & OpenAI-compatible clients, prompts, normalizers, outcomes), `wiki/` (`.wiki-schema.md` contract, router, gate, postflight, index/domain page helpers), `knowledge.py` (facade over `knowledge_{types,fs,index,write}`), `skills.py` (append-only), `sessions.py` / `transcripts.py`, `lark_cli.py` / `delivery.py` |
+| `backend/ai_flywheel/` | Entry points & assembly: `app.py` (lifespan daemons, MCP mount, CORS, SSE, SPA hosting), `routes/` (`overview`, `governance`, `runs`, `automations`), `mcp_server.py` (7 tools, 4 resources), `cli.py` (`serve`, `run`, `doctor`, `config explain`, `audit-rules`, `init-client`, `hook-forward`, `feishu-check`), `config.py`, `models.py`, `runtime.py` (dependency container) |
+| `core/` | Domain engine: `pipeline/` (P00–P07 state machine; `orchestrator.py` is its compatibility facade and monkeypatch seam), `queue_service` + `queue_{compaction,reconcile,hand_distilled,archive_ingress,explicit,lifecycle}`, `governance`, `automation`, `activation`, `policies` (3-tier YAML merge with local overrides in `data/policies/*.yaml`), `triage`, `dream` (high-order rule audit, 15 active-rule cap, `parked` blind-test auto-pruning), `core_card`, `doctor`, `onboarding`, `approval_channel`, `privacy`, `receipts`, `time_utils` |
+| `adapters/` | Core adapters: `channels/webhook.py` (vendor-neutral sanitized Webhook), `runners/` (CLI & OpenAI-compatible clients with prefix-cache prompt split and `json_mode`, prompts, normalizers, outcomes), `knowledge.py` (facade over `knowledge_{types,fs,index,write}` with incremental FTS5 sync), `skills.py` (append-only), `sessions.py` / `transcripts.py`, `delivery.py` |
+| `plugins/` | Physically isolated optional plugins: `contracts.py` (leaf boundary constants & errors), `wiki_schema/` (`.wiki-schema.md` contract, router, gate, postflight, index/domain page helpers), `feishu/` (`card`, `channel`, `check`, `listen`, `lark_cli`) |
 | `storage/` | `db/` (SQLite v4 split per repository: `workflow`, `session`, `rule`, `knowledge`, `asset`, `audit`, `dict`, `queue`), `fs_store` (immutable receipts), `outbox`, `clock`, `seed` |
-| `frontend/src/` | Console: `pages/` (Home, Workflows — Queue Inventory + Pipeline tabs, Automations, Rules, Connect, About), `components/`, `api.ts`, `types.ts`, `lib/labels.ts`, `lib/errors.ts` |
-| `profile/` · `docs/` · `openspec/` · `tests/` · `scripts/` | Policies & branding · `architecture.svg`, authoritative `schema.sql`, `data-model.md` · spec baseline & changes · pytest (`test_arch_invariants.py` pins cross-layer contracts) · `verify_repo.py` |
+| `frontend/src/` | Desktop-only OLED Dark 4-space console: `pages/` (`InboxPage`, `RunsPage` — Queue Inventory + Pipeline + Schedule, `RulesRetroPage` — Rules + Assets + Single-Layer YAML Policy Editor, `ConnectPolicyPage` — System / Connect / Storage / Sandbox), `components/`, `api.ts`, `types.ts`, `lib/{labels,errors,yamlLite,lineDiff,policyPreview}.ts` |
+| `profile/` · `docs/` · `openspec/` · `tests/` · `scripts/` | Bundled default policies & branding · `architecture.svg`, authoritative `schema.sql`, `data-model.md` · spec baseline & changes · pytest (`tests/test_arch_invariants.py` pins cross-layer & plugin AST contracts; `tests/plugins/` holds Wiki-schema & Feishu suites) · `verify_repo.py` |
 
 **Single sources of truth**
 
@@ -45,7 +53,9 @@ transport.
 | What version is this? | `ai_flywheel.__version__` — portal, `/health`, `/llms.txt` and MCP all read it there |
 | Which runner will a batch use? | `adapters/runners/clients.py` → `resolve_runner_mode(cfg)` (`api:<model>` / `cli` / `dry_run`) |
 | Is this write sensitive? | `models.is_sensitive_write()` — portal, approval gate and Feishu card all call it |
-| What does the mounted wiki allow? | `adapters/wiki/schema.py` → `WikiSchemaLoader` (`.wiki-schema.md`, cached per file revision) |
+| What does the mounted wiki allow? | `plugins/wiki_schema/schema.py` → `WikiSchemaLoader` (`.wiki-schema.md`, cached per file revision; filename constant in `plugins/contracts.py`) |
+| Where do local policy overrides live? | `data/policies/*.yaml` (3-tier pure-file merge in `core/policies.py`: bundled `profile/policies/` → read-only `profile.override_dir` → local `data/policies/`) |
+| How are high-order rules governed? | `config.py` (`governance.max_active_rules = 15`, `park_after_days`, `park_retire_days`), `models.py` (`why`, `apply_when`, `RuleStatus.PARKED`), `core/dream.py` (`audit_rules_readonly`) |
 | What date is "today"? | `core/time_utils.py` — every product-facing date is a Shanghai date, never a host date |
 | What counts as a secret? | `core/privacy.py` → `SECRET_PATTERNS` — one set shared by write gate, receipt store and card renderer |
 | What does the run look like? | `workflow_runs` plus `workflow_nodes`, `planned_writes`, `run_sessions`, `decision_cards` — portal, API and MCP read the same projection |
@@ -95,8 +105,9 @@ Spec-driven flow: **Explore → Propose → Apply → Verify → Archive**.
 - **Archiving is a human decision**, after Verify passed *and* real-run evidence exists. **Why:** a change that lives only in a chat or a commit cannot be reviewed, replayed or audited.
 
 **Hot-file discipline.** `core/pipeline/*`, `core/queue_*`, `adapters/knowledge_*`,
-`adapters/channels/feishu/*`, `adapters/runners/*` and `storage/db/*` are hot files: several people
-and agents edit them. **Serialize the edits** — land one change, archive it, then start the next.
+`adapters/runners/*`, `plugins/wiki_schema/*`, `plugins/feishu/*` and `storage/db/*` are hot files:
+several people and agents edit them. **Serialize the edits** — land one change, archive it, then start
+the next.
 **Why:** concurrent edits to the same state machine or write path create conflicts no test can
 resolve, and an unarchived change leaves the next author guessing which contract is live.
 
@@ -116,7 +127,8 @@ undocumented key, an unredacted secret. The checklist turns those silent failure
 ## 5. Verification & evidence grades
 
 ```bash
-python scripts/verify_repo.py              # hygiene → openspec → pytest
+python scripts/verify_repo.py              # hygiene → openspec → full pytest (including tests/plugins)
+python scripts/verify_repo.py --core-only  # hygiene → openspec → kernel pytest (skips tests/plugins)
 python scripts/verify_repo.py --frontend   # ... and the frontend build
 pytest tests -q
 openspec validate --all --strict

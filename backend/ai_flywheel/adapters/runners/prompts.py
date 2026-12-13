@@ -12,7 +12,7 @@ from typing import Any
 
 from ai_flywheel.adapters.runners.contracts import P02_MAX_SESSIONS
 from ai_flywheel.adapters.skills import inspect_skill_at
-from ai_flywheel.adapters.wiki.router import RoutingCandidates
+from ai_flywheel.plugins.wiki_schema.router import RoutingCandidates
 from ai_flywheel.core.privacy import mask_credential_shapes, redact_structured_brief, strip_private_tags
 from ai_flywheel.core.time_utils import shanghai_today_ymd
 from ai_flywheel.models import RetroItem, RuleRecord, SessionRecord

@@ -15,6 +15,9 @@
 5. **Windows 契约**：反斜杠工作区路径要切干净，写出的文档必须是 LF。
 6. **流水线副作用与缓存**：被拒绝的批次不留下错题与分歧，不可解析的模型回复不写缓存。
 
+第 8、9 节是结构与依赖不变量：分层方向、零循环依赖，以及 `plugins/` 的三条隔离硬门禁
+（storage 禁引 plugins、core 禁引 plugins.feishu、具体插件仅装配点可引）。
+
 所有样例数据都是虚构的。
 """
 from __future__ import annotations
@@ -44,11 +47,11 @@ from ai_flywheel.adapters.runners import (
     OpenAICompatibleRunner,
     _plan_from_items,
 )
-from ai_flywheel.adapters.wiki import _workspace_segments
-from ai_flywheel.adapters.wiki.router import RouteDecision
+from ai_flywheel.plugins.wiki_schema import _workspace_segments
+from ai_flywheel.plugins.wiki_schema.router import RouteDecision
 from ai_flywheel.app import create_app
 from ai_flywheel.config import ApiRunnerConfig, FlywheelConfig
-from ai_flywheel.adapters.channels.feishu.card import is_sensitive
+from ai_flywheel.plugins.feishu.card import is_sensitive
 from ai_flywheel.core.orchestrator import NODE_TEMPLATES, WorkflowOrchestrator
 from ai_flywheel.core.pipeline.helpers import apply_route_decision
 from ai_flywheel.models import (
@@ -62,6 +65,7 @@ from ai_flywheel.models import (
     is_incident_write,
     is_sensitive_write,
 )
+from ai_flywheel.plugins.contracts import PLUGIN_NAMES
 from ai_flywheel.runtime import FlywheelRuntime
 from ai_flywheel.storage.db import FlywheelDB
 
@@ -914,12 +918,17 @@ _SHARED_LEAF_PRIMITIVES = frozenset(
         "ai_flywheel.core.privacy",
         "ai_flywheel.core.markdown_utils",
         "ai_flywheel.core.approval_channel",
+        "ai_flywheel.plugins",
+        "ai_flywheel.plugins.contracts",
     }
 )
 
 _DEPRECATED_SHIM_MODULES = frozenset(
     {
         "ai_flywheel.adapters.wiki_gate",
+        "ai_flywheel.adapters.wiki",
+        "ai_flywheel.adapters.channels.feishu",
+        "ai_flywheel.adapters.lark_cli",
         "ai_flywheel.core.feishu_card",
         "ai_flywheel.core.feishu_channel",
         "ai_flywheel.core.feishu_listen",
@@ -980,9 +989,8 @@ def _backend_runtime_import_graph() -> dict[str, set[str]]:
     return edges
 
 
-def test_no_runtime_circular_imports_in_backend():
-    """后端运行时模块依赖图必须是有向无环图（DAG），禁止引入循环依赖。"""
-    edges = _backend_runtime_import_graph()
+def _runtime_cycles(edges: dict[str, set[str]]) -> list[list[str]]:
+    """Every strongly connected component of more than one module, each sorted."""
     idx = 0
     indices: dict[str, int] = {}
     low: dict[str, int] = {}
@@ -1017,23 +1025,47 @@ def test_no_runtime_circular_imports_in_backend():
         if node not in indices:
             _strongconnect(node)
 
+    return cycles
+
+
+def test_no_runtime_circular_imports_in_backend():
+    """后端运行时模块依赖图必须是有向无环图（DAG），禁止引入循环依赖。"""
+    cycles = _runtime_cycles(_backend_runtime_import_graph())
     assert cycles == [], f"Runtime circular imports detected: {cycles}"
 
 
+def test_the_cycle_guard_catches_a_plugin_boundary_cycle():
+    """阳性对照：`plugins.contracts` 一旦回引具体插件就成环，环检测必须真的报出来。"""
+    cycle = _runtime_cycles(
+        {
+            "ai_flywheel.plugins.feishu.lark_cli": {"ai_flywheel.plugins.contracts"},
+            "ai_flywheel.plugins.contracts": {"ai_flywheel.plugins.feishu.lark_cli"},
+            "ai_flywheel.core.doctor": {"ai_flywheel.plugins.contracts"},
+        }
+    )
+    assert cycle == [["ai_flywheel.plugins.contracts", "ai_flywheel.plugins.feishu.lark_cli"]]
+
+
 def test_no_production_code_imports_legacy_shims():
-    """已清理的 5 个历史兼容壳不得回流到代码库，且任何后端或测试代码不得再引用它们。"""
+    """已清理的历史兼容壳与旧插件路径不得回流到代码库，且任何后端或测试代码不得再引用它们。"""
     import ast
 
     backend_root = REPO_ROOT / "backend" / "ai_flywheel"
     expected_gone = (
         backend_root / "adapters" / "wiki_gate.py",
+        backend_root / "adapters" / "wiki",
+        backend_root / "adapters" / "channels" / "feishu",
+        backend_root / "adapters" / "lark_cli.py",
         backend_root / "core" / "feishu_card.py",
         backend_root / "core" / "feishu_channel.py",
         backend_root / "core" / "feishu_listen.py",
         backend_root / "core" / "feishu_check.py",
     )
     surviving = [p.relative_to(REPO_ROOT).as_posix() for p in expected_gone if p.exists()]
-    assert surviving == [], f"Deleted legacy shim file(s) reappeared: {surviving}"
+    assert surviving == [], f"Deleted legacy shim / migrated plugin path(s) reappeared: {surviving}"
+
+    def _matches_deprecated(mod_name: str) -> bool:
+        return any(mod_name == dep or mod_name.startswith(dep + ".") for dep in _DEPRECATED_SHIM_MODULES)
 
     offenders: list[str] = []
     for root_dir in (backend_root, REPO_ROOT / "tests"):
@@ -1043,20 +1075,20 @@ def test_no_production_code_imports_legacy_shims():
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
-                        if alias.name in _DEPRECATED_SHIM_MODULES:
+                        if _matches_deprecated(alias.name):
                             offenders.append(f"{rel} -> {alias.name}")
                 elif isinstance(node, ast.ImportFrom) and node.module:
-                    if node.module in _DEPRECATED_SHIM_MODULES:
+                    if _matches_deprecated(node.module):
                         offenders.append(f"{rel} -> {node.module}")
                     for alias in node.names:
                         cand = f"{node.module}.{alias.name}"
-                        if cand in _DEPRECATED_SHIM_MODULES:
+                        if _matches_deprecated(cand):
                             offenders.append(f"{rel} -> {cand}")
-    assert offenders == [], f"Legacy shim import(s) found: {offenders}"
+    assert offenders == [], f"Legacy shim / migrated plugin import(s) found: {offenders}"
 
 
 def test_shared_leaf_primitives_have_no_upward_dependencies():
-    """共享叶子原语（models/config/time_utils/privacy/markdown_utils/approval_channel）不得向上依赖。"""
+    """共享叶子原语（models/config/time_utils/privacy/markdown_utils/approval_channel/plugins.contracts）不得向上依赖。"""
     edges = _backend_runtime_import_graph()
     allowed = _SHARED_LEAF_PRIMITIVES | {"ai_flywheel"}
     offenders: list[str] = []
@@ -1067,22 +1099,23 @@ def test_shared_leaf_primitives_have_no_upward_dependencies():
     assert offenders == [], f"Shared leaf primitive has upward dependency: {offenders}"
 
 
-def test_backend_respects_layered_dependency_direction():
-    """依赖方向必须服从 entry -> runtime -> core -> adapters -> storage -> leaf primitives。"""
-    edges = _backend_runtime_import_graph()
-    rank = {"entry": 5, "runtime": 4, "core": 3, "adapters": 2, "storage": 1, "leaf": 0}
+_LAYER_RANK = {"entry": 6, "runtime": 5, "core": 4, "adapters": 3, "plugins": 2, "storage": 1, "leaf": 0}
 
-    def _layer(mod: str) -> str:
-        if mod == "ai_flywheel" or mod in _SHARED_LEAF_PRIMITIVES:
-            return "leaf"
-        parts = mod.split(".")
-        top = parts[1] if len(parts) > 1 else ""
-        if top in {"app", "cli", "mcp_server", "routes"}:
-            return "entry"
-        if top in {"runtime", "core", "adapters", "storage"}:
-            return top
+
+def _layer(mod: str) -> str:
+    if mod == "ai_flywheel" or mod in _SHARED_LEAF_PRIMITIVES:
         return "leaf"
+    parts = mod.split(".")
+    top = parts[1] if len(parts) > 1 else ""
+    if top in {"app", "cli", "mcp_server", "routes"}:
+        return "entry"
+    if top in {"runtime", "core", "adapters", "plugins", "storage"}:
+        return top
+    return "leaf"
 
+
+def _layer_direction_violations(edges: dict[str, set[str]]) -> list[str]:
+    """Every edge that points up the layer order instead of down."""
     violations: list[str] = []
     for src, targets in sorted(edges.items()):
         if src in _DEPRECATED_SHIM_MODULES:
@@ -1092,9 +1125,232 @@ def test_backend_respects_layered_dependency_direction():
             tl = _layer(target)
             if tl == "leaf" or sl == "leaf":
                 continue
-            if rank[sl] < rank[tl] and (src, target) not in _KNOWN_LAYER_EXCEPTIONS:
+            if _LAYER_RANK[sl] < _LAYER_RANK[tl] and (src, target) not in _KNOWN_LAYER_EXCEPTIONS:
                 violations.append(f"[{sl}->{tl}] {src} -> {target}")
+    return violations
+
+
+def test_backend_respects_layered_dependency_direction():
+    """依赖方向必须服从 entry -> runtime -> core -> adapters -> plugins -> storage -> leaf primitives。
+
+    插件（``plugins/``）与内核适配层并列但更靠下：插件只能向下依赖 storage 与共享叶子原语，
+    内核只在显式装配点（见 ``_plugin_isolation_violations``）依赖插件。
+    """
+    violations = _layer_direction_violations(_backend_runtime_import_graph())
     assert violations == [], f"New layer dependency violations: {violations}"
+
+
+def test_the_layer_guard_places_plugins_below_the_kernel_adapters():
+    """阳性对照：插件回引内核适配层或领域引擎必须被报出；向下依赖与装配边放行。"""
+    synthetic = {
+        "ai_flywheel.plugins.feishu.channel": {
+            "ai_flywheel.adapters.delivery",  # a plugin must not depend on a kernel adapter
+            "ai_flywheel.core.governance",  # nor on a domain engine
+            "ai_flywheel.storage.db",  # allowed: a plugin persists through the store
+            "ai_flywheel.core.privacy",  # allowed: a shared leaf primitive
+        },
+        "ai_flywheel.plugins.wiki_schema.gate": {"ai_flywheel.storage.fs_store"},
+        "ai_flywheel.core.pipeline.helpers": {"ai_flywheel.plugins.wiki_schema"},  # assembly: downward
+        "ai_flywheel.adapters.knowledge": {"ai_flywheel.plugins.wiki_schema"},
+        "ai_flywheel.storage.db.rule_repo": {"ai_flywheel.plugins.contracts"},  # a leaf here; the plugin guard reports it
+    }
+    assert _layer_direction_violations(synthetic) == [
+        "[plugins->adapters] ai_flywheel.plugins.feishu.channel -> ai_flywheel.adapters.delivery",
+        "[plugins->core] ai_flywheel.plugins.feishu.channel -> ai_flywheel.core.governance",
+    ]
+
+
+def _is_module_or_child(mod: str, prefix: str) -> bool:
+    return mod == prefix or mod.startswith(prefix + ".")
+
+
+def _is_plugin_assembly_point(mod: str) -> bool:
+    """The only kernel modules that may import a concrete plugin.
+
+    ``runtime.py`` and ``adapters/delivery.py`` assemble the Feishu channel; the
+    knowledge adapters, the runners and the pipeline use the Wiki contract. Anything
+    else in the kernel takes what it needs from ``plugins.contracts``.
+    """
+    if mod in {"ai_flywheel.runtime", "ai_flywheel.adapters.delivery"}:
+        return True
+    if mod == "ai_flywheel.adapters.knowledge" or mod.startswith("ai_flywheel.adapters.knowledge_"):
+        return True
+    return _is_module_or_child(mod, "ai_flywheel.adapters.runners") or _is_module_or_child(
+        mod, "ai_flywheel.core.pipeline"
+    )
+
+
+#: Every concrete plugin, as the dotted package the import graph names.
+_CONCRETE_PLUGINS: tuple[str, ...] = tuple(f"ai_flywheel.plugins.{name}" for name in PLUGIN_NAMES)
+
+
+def _plugin_isolation_violations(edges: dict[str, set[str]]) -> list[str]:
+    """Every import that crosses the plugin boundary where it must not.
+
+    1. ``storage/`` never imports ``plugins/`` — not even ``plugins.contracts``.
+    2. ``core/`` never imports ``plugins.feishu``: the orchestrator and the runtime
+       know the channel only as ``core.approval_channel.ApprovalChannel``.
+    3. A concrete plugin (``plugins.wiki_schema`` / ``plugins.feishu``) is imported
+       only by its own modules or by an assembly point (``_is_plugin_assembly_point``).
+    """
+    violations: list[str] = []
+    for src, targets in sorted(edges.items()):
+        for target in sorted(targets):
+            if _is_module_or_child(src, "ai_flywheel.storage") and _is_module_or_child(
+                target, "ai_flywheel.plugins"
+            ):
+                violations.append(f"[storage->plugins] {src} -> {target}")
+                continue
+            if _is_module_or_child(src, "ai_flywheel.core") and _is_module_or_child(
+                target, "ai_flywheel.plugins.feishu"
+            ):
+                violations.append(f"[core->plugins.feishu] {src} -> {target}")
+                continue
+            for plugin in _CONCRETE_PLUGINS:
+                if not _is_module_or_child(target, plugin):
+                    continue
+                if _is_module_or_child(src, plugin) or _is_plugin_assembly_point(src):
+                    continue
+                violations.append(f"[kernel->plugins] {src} -> {target}")
+    return violations
+
+
+def test_the_kernel_reaches_the_plugins_only_through_the_assembly_points():
+    """插件隔离硬门禁：storage 禁引 plugins、core 禁引 plugins.feishu、具体插件仅装配点可引。"""
+    edges = _backend_runtime_import_graph()
+    # The scan must have walked every plugin file: one graph node per plugin module,
+    # and a plugin directory that went missing fails here instead of scanning nothing.
+    plugins_root = REPO_ROOT / "backend" / "ai_flywheel" / "plugins"
+    for plugin in _CONCRETE_PLUGINS:
+        name = plugin.rsplit(".", 1)[-1]
+        files = sorted((plugins_root / name).glob("*.py"))
+        assert files, f"the {name} plugin directory is missing or holds no module"
+        scanned = {mod for mod in edges if _is_module_or_child(mod, plugin)}
+        assert len(scanned) == len(files), (name, sorted(scanned), [f.name for f in files])
+    assert {
+        "ai_flywheel.plugins.contracts",
+        "ai_flywheel.core.doctor",
+        "ai_flywheel.runtime",
+        "ai_flywheel.storage.db",
+    } <= set(edges)
+
+    violations = _plugin_isolation_violations(edges)
+    assert violations == [], f"Plugin isolation violations: {violations}"
+
+    # Scan evidence: the real graph does carry kernel -> plugin edges for the guard to judge,
+    # so the empty result above is a verdict and not an empty scan.
+    importers = {
+        src
+        for src, targets in edges.items()
+        if not _is_module_or_child(src, "ai_flywheel.plugins")
+        and any(_is_module_or_child(t, plugin) for t in targets for plugin in _CONCRETE_PLUGINS)
+    }
+    assert {"ai_flywheel.runtime", "ai_flywheel.adapters.delivery", "ai_flywheel.core.pipeline.helpers"} <= importers
+    # Rule 2 is not vacuous either: the kernel does assemble the Wiki plugin from `core/`.
+    assert any(_is_module_or_child(src, "ai_flywheel.core") for src in importers)
+
+
+def test_the_plugin_guard_catches_each_forbidden_edge():
+    """阳性对照：三类违规边逐条必须被报出，装配边、插件内部边与经 contracts 的边放行。"""
+    forbidden = {
+        "ai_flywheel.storage.db.rule_repo": {"ai_flywheel.plugins.contracts"},
+        "ai_flywheel.storage.outbox": {"ai_flywheel.plugins.feishu.lark_cli"},
+        "ai_flywheel.core.orchestrator": {"ai_flywheel.plugins.feishu.card"},
+        "ai_flywheel.core.pipeline.helpers": {"ai_flywheel.plugins.feishu.lark_cli"},
+        "ai_flywheel.core.doctor": {"ai_flywheel.plugins.wiki_schema.schema"},
+        "ai_flywheel.adapters.sessions": {"ai_flywheel.plugins.feishu.lark_cli"},
+        "ai_flywheel.adapters.knowledgefoo": {"ai_flywheel.plugins.wiki_schema"},
+        "ai_flywheel.app": {"ai_flywheel.plugins.feishu.channel"},
+        "ai_flywheel.plugins.contracts": {"ai_flywheel.plugins.feishu.lark_cli"},
+        "ai_flywheel.plugins": {"ai_flywheel.plugins.wiki_schema"},
+    }
+    found = set(_plugin_isolation_violations(forbidden))
+    assert found == {
+        "[storage->plugins] ai_flywheel.storage.db.rule_repo -> ai_flywheel.plugins.contracts",
+        "[storage->plugins] ai_flywheel.storage.outbox -> ai_flywheel.plugins.feishu.lark_cli",
+        "[core->plugins.feishu] ai_flywheel.core.orchestrator -> ai_flywheel.plugins.feishu.card",
+        "[core->plugins.feishu] ai_flywheel.core.pipeline.helpers -> ai_flywheel.plugins.feishu.lark_cli",
+        "[kernel->plugins] ai_flywheel.core.doctor -> ai_flywheel.plugins.wiki_schema.schema",
+        "[kernel->plugins] ai_flywheel.adapters.sessions -> ai_flywheel.plugins.feishu.lark_cli",
+        "[kernel->plugins] ai_flywheel.adapters.knowledgefoo -> ai_flywheel.plugins.wiki_schema",
+        "[kernel->plugins] ai_flywheel.app -> ai_flywheel.plugins.feishu.channel",
+        "[kernel->plugins] ai_flywheel.plugins.contracts -> ai_flywheel.plugins.feishu.lark_cli",
+        "[kernel->plugins] ai_flywheel.plugins -> ai_flywheel.plugins.wiki_schema",
+    }
+
+    allowed = {
+        "ai_flywheel.runtime": {"ai_flywheel.plugins.feishu.channel"},
+        "ai_flywheel.adapters.delivery": {"ai_flywheel.plugins.feishu.lark_cli"},
+        "ai_flywheel.adapters.knowledge": {"ai_flywheel.plugins.wiki_schema"},
+        "ai_flywheel.adapters.knowledge_write": {"ai_flywheel.plugins.wiki_schema.gate"},
+        "ai_flywheel.adapters.runners.prompts": {"ai_flywheel.plugins.wiki_schema.router"},
+        "ai_flywheel.core.pipeline.helpers": {"ai_flywheel.plugins.wiki_schema"},
+        "ai_flywheel.core.doctor": {"ai_flywheel.plugins.contracts", "ai_flywheel.adapters.delivery"},
+        "ai_flywheel.plugins.feishu.channel": {"ai_flywheel.plugins.feishu.card", "ai_flywheel.storage.outbox"},
+        "ai_flywheel.plugins.wiki_schema.gate": {"ai_flywheel.plugins.contracts"},
+    }
+    assert _plugin_isolation_violations(allowed) == []
+
+
+def test_the_gate_runs_the_plugin_suites_unless_core_only_is_asked_for():
+    """默认门禁含 `tests/plugins`；`--core-only` 只排除这一个目录，而该目录必须真实存在。"""
+    plugin_suites = sorted(path.name for path in (REPO_ROOT / verify_repo.PLUGIN_TEST_DIR).glob("test_*.py"))
+    assert plugin_suites == [
+        "test_feishu_group1.py",
+        "test_feishu_group2.py",
+        "test_wiki_gate_and_metrics.py",
+        "test_wiki_route_declaration.py",
+    ]
+    # The default is the whole suite: nothing is left out.
+    assert verify_repo.pytest_command() == [sys.executable, "-m", "pytest", "tests", "-q"]
+    assert verify_repo.pytest_command(core_only=True) == [
+        sys.executable,
+        "-m",
+        "pytest",
+        "tests",
+        "--ignore=tests/plugins",
+        "-q",
+    ]
+
+
+def test_a_plugin_reports_an_unresolvable_cli_through_the_contract_error():
+    """内核只捕获契约级异常：插件自己的异常类型必须是它的子类，零配置时不加载具体插件。"""
+    from ai_flywheel.adapters.delivery import resolve_feishu_cli
+    from ai_flywheel.plugins.contracts import SCHEMA_FILE_NAME, PluginCliUnavailableError
+    from ai_flywheel.plugins.feishu.lark_cli import LarkCliUnavailableError
+    from ai_flywheel.plugins.wiki_schema import schema as wiki_schema
+
+    assert issubclass(LarkCliUnavailableError, PluginCliUnavailableError)
+    # One definition: the plugin re-exports the contract's constant, it does not repeat it.
+    assert wiki_schema.SCHEMA_FILE_NAME is SCHEMA_FILE_NAME
+    assert SCHEMA_FILE_NAME == ".wiki-schema.md"
+    assert tuple(PLUGIN_NAMES) == ("wiki_schema", "feishu")
+
+    # A command that resolves to nothing is refused with the contract error, so a kernel
+    # module can report it without importing the plugin's own class.
+    with pytest.raises(PluginCliUnavailableError):
+        resolve_feishu_cli("no-such-lark-cli-on-path")
+
+
+def test_the_contracts_module_and_the_plugin_package_load_no_plugin():
+    """`plugins/__init__.py` 与 `plugins.contracts` 必须是叶子：导入它们不得加载任何具体插件。"""
+    import subprocess
+
+    code = (
+        "import sys\n"
+        "import ai_flywheel.plugins.contracts\n"
+        "loaded = sorted(m for m in sys.modules if m.startswith('ai_flywheel.plugins'))\n"
+        "assert loaded == ['ai_flywheel.plugins', 'ai_flywheel.plugins.contracts'], loaded\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(REPO_ROOT / "backend"),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_no_ad_hoc_frontmatter_splitting_outside_markdown_utils():

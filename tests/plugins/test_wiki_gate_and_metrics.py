@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ai_flywheel.adapters.wiki import (
+from ai_flywheel.plugins.wiki_schema import (
     UPDATE_NO_NEW_CONTENT,
     WikiGateError,
     merge_domain_increment,
@@ -17,7 +17,7 @@ from ai_flywheel.adapters.wiki import (
     split_frontmatter,
 )
 from ai_flywheel.adapters.knowledge import KnowledgeWriteError
-from ai_flywheel.adapters.channels.feishu.card import render_ask_card
+from ai_flywheel.plugins.feishu.card import render_ask_card
 from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.privacy import SecretLeakError
 from ai_flywheel.core.time_utils import shanghai_today_ymd
@@ -268,7 +268,7 @@ def test_gate_blocks_bad_write_and_rolls_back_update(tmp_path: Path):
 
 
 def test_gate_rolls_back_when_postflight_blocks(tmp_path: Path):
-    from ai_flywheel.adapters.wiki import resolve_bash_executable
+    from ai_flywheel.plugins.wiki_schema import resolve_bash_executable
 
     bash = resolve_bash_executable("bash")
     if not bash or not Path(bash).is_file():
@@ -316,7 +316,7 @@ exit 0
 def _runtime_with_fake_d2(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[FlywheelRuntime, Path]:
-    from ai_flywheel.adapters.wiki import resolve_bash_executable
+    from ai_flywheel.plugins.wiki_schema import resolve_bash_executable
 
     bash = resolve_bash_executable("bash")
     if not bash or not Path(bash).is_file():
@@ -1038,7 +1038,7 @@ def test_ledger_auto_archived_card_stops_surfacing_immediately_and_restores_clea
     """Cards archived by Friday dream or portal immediately exit FTS recall and return on restore."""
     import shutil
 
-    repo_root = Path(__file__).resolve().parent.parent
+    repo_root = Path(__file__).resolve().parents[2]
     shutil.copytree(repo_root / "profile", tmp_path / "profile")
     kb = tmp_path / "kb"
     doc = kb / "lessons" / "2025-01-01-stale-timeout.md"
@@ -1689,7 +1689,7 @@ def test_the_sink_merges_again_and_stops_when_the_result_cannot_be_trusted(
     from dataclasses import replace
 
     from ai_flywheel.adapters import knowledge as knowledge_module
-    from ai_flywheel.adapters.wiki import MergeResult
+    from ai_flywheel.plugins.wiki_schema import MergeResult
 
     rt = _deposit_runtime(tmp_path)
     target = rt.knowledge.root / ORDERS_REL
@@ -1897,7 +1897,7 @@ def test_two_increments_for_the_same_page_written_at_once_both_land(
 
 
 def test_d2_postflight_failure_rolls_back_a_domain_increment_and_a_new_page(tmp_path: Path):
-    from ai_flywheel.adapters.wiki import resolve_bash_executable
+    from ai_flywheel.plugins.wiki_schema import resolve_bash_executable
 
     bash = resolve_bash_executable("bash")
     if not bash or not Path(bash).is_file():

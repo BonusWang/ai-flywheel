@@ -3,6 +3,42 @@
 All notable changes to **AI Flywheel** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.0] - 2026-12-13
+
+### Added
+- **In-repo plugin physical isolation & `--core-only` layered gate (Stage 5)** (`backend/ai_flywheel/plugins/`, `tests/plugins/`, `tests/test_arch_invariants.py`, `scripts/verify_repo.py`):
+  - Physically isolated optional built-in integrations into `backend/ai_flywheel/plugins/wiki_schema/` (11 modules) and `backend/ai_flywheel/plugins/feishu/` (6 modules, including `lark_cli.py`) behind a leaf contract module `backend/ai_flywheel/plugins/contracts.py` (`PLUGIN_NAMES`, `SCHEMA_FILE_NAME`, `PluginCliUnavailableError`), decoupling `core/doctor.py` from concrete plugins via `plugins.contracts` and `adapters.delivery.resolve_feishu_cli`.
+  - Added AST hard gates (with positive controls) in `tests/test_arch_invariants.py` enforcing `entry -> runtime -> core -> adapters -> plugins -> storage -> leaf`, forbidding `storage/ -> plugins/` and `core/ -> plugins.feishu`, restricting concrete plugin imports to explicit assembly points (`runtime.py`, `adapters/delivery.py`, `adapters/knowledge*.py`, `adapters/runners/*`, `core/pipeline/*`), and blocking zero-cycle regressions or re-introduction of old module paths.
+  - Moved the 4 plugin-specific test suites into `tests/plugins/` and added `--core-only` to `scripts/verify_repo.py` (`pytest tests --ignore=tests/plugins -q`) while keeping full plugin coverage in default and `--frontend` runs.
+- **High-order rule governance, pstack gates & `parked` blind-test pruning (Stage 2)** (`config.py`, `models.py`, `core/activation.py`, `core/dream.py`, `core/pipeline/`, `storage/db/rule_repo.py`, `cli.py`, `routes/governance.py`):
+  - Enforced the active rule cap (`governance.max_active_rules = 15`), required `why` and `apply_when` rationale on high-order rules, gated single-project rules out of the global rule set by default (`block_single_project_rules`), and added the `parked` blind-test retirement lifecycle (`park_after_days`, `park_retire_days`).
+  - Added read-only `flywheel audit-rules [--json]` CLI and governance HTTP endpoints (`GET /api/site/rules/audit`, `POST /api/site/rules/{rule_id}/park`, `POST /api/site/rules/{rule_id}/unpark`).
+  - Added `(client, session_id)` index on `preflight_receipts` to speed up session preflight state lookups.
+- **Read-only configuration introspection CLI (Stage 3)** (`backend/ai_flywheel/config.py`, `backend/ai_flywheel/cli.py`):
+  - Added `flywheel config explain [--json]` reporting each core setting's effective value and source (`default` / `yaml` / `env`) with credentials redacted to `configured` / `empty`, without initializing the runtime or opening SQLite.
+- **Desktop-only OLED Dark 4-space console & single-layer YAML policy editor (Stage 4b)** (`frontend/src/`):
+  - Rebuilt the console into 4 focused desktop spaces (`Inbox` with inline `WriteDiff`, `Runs` uniting queue inventory, P00–P07 pipeline and schedule, `Governance` with rule audit/park actions and single-layer YAML policy editor + live preview pane, and `System`) plus a global `CommandPalette`.
+
+### Changed
+- **Preflight / FTS5 hot-path optimization & P02/P03 LLM overhead reduction (Stage 1)** (`core/activation.py`, `core/policies.py`, `adapters/knowledge_index.py`, `adapters/runners/`, `core/pipeline/stage_pre_approval.py`, `storage/db/`):
+  - Added in-process stat-keyed caching for local skills and rendered policy cards, `rules_generation`-invalidated active-rule caching, single-transaction batched rule-hit counting, and a single query for session preflight state.
+  - Switched subsequent FTS5 sync passes to stat-based incremental updates after the initial process rebuild.
+  - Added P03 zero-signal short circuit (`plan_source = short_circuit_empty`), split P02/P03 prompts into static system instructions + dated user payloads for prefix caching (recording `cached_tokens` telemetry), added `runner.api.json_mode` (`auto` / `json_object` / `off`), and reused one `httpx.Client` per runner.
+- **Pure-file local YAML policy overrides (Stage 4a)** (`core/policies.py`, `routes/governance.py`, `storage/db/asset_repo.py`, `docs/schema.sql`, `docs/data-model.md`):
+  - Migrated local policy overrides from SQLite (`policy_overrides`) to pure local YAML files under `data/policies/*.yaml` with 3-tier merge (`profile/policies/` → read-only `profile.override_dir` → local `data/policies/`).
+- **OpenSpec baseline consolidation & Version `1.0.0` freeze (Stage 0 & Stage 5)** (`openspec/`, `backend/ai_flywheel/__init__.py`, `pyproject.toml`, `frontend/package.json`, `frontend/package-lock.json`, `profile/site.yaml`, `AGENTS.md`, `README.md`, `CHANGELOG.md`):
+  - Archived 8 previously landed OpenSpec changes into `openspec/specs/` and froze version `1.0.0` across all parity layers and repository documentation.
+
+### Removed
+- **Dead tables, retired config keys, showcase bloat & legacy About page (Stage 3 & Stage 4a)** (`storage/db/`, `config.py`, `adapters/delivery.py`, `core/publication.py`, `routes/overview.py`, `frontend/src/`):
+  - Removed the unused `retry_counters` and `policy_overrides` SQLite tables (dropped idempotently on migration of existing databases, keeping `docs/schema.sql` in 1:1 parity).
+  - Removed retired `delivery.git_closure` and `safety_valves.git_closure_enabled` keys (superseded by `knowledge_sink.auto_git_commit`; old `flywheel.yaml` files still load cleanly).
+  - Removed unused showcase exports (`export_public_snapshot`, `get_about_payload`, `/api/v1/about`, `/api/v1/public-snapshot`, `/api/site/about`, `flywheel export-public`), the standalone `AboutPage` (`/about` now lands on `System`), `FlywheelRiver`, and legacy multi-layer form Policy Studio components.
+
+### Fixed
+- **Background approval test synchronization flake (Stage 3)** (`tests/test_workflow_orchestration.py`):
+  - Waited for the persisted `awaiting_approval` audit event before asserting background safety-valve outcomes.
+
 ## [0.9.0] - 2026-11-28
 
 ### Added
