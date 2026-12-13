@@ -230,3 +230,39 @@ Web 控制台 SHALL 将「沉淀与审批」与「规则与进化」两个页面
 - **WHEN** 对同一 `(target_type, target_id)` 再次写入空白或标点差异的相同开放分歧声明
 - **THEN** 系统复用既有 `dissent_id` 而不新增重复行；若原分歧已关闭，则允许新建
 
+### Requirement: 台账归档或替代的知识卡片退出全文检索召回
+系统 SHALL 确保在 `knowledge_card_metrics` 台账中处于 `archived` 或 `superseded` 状态的知识卡片立即退出全文检索与预检召回：
+- `search_knowledge_fts` 与 `_search_knowledge_like` MUST 过滤掉 `knowledge_card_metrics.freshness_state IN ('archived', 'superseded')` 的文档，使周五蒸馏自动归档与控制台手动归档在下次全量重建索引前即刻生效；
+- `sync_fts_index` MUST 在构建 `knowledge_fts` 前读取既有台账状态，排除仍保持 `archived` / `superseded`（且源文档 `last_verified` 未严格晚于台账记录）的卡片；
+- 当卡片通过控制台 `restore` 或源文档 `last_verified` 严格更新恢复为 `fresh` 时，系统 MUST 恢复其全文检索召回。
+
+#### Scenario: 周五蒸馏或控制台归档后立即退出检索，恢复后立即可召回
+- **WHEN** 一篇活跃知识卡片被台账归档（手动 `archive` 或周五蒸馏 `auto_archive_stale_zero_help_cards`）
+- **THEN** 即使尚未执行 `sync_fts_index`，`search_knowledge_fts` 与 `preflight_activate` MUST 不再返回该卡片
+- **AND** 执行 `sync_fts_index` 后 `knowledge_fts` 中不再保留该卡片记录；若随后在台账 `restore` 或磁盘 `last_verified` 严格更新并重同步，该卡片 MUST 恢复可检索
+
+### Requirement: 同轮重试线索按归一化摘要去重且豁免良性编排工具
+`core/receipts.py` 的 `report_signal` SHALL 在计算 `dedupe_key` 时使用 `normalize_retro_summary(summary)` 消除动态尝试次数差异，使同一会话同一轮同一工具的连续重试告警折叠为单条 `retro_queue` 记录（客户端 Hook 每次仍正常返回提示）。`core/retro_advisory.py` 的 `BENIGN_TOOL_PATTERNS` SHALL 涵盖目标跟踪、子代理等待与工具检索类良性工具（`update_goal`、`wait_agent`、`listagents`、`toolsearch`）。
+
+#### Scenario: 同一轮连续第 3/4/5 次 Bash 重试折叠为单条复盘线索
+- **WHEN** `PreToolUse` 在同一会话同一轮收到 5 次相同 `Bash` 输入
+- **THEN** 第 3/4/5 次调用均向客户端返回死循环提示，但 `retro_queue` 中 MUST 仅产生 1 条对应记录
+
+#### Scenario: 良性编排工具不触发死循环告警
+- **WHEN** `PreToolUse` 在同一轮连续收到 4 次 `update_goal`、`multi_agent_v1wait_agent`、`ListAgents` 或 `ToolSearch` 调用
+- **THEN** Hook MUST 直接放行且 `retro_queue` 保持为空
+
+### Requirement: 预检自动知识召回执行短闲聊静音门与相关性门控
+系统 SHALL 将自动预检知识召回（`preflight_activate`）与直调搜索解耦，通过 `search_knowledge_fts(..., preflight_mode=True)` 执行两层门控：
+- **短闲聊静音门**：对纯确认词、数字编号回复及不含有效技术实体的口语提示词，`extract_preflight_signal_terms` MUST 返回空列表，预检直接跳过 FTS 查询并返回 0 篇卡片，同时在回执载荷记录 `knowledge_retrieval_silenced: true`；
+- **相关性门控**：使用过滤高频口语停用词后的信号词检索，并结合元数据（`title`/`description`/`tags`）命中、技术 ASCII 标识符命中与按语料规模 `log(N)` 缩放的 BM25 阈值过滤低相关正文偶发命中（小语料库 `< 20` 篇不强卡 BM25 绝对值，保持单测与冷启动兼容）；
+- **向后兼容**：`search_knowledge_fts(query, limit=...)` 默认 `preflight_mode=False` MUST 保持原有直调检索行为不变。
+
+#### Scenario: 短闲聊、确认句与离题提问在预检中静音不注入卡片
+- **WHEN** `preflight_activate` 收到“好的 谢谢”“继续”“1.授权 2.继续开第三步”“今天天气怎么样”等短闲聊或离题提问
+- **THEN** `knowledge_hits` MUST 为空列表，`compact_context` MUST 不包含 `[关联知识指针]`
+
+#### Scenario: 长短技术提问在预检中准确召回关联知识卡片
+- **WHEN** `preflight_activate` 收到完整技术排查句或短技术词（如“SQLite 写锁”“verify_repo”“飞书审批卡片”）
+- **THEN** 对应主题知识卡片 MUST 出现在 Top-4 `knowledge_hits` 中，且不包含已归档卡片
+

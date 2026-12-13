@@ -38,16 +38,22 @@ P05 SHALL 在本批会话结算完成后，对结算为 `processed` 的会话做
 
 ### Requirement: execution 模式命中先例规则的收尾轻提醒
 
-`ActivationEngine.preflight_activate` SHALL 在生效的反偷懒模式为 `execution` 且 `matched_rules` 非空时，在 `compact_context` 末尾追加且仅追加一行收尾提醒，提示执行者在完成真实验证后调用 `flywheel_record_outcome` 提交结构化回执以更新规则验证状态。
+`ActivationEngine.preflight_activate` SHALL 在生效的反偷懒模式为 `execution` 且本轮存在未在同会话前序轮次展示过的新注入先例规则（`new_rules` 非空）时，在 `compact_context` 末尾追加且仅追加一行收尾提醒，提示执行者在完成真实验证后调用 `flywheel_record_outcome` 提交结构化回执以更新规则验证状态。
 
-该提醒 MUST NOT 改变 `ReceiptService` 的显式证据门槛、规则转正条件或任何写入/审批行为；`mode` 不是 `execution` 或未命中任何规则时 MUST NOT 追加。
+当同一 `session_id` 续轮命中的先例规则均已去重（`new_rules` 为空）时，`compact_context` MUST NOT 重复追加收尾提醒，以遵守会话级增量注入契约；若同一会话后续在 `execution` 模式下命中此前未展示过的新规则（`new_rules` 非空），SHALL 在该轮末尾重新追加且仅追加一行收尾提醒。
 
-#### Scenario: execution 模式命中规则时追加一行提醒
-- **WHEN** preflight 的生效模式为 `execution`，且任务命中至少一条先例规则
+该提醒 MUST NOT 改变 `ReceiptService` 的显式证据门槛、规则转正条件或任何写入/审批行为；`mode` 不是 `execution` 或本轮无新注入先例规则时 MUST NOT 追加。
+
+#### Scenario: execution 模式新注入先例规则时追加一行提醒
+- **WHEN** preflight 的生效模式为 `execution`，且任务命中至少一条在同会话前序轮次未展示过的先例规则（`new_rules` 非空）
 - **THEN** `compact_context` 的最后一行是收尾提醒，且完整上下文中该提醒只出现一次
 
 #### Scenario: baseline 模式或未命中规则时不追加
 - **WHEN** preflight 的生效模式为 `baseline`，或任务没有命中任何规则
+- **THEN** `compact_context` 中不出现收尾提醒
+
+#### Scenario: 同会话续聊命中规则全部去重时不重复追加
+- **WHEN** 同一 `session_id` 在 `execution` 模式下续轮，且本轮命中的规则均已在同会话前序轮次展示过（`new_rules` 为空）
 - **THEN** `compact_context` 中不出现收尾提醒
 
 #### Scenario: 显式证据门槛保持不变

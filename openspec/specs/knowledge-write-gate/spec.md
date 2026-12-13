@@ -248,7 +248,7 @@
 
 系统 MUST 以「有效写后钩子」为唯一读取口径：取 `postflight_hook_script` 去除首尾空白后的值，为空时取 `wiki_d2_postflight_script` 去除首尾空白后的值。两者同时配置时中性名优先；空白值 MUST 视同未配置。
 
-写后执行、回滚后的索引重同步、以及「要求脚本但未配置」的失败判定 MUST 全部读取该有效值：任一个配置名都能驱动同一个钩子，行为与只配置遗留名时完全一致。有效值为空且 `wiki_gate_require_scripts` 为真时，写后检查 MUST 仍以脚本缺失判定失败并回滚（错误码 `D2_SCRIPT_MISSING`）。
+写前基线采集（开启差分后检时）、写后执行、回滚后的索引重同步、以及「要求脚本但未配置」的失败判定 MUST 全部读取该有效值：任一个配置名都能驱动同一个钩子，行为与只配置遗留名时完全一致。有效值为空且 `wiki_gate_require_scripts` 为真时，写后检查 MUST 仍以脚本缺失判定失败并回滚（错误码 `D2_SCRIPT_MISSING`）。
 
 #### Scenario: 中性名优先
 - **WHEN** `postflight_hook_script` 与 `wiki_d2_postflight_script` 同时配置了不同脚本
@@ -256,7 +256,7 @@
 
 #### Scenario: 回落到遗留名
 - **WHEN** 只配置了 `wiki_d2_postflight_script`
-- **THEN** 有效写后钩子为该遗留值，写后检查照常运行
+- **THEN** 有效写后钩子为该遗留值，写前基线采集与写后检查照常运行
 
 #### Scenario: 环境变量配置中性名
 - **WHEN** 设置 `FLYWHEEL_POSTFLIGHT_HOOK_SCRIPT` 而未在 `flywheel.yaml` 中配置任一名字
@@ -317,7 +317,7 @@ D2 写后钩子的 `--write-set` MUST 同时包含主卡与项目索引。成功
 系统 SHALL 对声明为项目领域页面类型（如 `project-algorithm`、`project-architecture`、`project-config`）的 `knowledge_doc` 计划项执行确定性路由与写前校验：
 - 必须通过与经验卡同等的候选项目精确匹配与工作区/内容冲突校验；
 - 目标相对路径必须落在该已验证项目对应领域的合法子目录下，并匹配 `.wiki-schema.md` 中声明的分区与 `path_pattern`；当目标路径的项目段使用该已验证项目的 `project_id` 或在候选集中唯一指向该项目的别名时，系统 MUST 将目标路径规范化为该项目的真实目录名路径，再执行既有页面读取、增量合并与写前校验；当路径项目段指向其他项目、未知项目或存在跨项目歧义别名时，MUST 拒绝路由（`domain_path_mismatch`），不得猜测或跨项目改判；
-- 动作为 `update` 时目标文件必须已存在，且增量合并后必须保留原文件既有章节并在写前去除完全重复的内容（无新增实质内容时丢弃并留痕 `UPDATE_NO_NEW_CONTENT`）；
+- 动作为 `update` 时目标文件必须已存在，且增量合并后必须保留原文件既有章节并在写前去除完全重复的内容（无新增实质内容时丢弃并留痕 `UPDATE_NO_NEW_CONTENT`）；增量预检所依据的小节模板 MUST 与写阶段合并取同一来源——目标页自身遵循的模板（由目标页 `type` 与 `knowledge_kind` 在领域模板中选定），MUST NOT 取领域内全部模板小节的并集；目标页无法确定模板时 MUST 拒绝路由（`increment_invalid`），不得回退并集或猜测；
 - 动作为 `create` 而目标文件已存在时，MUST 不得静默覆写原文件（应改标或拒绝并留痕）。
 
 #### Scenario: 已有表结构页按增量更新通过校验
@@ -335,6 +335,14 @@ D2 写后钩子的 `--write-set` MUST 同时包含主卡与项目索引。成功
 #### Scenario: 领域页路径指向其他项目、未知段或歧义别名时仍被拒绝
 - **WHEN** 模型声明项目 `alpha`，但 `relative_path` 的项目段为另一项目的标识、不存在的项目名或被多个候选项目共用的别名
 - **THEN** 路由校验 MUST 拒绝该项（`domain_path_mismatch`），不得改写为目标项目目录
+
+#### Scenario: 增量只属于目标页兄弟模板的小节时在路由阶段即被拒绝
+- **WHEN** 领域 `业务算法` 同时声明算法页与口径页两个模板，目标页是一张 `knowledge_kind: algorithm` 的算法页，增量只含口径页模板独有的小节
+- **THEN** 路由校验 MUST 拒绝该项（`increment_invalid`）并指明该小节，不修改磁盘文件；写阶段对同一增量给出同样的拒绝，P03 与 P04 判定一致
+
+#### Scenario: 增量属于目标页自身模板的小节时通过路由预检
+- **WHEN** 同一算法页收到属于算法页模板小节的增量
+- **THEN** 路由校验通过并返回 `incremental=True`，路由阶段不修改磁盘文件
 
 ### Requirement: 敏感项目配置页强制审批与凭据零落盘护栏
 当 `knowledge_doc` 计划项的目标页面类型为 `project-config` 或目标路径命中敏感配置分区（或原文件 frontmatter 含 `sensitivity: private_sensitive`）时，`models.is_sensitive_write()` MUST 返回真，使其在审批门、Web 控制台与外部审批卡片上统一触发人工审批，不得在 `smart` 模式下自动静默落盘。
@@ -395,4 +403,65 @@ D2 写后钩子的 `--write-set` MUST 同时包含主卡与项目索引。成功
 #### Scenario: 超过 500 篇的台账仍完整覆盖同会话防重
 - **WHEN** 事故台账目录存在超过 500 篇历史事故卡且第 501 篇为当前会话的活跃事故卡
 - **THEN** 同会话防重检查仍能检出该文件并返回 `incident_duplicate_session`
+
+### Requirement: 差分后检的写前基线
+`knowledge_sink` MUST 提供开关 `postflight_baseline`（默认假，环境变量 `FLYWHEEL_POSTFLIGHT_BASELINE`）。为假时写后钩子的调用方式与判定 MUST 与未引入该开关前完全一致。
+
+为真且门禁适用时，系统 MUST 在本次文档事务的第一笔原子写入之前，以同一个有效写后钩子执行一次只读的写前采集：追加参数 `--phase pre`，不传 `--write-set` 与 `--baseline`。采集结果 MUST 以退出码 0 且含 `issues` 列表的 JSON 为准，并落盘到门禁证据目录（文件名以 `d2-pre-` 开头）；该文件路径即为本次写入的基线。
+
+写后调用 MUST 追加 `--baseline <基线路径>`。写后钩子以退出码 0 结束而诊断 `status` 为 `WARN` 时，系统 MUST 把它视为通过，并在门禁结果的 `warnings` 中如实记录放行原因（含 `fail_reason`、存量 error 条数与问题码），证据中的 `postflight` MUST 记录 `baseline` 路径与完整诊断。
+
+写前采集失败（非 0 退出、超时、无法启动，或输出不含 `issues` 列表）时，系统 MUST NOT 猜测或复用其他基线：记一条说明原因的门禁 warning，并以不带 `--baseline` 的写后调用回退到严格的全库判定。
+
+#### Scenario: 开关关闭时契约不变
+- **WHEN** `postflight_baseline` 为假
+- **THEN** 写后钩子只在写后被调用一次，参数不含 `--phase` 与 `--baseline`
+
+#### Scenario: 写前采集并作为写后基线
+- **WHEN** `postflight_baseline` 为真且写前采集成功
+- **THEN** 钩子先以 `--phase pre` 被调用一次，其 `--json-out` 文件路径原样作为写后调用的 `--baseline`，证据 `postflight.baseline` 记录该路径
+
+#### Scenario: 存量债放行并上浮 warning
+- **WHEN** 写后钩子退出码为 0 且诊断 `status` 为 `WARN`（仅存量债）
+- **THEN** 文档保留、`verified` 为真，门禁 `warnings` 含说明存量条数与问题码的条目
+
+#### Scenario: 写前采集失败回退严格判定
+- **WHEN** 写前采集以非 0 结束或未输出 `issues` 列表
+- **THEN** 系统记录「写前基线不可用」warning，写后调用不带 `--baseline`，判定与开关关闭时一致
+
+#### Scenario: 环境变量打开开关
+- **WHEN** 设置 `FLYWHEEL_POSTFLIGHT_BASELINE=1` 加载配置
+- **THEN** `postflight_baseline` 为真；设为 `0` 时为假
+
+### Requirement: 多模板领域页通过 wiki_route 声明 knowledge_kind
+
+系统 SHALL 允许 P03 在多模板项目领域页的 `wiki_route` 中显式声明 `knowledge_kind`，无需在无 frontmatter 正文中补写 YAML 头即可完成模板匹配。
+
+- `_declared_route` MUST 解析可选 `wiki_route.knowledge_kind`；未声明时不得新增空键以保持既有声明结构。
+- 多模板领域缺失 `knowledge_kind` 时，路由结果 MUST 返回原因码 `template_kind_missing` 并附带可读提示。
+- 若正文 frontmatter 与 `wiki_route.knowledge_kind` 同时存在且互相冲突，路由 MUST 拒绝该写入项。
+
+#### Scenario: 无 frontmatter 新建多模板领域页通过 wiki_route.knowledge_kind 路由成功
+- **WHEN** P03 针对多模板领域提交无 frontmatter 的 `create` 草稿并在 `wiki_route` 中声明合法 `knowledge_kind`
+- **THEN** 路由选中对应模板并生成合规页面，不再报缺失类型错误
+
+#### Scenario: 多模板领域缺失 knowledge_kind 返回明确原因码
+- **WHEN** P03 针对多模板领域提交既无 `wiki_route.knowledge_kind` 又无正文 frontmatter `knowledge_kind` 的草稿
+- **THEN** 路由拒绝该草稿，原因码为 `template_kind_missing`
+
+### Requirement: P04 合批 D2 Postflight 与全批逆序 Preimage 回滚
+
+系统 SHALL 支持在 P04 多文档写入批次中以 1 次批前 preflight 与 1 次批末合批 postflight 替代逐文档 O(2N) 验收，并在任何验收失败时按逆序完整回滚本批所有文档与共享索引。
+
+- `KnowledgeSinkConfig` MUST 提供 `batch_postflight: bool = True` 配置项并同步写入 `flywheel.yaml.example`。
+- 启用 `batch_postflight` 且本批实际写入多篇 `knowledge_doc` 时，P04 MUST 仅在批前调用 1 次 `run_preflight()`、批末对合并后的 `write_set` 调用 1 次 `run_postflight()`；每篇文档写入时仍 MUST 独立执行隐私门禁、写前 schema 校验、原子写入、回读校验与 `topic_lint`。
+- 当合批 `run_postflight()` 失败或批内出现未验证异常时，系统 MUST 按逆序恢复本批每篇文档及受影响索引文件的 preimage 字节，并调用 `resync_after_rollback()`。
+
+#### Scenario: 多文档批次仅触发一次 preflight 与一次合批 postflight
+- **WHEN** `batch_postflight=True` 且 P04 批准写入 3 篇知识文档（含共享笔记索引更新）
+- **THEN** `run_preflight` 与 `run_postflight` 各仅调用 1 次，合批 postflight 路径集合包含全部 3 篇文档与索引文件，且落盘文件均为 LF 换行
+
+#### Scenario: 合批 postflight 失败时逆序回滚全部文档与连续修改的共享索引
+- **WHEN** 同一批更新 1 篇已有文档并新建 2 篇同项目实战笔记（连续两次追加同一 `笔记索引.md`），随后合批 postflight 返回阻断失败
+- **THEN** 2 篇新建文档被删除，已有文档与共享 `笔记索引.md` 均逐字节恢复到批前 preimage，`resync_after_rollback` 被调用，批次终态为 `FAILED`
 
