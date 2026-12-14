@@ -225,6 +225,8 @@ class SessionAdapter:
                 skey = f"{src.client}:{sid}"
                 existing = self.db.get_session(skey)
                 if existing is not None:
+                    if is_antigravity_client(src.client):
+                        existing = self._backfill_hook_session_from_scan(existing, fp, meta, src.client)
                     seen = self._grown_since_last_scan(existing, fp, client=src.client)
                     if seen is not None:
                         self._grown[skey] = seen
@@ -273,6 +275,50 @@ class SessionAdapter:
             "gaps": gaps,
         }
 
+    def _backfill_hook_session_from_scan(
+        self,
+        session: SessionRecord,
+        path: Path,
+        meta: dict[str, Any],
+        client: str,
+    ) -> SessionRecord:
+        """Backfill transcript path / workspace / title on a hook-registered Antigravity session.
+
+        When an Antigravity ``SessionStart`` or ``Stop`` hook registers a session before
+        the first quiet-window scan runs, it may not yet carry a readable title or even a
+        ``transcript_path``. Backfilling those missing fields from the quiet transcript on
+        disk keeps the passive scan and subsequent regrown-transcript passes seamless
+        without altering lifecycle status or opt-out flags.
+        """
+        smeta = dict(session.metadata) if isinstance(session.metadata, dict) else {}
+        if not smeta.get("last_hook_event"):
+            return session
+        changed = False
+        if not session.transcript_path:
+            session.transcript_path = str(path)
+            changed = True
+        if not session.workspace:
+            ws = meta.get("workspace") or extract_jsonl_workspace(path)
+            if ws:
+                session.workspace = ws
+                changed = True
+        first_msg = meta.get("first_user_message", "")
+        if first_msg:
+            better_title = derive_readable_title(
+                client,
+                session.session_id,
+                explicit_title=session.title,
+                custom_title=meta.get("custom_title", ""),
+                text=first_msg,
+                workspace=session.workspace,
+            )
+            if better_title and better_title != session.title:
+                session.title = better_title
+                changed = True
+        if changed:
+            self.db.upsert_session(session, preserve_existing_lifecycle=True)
+        return session
+
     def _grown_since_last_scan(
         self, session: SessionRecord, path: Path, *, client: str
     ) -> tuple[float, int] | None:
@@ -288,17 +334,19 @@ class SessionAdapter:
         The caller has already seen that it is quiet again, and whether anything of the dialogue
         is new is the queue's own delta judgement.
 
-        Only a session this scan registered, read from the very file it was registered from, is
-        looked at: a session registered another way keeps being left alone as before. A session
-        registered before the marks existed starts counting from now. A session frozen by an
-        opt-out is not looked at: there is nothing in it the queue may take.
+        Only a session owned by the passive scan or an Antigravity lifecycle hook, read from
+        the very file it was registered from, is looked at: a session registered another way
+        (e.g. pure inline MCP push) keeps being left alone as before. A session registered
+        before the marks existed starts counting from now. A session frozen by an opt-out is
+        not looked at: there is nothing in it the queue may take.
         """
         if not is_antigravity_client(client) or session.opt_out:
             return None
         meta = session.metadata if isinstance(session.metadata, dict) else {}
-        if meta.get("discovered_by") != "p00_reconcile_scan" or not _is_same_file(
-            session.transcript_path, path
-        ):
+        is_scan_or_hook = meta.get("discovered_by") == "p00_reconcile_scan" or bool(
+            meta.get("last_hook_event")
+        )
+        if not is_scan_or_hook or not _is_same_file(session.transcript_path, path):
             return None
         stat = path.stat()
         seen = (stat.st_mtime, stat.st_size)

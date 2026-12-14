@@ -37,12 +37,41 @@ def _read_stdin_utf8() -> str:
         return "{}"
 
 
+def _extract_hook_event(raw_stdin: str) -> str:
+    try:
+        payload = json.loads(raw_stdin) if raw_stdin.strip() else {}
+    except Exception:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    return str(
+        payload.get("hookEventName")
+        or payload.get("hook_event_name")
+        or payload.get("event")
+        or ""
+    )
+
+
+def _hook_fail_open_body(client: str, event: str) -> str:
+    """Client-compliant fail-open JSON response when the flywheel server is unreachable.
+
+    Antigravity ``PreToolUse`` treats ``{}`` (missing ``decision``) as ``deny``;
+    empty stdout (0 bytes) is required to leave the client's permission policy untouched.
+    """
+    if str(client or "").strip().lower() == "antigravity":
+        if event == "PreToolUse":
+            return ""
+        return '{"decision": ""}' if event == "Stop" else "{}"
+    return '{"continue": true}'
+
+
 def _run_hook_forward(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="flywheel hook-forward")
-    parser.add_argument("client", help="Client name, e.g. codex or claude-code")
+    parser.add_argument("client", help="Client name, e.g. codex, claude-code, or antigravity")
     parser.add_argument("--url", default="http://127.0.0.1:8765", help="Base URL of running ai-flywheel server")
     args = parser.parse_args(argv)
     raw = _read_stdin_utf8()
+    event = _extract_hook_event(raw)
     endpoint = f"{args.url.rstrip('/')}/api/hooks/{args.client}"
     result: list[str] = []
 
@@ -63,8 +92,12 @@ def _run_hook_forward(argv: list[str]) -> int:
     worker = threading.Thread(target=_forward, daemon=True)
     worker.start()
     worker.join(HOOK_FORWARD_TIMEOUT_SECONDS)
+    is_agy_pre_tool = str(args.client or "").strip().lower() == "antigravity" and event == "PreToolUse"
+    if is_agy_pre_tool:
+        # Antigravity PreToolUse requires empty stdout to pass through without denying.
+        return 0
     if worker.is_alive() or not result:
-        sys.stdout.write('{"continue": true}')
+        sys.stdout.write(_hook_fail_open_body(args.client, event))
     else:
         sys.stdout.write(result[0])
     return 0

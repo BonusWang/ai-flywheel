@@ -75,6 +75,35 @@ def build_client_connect_guides(cfg: FlywheelConfig) -> dict[str, Any]:
         indent=2,
     )
 
+    antigravity_mcp_json = json.dumps(
+        {
+            "mcpServers": {
+                "ai-flywheel": {
+                    "serverUrl": mcp_http_url,
+                }
+            }
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    antigravity_hooks_json = json.dumps(
+        {
+            "ai-flywheel": {
+                "SessionStart": [
+                    {"type": "command", "command": _thin_hook_cmd(base_url, "antigravity"), "timeout": 4}
+                ],
+                "PreInvocation": [
+                    {"type": "command", "command": _thin_hook_cmd(base_url, "antigravity"), "timeout": 8}
+                ],
+                "Stop": [
+                    {"type": "command", "command": _thin_hook_cmd(base_url, "antigravity"), "timeout": 4}
+                ],
+            }
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+
     universal_skill_md = """# AI Flywheel Bridge Instructions (通用极薄规则)
 
 在执行任何非平凡开发、排查、架构或文档沉淀任务时，按以下 3 步与 `ai-flywheel` MCP 协同：
@@ -128,6 +157,21 @@ def build_client_connect_guides(cfg: FlywheelConfig) -> dict[str, Any]:
                     "退出触发制：`SessionEnd` 时自动入队，`SessionStart(source=\"resume\")` "
                     "与会话内新提示自动撤回未消费排队项，`Stop` 不再触发入队。"
                     "配合 ~/.claude/projects/**/*.jsonl 扫盘配置，即使异常退出也不会漏审会话。"
+                ),
+            },
+            {
+                "id": "antigravity",
+                "name": "Antigravity (AGY)",
+                "loop_guarantee": "100% 强制自动闭环（MCP + 极薄转发 Hook + 静默窗口扫盘）",
+                "mcp_label": "~/.gemini/config/mcp_config.json",
+                "mcp_config": antigravity_mcp_json,
+                "hook_label": "~/.gemini/config/hooks.json 极薄转发 Hook（与已有命名 hook 并列合并）",
+                "hook_config": antigravity_hooks_json,
+                "notes": (
+                    "Antigravity 使用 camelCase Hook 契约：`PreInvocation` 按用户输入去重激活策略并通过 "
+                    "`injectSteps` 注入上下文，`SessionStart`/`Stop` 维护会话档案；默认不挂 `PreToolUse` "
+                    "以规避工具权限拦截面与同步延迟，会话沉淀沿用静默窗口扫盘（兼容原生 `~/.gemini/antigravity/brain` "
+                    "与嵌套 `*/brain/*` 工作区会话目录）。"
                 ),
             },
             {
