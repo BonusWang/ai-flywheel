@@ -1061,7 +1061,19 @@ def test_no_production_code_imports_legacy_shims():
         backend_root / "core" / "feishu_listen.py",
         backend_root / "core" / "feishu_check.py",
     )
-    surviving = [p.relative_to(REPO_ROOT).as_posix() for p in expected_gone if p.exists()]
+    def _is_real_surviving_path(p: Path) -> bool:
+        if not p.exists():
+            return False
+        if p.is_file():
+            return True
+        # An older checkout switched to v1.0 may retain gitignored __pycache__/ folders;
+        # only non-pycache files count as surviving source code.
+        return any(
+            child.is_file() and "__pycache__" not in child.parts
+            for child in p.rglob("*")
+        )
+
+    surviving = [p.relative_to(REPO_ROOT).as_posix() for p in expected_gone if _is_real_surviving_path(p)]
     assert surviving == [], f"Deleted legacy shim / migrated plugin path(s) reappeared: {surviving}"
 
     def _matches_deprecated(mod_name: str) -> bool:
