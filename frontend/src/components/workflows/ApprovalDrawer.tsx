@@ -53,7 +53,7 @@ export const ApprovalDrawer: React.FC<{
   }, [active, busy, noneSelected, onApprove])
 
   return (
-    <div className="rounded-[var(--radius-card)] border border-amber/40 bg-amber-soft/55 p-3 space-y-3">
+    <div className="rounded-[var(--radius-card)] border border-amber/40 bg-amber-soft/55 p-4 space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -118,7 +118,7 @@ export const ApprovalDrawer: React.FC<{
           return (
             <label
               key={pIdx}
-              className={`card p-3 flex items-start gap-2.5 cursor-pointer transition-[border-color,opacity,transform] duration-[150ms] ease-[var(--ease-out-quint)] ${
+              className={`card p-3.5 flex items-start gap-2.5 cursor-pointer transition-[border-color,opacity,transform] duration-[150ms] ease-[var(--ease-out-quint)] ${
                 checked
                   ? 'border-ok/45 opacity-100 scale-100'
                   : 'opacity-55 scale-[0.99] hover:opacity-75'

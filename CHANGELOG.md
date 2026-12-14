@@ -16,8 +16,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - Added `(client, session_id)` index on `preflight_receipts` to speed up session preflight state lookups.
 - **Read-only configuration introspection CLI (Stage 3)** (`backend/ai_flywheel/config.py`, `backend/ai_flywheel/cli.py`):
   - Added `flywheel config explain [--json]` reporting each core setting's effective value and source (`default` / `yaml` / `env`) with credentials redacted to `configured` / `empty`, without initializing the runtime or opening SQLite.
-- **Desktop-only OLED Dark 4-space console & single-layer YAML policy editor (Stage 4b)** (`frontend/src/`):
-  - Rebuilt the console into 4 focused desktop spaces (`Inbox` with inline `WriteDiff`, `Runs` uniting queue inventory, P00–P07 pipeline and schedule, `Governance` with rule audit/park actions and single-layer YAML policy editor + live preview pane, and `System`) plus a global `CommandPalette`.
+- **Rule cap, read-only audit & single-layer YAML policy editor in the console (Stage 4b)** (`frontend/src/`):
+  - Kept the original Editorial Paper 5+1 console (今日态势 / 沉淀与审批 / 自动化调度 / 规则与进化 / 接入与设置 + 关于, light / dark / system theme) and wired the v1.0 additions into it: the `max_active_rules = 15` health bar with over-cap warning, the read-only rule audit (`GET /api/site/rules/audit`) summary chips with expandable details and per-rule audit tags with `停放` / `恢复` (`park` / `unpark`) plus `why` / `apply_when` / `sunset_condition`, and the single-layer YAML policy editor with live injected-text preview (aligned with the pure-file `data/policies/*.yaml` overrides).
 
 ### Changed
 - **Preflight / FTS5 hot-path optimization & P02/P03 LLM overhead reduction (Stage 1)** (`core/activation.py`, `core/policies.py`, `adapters/knowledge_index.py`, `adapters/runners/`, `core/pipeline/stage_pre_approval.py`, `storage/db/`):
@@ -30,10 +30,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - Archived 8 previously landed OpenSpec changes into `openspec/specs/` and froze version `1.0.0` across all parity layers and repository documentation.
 
 ### Removed
-- **Dead tables, retired config keys, showcase bloat & legacy About page (Stage 3 & Stage 4a)** (`storage/db/`, `config.py`, `adapters/delivery.py`, `core/publication.py`, `routes/overview.py`, `frontend/src/`):
+- **Dead tables, retired config keys & unused public-snapshot exports (Stage 3 & Stage 4a)** (`storage/db/`, `config.py`, `adapters/delivery.py`, `core/publication.py`, `routes/overview.py`, `frontend/src/`):
   - Removed the unused `retry_counters` and `policy_overrides` SQLite tables (dropped idempotently on migration of existing databases, keeping `docs/schema.sql` in 1:1 parity).
   - Removed retired `delivery.git_closure` and `safety_valves.git_closure_enabled` keys (superseded by `knowledge_sink.auto_git_commit`; old `flywheel.yaml` files still load cleanly).
-  - Removed unused showcase exports (`export_public_snapshot`, `get_about_payload`, `/api/v1/about`, `/api/v1/public-snapshot`, `/api/site/about`, `flywheel export-public`), the standalone `AboutPage` (`/about` now lands on `System`), `FlywheelRiver`, and legacy multi-layer form Policy Studio components.
+  - Removed unused public-snapshot exports (`export_public_snapshot`, `/api/v1/about`, `/api/v1/public-snapshot`, `flywheel export-public`, `list_public_default_policies`) and legacy multi-layer form Policy Studio components while preserving the local About page (`AboutPage`, `FlywheelRiver`, `/api/site/about`).
 
 ### Fixed
 - **Background approval test synchronization flake (Stage 3)** (`tests/test_workflow_orchestration.py`):

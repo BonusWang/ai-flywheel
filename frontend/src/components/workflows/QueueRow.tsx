@@ -174,7 +174,7 @@ export const QueueRow: React.FC<{
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span
-              className={`inline-flex h-[20px] items-center gap-1 rounded-[var(--radius-mark)] border px-2 text-[11px] font-medium ${statusTone}`}
+              className={`inline-flex h-[20px] items-center gap-1 rounded-full border px-2 text-[11px] font-medium ${statusTone}`}
             >
               {isProcessing && <span className="status-dot-live bg-amber" />}
               {statusLabel}

@@ -241,7 +241,7 @@ export const CluesObservationsTab: React.FC<{
   const totalActionCount = highPriorityObs.length + openDissents.length
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <PillTabs
           items={[
@@ -257,7 +257,7 @@ export const CluesObservationsTab: React.FC<{
 
       {/* ==================== 1. 待我拍板 ==================== */}
       {subView === 'action' && (
-        <section key="sub-action" className="animate-tab-enter card p-3 space-y-3">
+        <section key="sub-action" className="animate-tab-enter card p-5 space-y-3.5">
           <div className="rounded-[var(--radius-tile)] bg-accent-softer/70 border border-accent/20 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
             <div className="flex items-center gap-2 text-ink-2">
               <ShieldAlert className="w-4 h-4 text-accent shrink-0" />

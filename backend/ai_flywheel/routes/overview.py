@@ -53,6 +53,10 @@ def build_overview_router(rt: FlywheelRuntime) -> APIRouter:
     def site_overview() -> dict[str, Any]:
         return rt.publication.get_overview(public_mode=False)
 
+    @router.get("/api/site/about")
+    def site_about() -> dict[str, Any]:
+        return rt.publication.get_about_payload(public_mode=False)
+
     def _safe_config_dump() -> dict[str, Any]:
         dumped = rt.cfg.model_dump(mode="json")
         api_cfg = dumped.get("runner", {}).get("api")

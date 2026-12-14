@@ -6,8 +6,8 @@
 
 A **local-first, evidence-driven AI collaboration flywheel**. AI clients (Claude Code, Codex,
 Claude Desktop, Antigravity, …) talk to it over **MCP**; a thin forwarding hook serves clients that
-cannot. A fixed **P00–P07** pipeline turns conversations into knowledge, and a **4-space desktop
-console** (`Inbox` / `Runs` / `Governance` / `System`) shows approvals, runs, rules, policies and
+cannot. A fixed **P00–P07** pipeline turns conversations into knowledge, and a **5+1 console**
+(今日态势 / 沉淀与审批 / 自动化调度 / 规则与进化 / 接入与设置 + 关于) shows approvals, runs, rules, policies and
 audit. Bundled policies sit in `profile/`, local overrides live as pure YAML in `data/policies/*.yaml`,
 optional Wiki-schema and Feishu integrations live isolated under `plugins/`, and the knowledge sink is
 pluggable.
@@ -43,7 +43,7 @@ imported only at explicit assembly points (`runtime.py`, `adapters/delivery.py`,
 | `adapters/` | Core adapters: `channels/webhook.py` (vendor-neutral sanitized Webhook), `runners/` (CLI & OpenAI-compatible clients with prefix-cache prompt split and `json_mode`, prompts, normalizers, outcomes), `knowledge.py` (facade over `knowledge_{types,fs,index,write}` with incremental FTS5 sync), `skills.py` (append-only), `sessions.py` / `transcripts.py`, `delivery.py` |
 | `plugins/` | Physically isolated optional plugins: `contracts.py` (leaf boundary constants & errors), `wiki_schema/` (`.wiki-schema.md` contract, router, gate, postflight, index/domain page helpers), `feishu/` (`card`, `channel`, `check`, `listen`, `lark_cli`) |
 | `storage/` | `db/` (SQLite v4 split per repository: `workflow`, `session`, `rule`, `knowledge`, `asset`, `audit`, `dict`, `queue`), `fs_store` (immutable receipts), `outbox`, `clock`, `seed` |
-| `frontend/src/` | Desktop-only OLED Dark 4-space console: `pages/` (`InboxPage`, `RunsPage` — Queue Inventory + Pipeline + Schedule, `RulesRetroPage` — Rules + Assets + Single-Layer YAML Policy Editor, `ConnectPolicyPage` — System / Connect / Storage / Sandbox), `components/`, `api.ts`, `types.ts`, `lib/{labels,errors,yamlLite,lineDiff,policyPreview}.ts` |
+| `frontend/src/` | Editorial Paper 5+1 console (warm paper + teal accent, light / dark / system theme): `pages/` (`HomePage`, `WorkflowsPage` — Queue Inventory + Batches, `AutomationsPage`, `RulesRetroPage` — Rules + Clues + Assets + Outcomes + single-layer YAML policy editor, `ConnectPolicyPage` — Connect / Storage / Sandbox, `AboutPage` + `FlywheelRiver`), `components/`, `api.ts`, `types.ts`, `lib/{labels,errors,yamlLite,policyPreview}.ts` |
 | `profile/` · `docs/` · `openspec/` · `tests/` · `scripts/` | Bundled default policies & branding · `architecture.svg`, authoritative `schema.sql`, `data-model.md` · spec baseline & changes · pytest (`tests/test_arch_invariants.py` pins cross-layer & plugin AST contracts; `tests/plugins/` holds Wiki-schema & Feishu suites) · `verify_repo.py` |
 
 **Single sources of truth**

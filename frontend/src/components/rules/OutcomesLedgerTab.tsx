@@ -45,10 +45,10 @@ export const OutcomesLedgerTab: React.FC<{ outcomes: OutcomeRecord[] }> = ({ out
   const hasFilters = Boolean(query.trim()) || statusFilter !== 'all' || clientFilter !== 'all'
 
   return (
-    <section className="card p-3 space-y-3">
+    <section className="card p-5 space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-line-soft">
         <div>
-          <h2 className="text-[13.5px] font-bold text-ink">完工验收记录</h2>
+          <h2 className="text-[15px] font-bold text-ink">完工验收记录</h2>
           <p className="text-[12px] text-ink-4 mt-0.5">
             每次任务交付时提交的实测/单测检查证据，用于验证避坑规则是否真实有效。
           </p>

@@ -6,7 +6,7 @@ import { useToast } from '../ui/Toast'
 import type { PolicyDraftPreview } from './PolicyYamlTab'
 import type { PolicyId } from './policyYamlModel'
 
-const MODES: ReadonlyArray<{ key: AntiLazinessMode; label: string }> = [
+const MODES: Array<{ key: AntiLazinessMode; label: string }> = [
   { key: 'execution', label: '基线 + 执行' },
   { key: 'baseline', label: '仅基线' },
 ]
@@ -33,15 +33,24 @@ export const PolicyPreviewPane: React.FC<{
 
   return (
     <section
-      className="flex min-h-0 flex-col overflow-hidden rounded-[var(--radius-control)] border border-line bg-bg-sunk"
+      className="flex h-[60vh] min-h-0 flex-col overflow-hidden rounded-[var(--radius-control)] border border-line bg-bg-sunk md:h-auto"
       aria-label="注入文本预览"
     >
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line px-3">
-        <span className="truncate text-[12px] font-semibold text-ink">
+      {/* One row when everything fits; on narrow screens the title keeps its own row instead of squeezing the mode tabs into two. */}
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-3">
+        <span className="min-w-0 truncate text-[12px] font-semibold text-ink">
           {preview?.title ?? '注入文本预览'}
         </span>
         {policyId === 'anti_laziness' && (
-          <PillTabs className="ml-auto" items={MODES} active={mode} onChange={onModeChange} />
+          <PillTabs
+            className="ml-auto shrink-0"
+            items={MODES}
+            active={mode}
+            onChange={(key) => {
+              const next = MODES.find((item) => item.key === key)
+              if (next) onModeChange(next.key)
+            }}
+          />
         )}
         <button
           type="button"

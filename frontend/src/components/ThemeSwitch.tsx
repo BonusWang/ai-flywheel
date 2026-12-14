@@ -1,66 +1,127 @@
 import React, { useEffect, useState } from 'react'
-import { Moon, Sun } from 'lucide-react'
+import { Monitor, Moon, Sun } from 'lucide-react'
 
-export type ThemeChoice = 'dark' | 'light'
+type Choice = 'dark' | 'system' | 'light'
 
-const STORAGE_KEY = 'flywheel-theme'
-export const THEME_CHANGE_EVENT = 'flywheel-theme-change'
+const OPTIONS: Array<{ key: Choice; label: string; icon: React.ReactNode }> = [
+  { key: 'dark', label: '深色', icon: <Moon className="w-3.5 h-3.5" /> },
+  { key: 'system', label: '跟随系统', icon: <Monitor className="w-3.5 h-3.5" /> },
+  { key: 'light', label: '浅色', icon: <Sun className="w-3.5 h-3.5" /> },
+]
 
-/** The theme in force: the saved choice, else the OLED dark theme. */
-export function readSavedTheme(): ThemeChoice {
-  try {
-    return localStorage.getItem(STORAGE_KEY) === 'light' ? 'light' : 'dark'
-  } catch {
-    return 'dark'
-  }
+const THEME_EVENT = 'flywheel-theme-change'
+let transitionTimer: number | null = null
+
+function readSavedChoice(): Choice {
+  if (typeof window === 'undefined') return 'system'
+  const saved = localStorage.getItem('flywheel-theme')
+  if (saved === 'dark' || saved === 'light') return saved
+  return 'system'
 }
 
-export function applyTheme(choice: ThemeChoice): void {
-  document.documentElement.setAttribute('data-theme', choice)
-  try {
-    localStorage.setItem(STORAGE_KEY, choice)
-  } catch {
-    // Storage is unavailable: the choice lasts for as long as the page is open.
+function applyTheme(choice: Choice) {
+  const root = document.documentElement
+  root.classList.add('theme-transitioning')
+  if (transitionTimer) window.clearTimeout(transitionTimer)
+  transitionTimer = window.setTimeout(() => {
+    root.classList.remove('theme-transitioning')
+    transitionTimer = null
+  }, 210)
+
+  if (choice === 'system') {
+    localStorage.removeItem('flywheel-theme')
+    const dark = window.matchMedia('(prefers-color-scheme: dark)').matches
+    root.setAttribute('data-theme', dark ? 'dark' : 'light')
+  } else {
+    localStorage.setItem('flywheel-theme', choice)
+    root.setAttribute('data-theme', choice)
   }
-  window.dispatchEvent(new CustomEvent(THEME_CHANGE_EVENT, { detail: choice }))
+  window.dispatchEvent(new CustomEvent(THEME_EVENT, { detail: choice }))
 }
 
-/**
- * The one theme control: OLED dark (the default) or the high-contrast light theme.
- * There is no "follow the system" position — a console that changes with the clock
- * reads as two different products.
- */
 export const ThemeSwitch: React.FC<{ className?: string }> = ({ className = '' }) => {
-  const [choice, setChoice] = useState<ThemeChoice>(readSavedTheme)
+  const [current, setCurrent] = useState<Choice>(readSavedChoice)
 
   useEffect(() => {
-    const onExternal = (event: Event) => setChoice((event as CustomEvent<ThemeChoice>).detail)
-    window.addEventListener(THEME_CHANGE_EVENT, onExternal)
-    return () => window.removeEventListener(THEME_CHANGE_EVENT, onExternal)
+    const onSync = () => setCurrent(readSavedChoice())
+    window.addEventListener(THEME_EVENT, onSync)
+    return () => window.removeEventListener(THEME_EVENT, onSync)
   }, [])
 
-  const dark = choice === 'dark'
+  const index = OPTIONS.findIndex((o) => o.key === current)
+
+  return (
+    <div
+      role="radiogroup"
+      aria-label="外观"
+      className={`relative grid h-[34px] grid-cols-3 rounded-full border border-line bg-bg-sunk p-[3px] ${className}`}
+    >
+      <span
+        aria-hidden="true"
+        className="absolute inset-y-[3px] left-[3px] w-[calc((100%-6px)/3)] rounded-full border border-line bg-surface shadow-[var(--shadow-card)] transition-transform duration-[220ms] ease-[var(--ease-out-quint)]"
+        style={{ transform: `translate3d(${index * 100}%, 0, 0)` }}
+      />
+      {OPTIONS.map((o) => (
+        <button
+          key={o.key}
+          type="button"
+          role="radio"
+          aria-checked={current === o.key}
+          title={o.label}
+          onClick={() => {
+            setCurrent(o.key)
+            applyTheme(o.key)
+          }}
+          className={`pressable-sm relative z-10 flex items-center justify-center rounded-full transition-colors duration-150 ${
+            current === o.key ? 'text-ink' : 'text-ink-4 hover:text-ink-2'
+          }`}
+        >
+          {o.icon}
+          <span className="sr-only">{o.label}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** Compact single-button theme switcher for mobile / narrow header. */
+export const ThemeCycleButton: React.FC<{ className?: string }> = ({ className = '' }) => {
+  const [current, setCurrent] = useState<Choice>(readSavedChoice)
+
+  useEffect(() => {
+    const onSync = () => setCurrent(readSavedChoice())
+    window.addEventListener(THEME_EVENT, onSync)
+    return () => window.removeEventListener(THEME_EVENT, onSync)
+  }, [])
+
+  const nextChoice = (): Choice => {
+    const isDarkNow = document.documentElement.getAttribute('data-theme') === 'dark'
+    return isDarkNow ? 'light' : 'dark'
+  }
+
+  const isDark =
+    current === 'dark' ||
+    (current === 'system' &&
+      typeof document !== 'undefined' &&
+      document.documentElement.getAttribute('data-theme') === 'dark')
+
   return (
     <button
       type="button"
-      role="switch"
-      aria-checked={dark}
-      aria-label="OLED 深色主题"
-      title={dark ? '当前：OLED 深色，点击切换到浅色' : '当前：浅色，点击切换到 OLED 深色'}
       onClick={() => {
-        const next: ThemeChoice = dark ? 'light' : 'dark'
+        const next = nextChoice()
+        setCurrent(next)
         applyTheme(next)
-        setChoice(next)
       }}
-      className={`pressable flex h-8 w-full items-center gap-2.5 rounded-[var(--radius-control)] px-2.5 text-[12.5px] font-medium text-ink-3 hover:bg-bg-sunk hover:text-ink ${className}`}
+      title={isDark ? '切换为浅色外观' : '切换为深色外观'}
+      aria-label={isDark ? '切换为浅色外观' : '切换为深色外观'}
+      className={`pressable-sm flex size-8 items-center justify-center rounded-[var(--radius-control)] border border-line bg-surface text-ink-3 hover:border-line-strong hover:text-ink ${className}`}
     >
-      <span
-        className={`flex w-5 shrink-0 justify-center ${dark ? 'text-accent' : 'text-amber'}`}
-      >
-        {dark ? <Moon className="size-4" /> : <Sun className="size-4" />}
-      </span>
-      <span className="num w-7 text-[11px] font-semibold text-ink-2">{dark ? 'DK' : 'LT'}</span>
-      <span>{dark ? 'OLED 深色' : '高对比浅色'}</span>
+      {isDark ? (
+        <Sun key="sun" className="w-4 h-4 animate-check-pop" />
+      ) : (
+        <Moon key="moon" className="w-4 h-4 animate-check-pop" />
+      )}
     </button>
   )
 }

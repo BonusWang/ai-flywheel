@@ -145,13 +145,13 @@ export const Modal: React.FC<{
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-3"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4"
     >
       {/* Backdrop */}
       <div
         aria-hidden="true"
         onClick={() => onCloseRef.current()}
-        className={`fixed inset-0 bg-ink/35 transition-opacity duration-[180ms] ease-[var(--ease-out-quint)] ${
+        className={`fixed inset-0 bg-ink/35 backdrop-blur-[2px] transition-opacity duration-[180ms] ease-[var(--ease-out-quint)] ${
           visible ? 'opacity-100' : 'opacity-0'
         }`}
       />
@@ -184,7 +184,7 @@ export const Modal: React.FC<{
             </button>
           </div>
         </div>
-        <div className="p-3 overflow-y-auto overscroll-contain flex-1">{children}</div>
+        <div className="p-5 overflow-y-auto overscroll-contain flex-1">{children}</div>
         {footer && (
           <div className="shrink-0 border-t border-line bg-surface-2 px-5 py-3">{footer}</div>
         )}

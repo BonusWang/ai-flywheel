@@ -25,10 +25,10 @@ export const AutomationsWatchdogsSection: React.FC<Props> = ({
 }) => (
   <section
     id="automation-sec-daemons"
-    className="card p-3 sm:p-3 space-y-3 scroll-mt-20 lg:scroll-mt-6"
+    className="card p-5 sm:p-6 space-y-4 scroll-mt-20 lg:scroll-mt-6"
   >
     <div>
-      <h2 className="text-[14px] font-semibold text-ink">后台守护</h2>
+      <h2 className="text-[16px] font-semibold text-ink">后台守护</h2>
       <p className="mt-1 text-[12.5px] text-ink-3">
         常驻服务期间自动看护中断批次与飞书审批通道，异常时自动清理恢复。
       </p>
@@ -36,14 +36,14 @@ export const AutomationsWatchdogsSection: React.FC<Props> = ({
 
     <div className="grid gap-4 md:grid-cols-2">
       {/* Recovery Watchdog */}
-      <div className="rounded-[var(--radius-tile)] border border-line-soft bg-bg-sunk/50 p-3 space-y-2.5">
+      <div className="rounded-[var(--radius-tile)] border border-line-soft bg-bg-sunk/50 p-4 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-semibold text-[13.5px] text-ink">
             <ShieldCheck className="w-4 h-4 text-accent" />
             <span>异常中断自动恢复</span>
           </div>
           <span
-            className={`inline-flex items-center gap-1 rounded-[var(--radius-mark)] px-2.5 py-0.5 text-[11px] font-medium ${
+            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
               recovery?.role_active
                 ? 'bg-ok-soft text-ok-ink'
                 : 'bg-bg-muted text-ink-3'
@@ -77,14 +77,14 @@ export const AutomationsWatchdogsSection: React.FC<Props> = ({
       </div>
 
       {/* Feishu Outbox & Click Listener */}
-      <div className="rounded-[var(--radius-tile)] border border-line-soft bg-bg-sunk/50 p-3 space-y-2.5">
+      <div className="rounded-[var(--radius-tile)] border border-line-soft bg-bg-sunk/50 p-4 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-semibold text-[13.5px] text-ink">
             <Bell className="w-4 h-4 text-accent" />
             <span>飞书消息与卡片审批</span>
           </div>
           <span
-            className={`inline-flex items-center gap-1 rounded-[var(--radius-mark)] px-2.5 py-0.5 text-[11px] font-medium ${
+            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
               feishu?.availability === 'ok'
                 ? 'bg-ok-soft text-ok-ink'
                 : feishu?.enabled

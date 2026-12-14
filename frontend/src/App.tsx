@@ -1,35 +1,33 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
+  Activity,
+  Clock,
   GitBranch,
-  Inbox as InboxIcon,
-  Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
+  Info,
   RefreshCw,
-  Search,
   Settings,
   Shield,
-  Sun,
 } from 'lucide-react'
 import { api } from './api'
-import { CommandPalette, type Command as PaletteCommand } from './components/CommandPalette'
-import { THEME_CHANGE_EVENT, ThemeSwitch, applyTheme, readSavedTheme } from './components/ThemeSwitch'
+import { ThemeCycleButton, ThemeSwitch } from './components/ThemeSwitch'
+import { BackToTop } from './components/ui/BackToTop'
 import { ToastProvider } from './components/ui/Toast'
+import { formatShanghaiToday } from './lib/labels'
+import { AboutPage } from './pages/AboutPage'
+import { AutomationsPage } from './pages/AutomationsPage'
 import { ConnectPolicyPage } from './pages/ConnectPolicyPage'
-import { InboxPage } from './pages/InboxPage'
+import { HomePage } from './pages/HomePage'
 import { RulesRetroPage } from './pages/RulesRetroPage'
-import { RunsPage } from './pages/RunsPage'
+import { WorkflowsPage } from './pages/WorkflowsPage'
 import type { OverviewResponse } from './types'
 
-/** The four spaces of the console. */
-export type PageKey = 'inbox' | 'runs' | 'rules' | 'settings'
+export type PageKey = 'home' | 'runs' | 'automations' | 'rules' | 'settings' | 'about'
 
 export interface RouteIntent {
   runsTab?: 'queue' | 'pipeline'
   queueStatus?: string
   runId?: string
-  /** `guidelines`, `clues` and `outcomes` are the names of the former tabs; they land on the tab that holds their content. */
-  rulesTab?: 'rules' | 'clues' | 'assets' | 'outcomes' | 'guidelines' | 'policies'
+  rulesTab?: 'rules' | 'clues' | 'assets' | 'outcomes' | 'guidelines'
   cluesSub?: 'action' | 'observations' | 'dissents' | 'retros'
   assetsDocFilter?: 'all' | 'expired' | 'fresh'
   assetsSkillFilter?: 'all' | 'used' | 'untested' | 'failing'
@@ -41,18 +39,13 @@ export interface RouteIntent {
 export type NavigateFn = (page: PageKey, intent?: RouteIntent) => void
 
 const PAGE_PATHS: Record<PageKey, string> = {
-  inbox: '/',
+  home: '/',
   runs: '/runs',
+  automations: '/automations',
   rules: '/rules',
   settings: '/settings',
+  about: '/about',
 }
-
-const RUNS_TABS = ['queue', 'pipeline']
-const RULES_TABS = ['rules', 'clues', 'assets', 'outcomes', 'guidelines', 'policies']
-const CLUES_SUBS = ['action', 'observations', 'dissents', 'retros']
-const SETTINGS_TABS = ['connect', 'storage', 'test']
-
-const inList = (value: string, list: ReadonlyArray<string>): boolean => list.includes(value)
 
 function parseLocation(pathname: string, search: string): {
   page: PageKey
@@ -64,26 +57,34 @@ function parseLocation(pathname: string, search: string): {
 
   const tab = params.get('tab') || ''
   if (clean === '/workflows' || clean === '/runs') {
-    if (inList(tab, RUNS_TABS)) intent.runsTab = tab as RouteIntent['runsTab']
+    if (tab === 'queue' || tab === 'pipeline') intent.runsTab = tab
     const status = params.get('status')
     if (status) intent.queueStatus = status
     const run = params.get('run')
     if (run) intent.runId = run
     return { page: 'runs', intent }
   }
-  // The schedule is part of the Runs space now.
   if (clean === '/automations' || clean === '/scheduler') {
-    return { page: 'runs', intent }
+    return { page: 'automations', intent }
   }
-  // The policies are the third tab of Governance now.
   if (clean === '/policies') {
-    intent.rulesTab = 'policies'
+    intent.rulesTab = 'guidelines'
     return { page: 'rules', intent }
   }
   if (clean === '/rules') {
-    if (inList(tab, RULES_TABS)) intent.rulesTab = tab as RouteIntent['rulesTab']
+    if (
+      tab === 'rules' ||
+      tab === 'clues' ||
+      tab === 'assets' ||
+      tab === 'outcomes' ||
+      tab === 'guidelines'
+    ) {
+      intent.rulesTab = tab
+    }
     const sub = params.get('sub')
-    if (sub && inList(sub, CLUES_SUBS)) intent.cluesSub = sub as RouteIntent['cluesSub']
+    if (sub === 'action' || sub === 'observations' || sub === 'dissents' || sub === 'retros') {
+      intent.cluesSub = sub
+    }
     const doc = params.get('doc')
     if (doc === 'all' || doc === 'expired' || doc === 'fresh') intent.assetsDocFilter = doc
     const skill = params.get('skill')
@@ -101,14 +102,15 @@ function parseLocation(pathname: string, search: string): {
     return { page: 'settings', intent }
   }
   if (clean === '/settings') {
-    if (inList(tab, SETTINGS_TABS)) intent.settingsTab = tab as RouteIntent['settingsTab']
+    if (tab === 'connect' || tab === 'storage' || tab === 'test') {
+      intent.settingsTab = tab
+    }
     return { page: 'settings', intent }
   }
-  // The former About page is the foot of the System page.
   if (clean === '/about') {
-    return { page: 'settings', intent }
+    return { page: 'about', intent }
   }
-  return { page: 'inbox', intent }
+  return { page: 'home', intent }
 }
 
 function buildUrl(page: PageKey, intent?: RouteIntent): string {
@@ -120,7 +122,7 @@ function buildUrl(page: PageKey, intent?: RouteIntent): string {
     if (intent.queueStatus) params.set('status', intent.queueStatus)
     if (intent.runId) params.set('run', intent.runId)
   } else if (page === 'rules') {
-    if (intent.rulesTab && intent.rulesTab !== 'rules') params.set('tab', intent.rulesTab)
+    if (intent.rulesTab) params.set('tab', intent.rulesTab)
     if (intent.cluesSub) params.set('sub', intent.cluesSub)
     if (intent.assetsDocFilter) params.set('doc', intent.assetsDocFilter)
     if (intent.assetsSkillFilter) params.set('skill', intent.assetsSkillFilter)
@@ -131,31 +133,9 @@ function buildUrl(page: PageKey, intent?: RouteIntent): string {
   return qs ? `${base}?${qs}` : base
 }
 
-const SIDEBAR_KEY = 'flywheel-sidebar'
-
-/** Whether the sidebar is wide: it starts wide and stays the way it was left. */
-const readSidebarWide = (): boolean => {
-  try {
-    return localStorage.getItem(SIDEBAR_KEY) !== 'narrow'
-  } catch {
-    return true
-  }
+function TodayLabel() {
+  return <span className="num text-[12px] text-ink-4">{formatShanghaiToday()}</span>
 }
-
-interface NavItem {
-  key: PageKey
-  label: string
-  /** One line on what the space is for; shown when the sidebar is folded. */
-  hint: string
-  icon: React.FC<{ className?: string }>
-}
-
-const NAV: ReadonlyArray<NavItem> = [
-  { key: 'inbox', label: 'Inbox', hint: '等你拍板的事：审批、错题、分歧、审计', icon: InboxIcon },
-  { key: 'runs', label: 'Runs', hint: '沉淀队列、批次流水线与定时调度', icon: GitBranch },
-  { key: 'rules', label: 'Governance', hint: '规则、知识资产与策略 YAML', icon: Shield },
-  { key: 'settings', label: 'System', hint: '接入、目录与模型、沙箱', icon: Settings },
-]
 
 function AppShell() {
   const initial = parseLocation(window.location.pathname, window.location.search)
@@ -163,33 +143,28 @@ function AppShell() {
   const [routeIntent, setRouteIntent] = useState<RouteIntent>({ ...initial.intent, nonce: 1 })
   const [overview, setOverview] = useState<OverviewResponse | null>(null)
   const [sseConnected, setSseConnected] = useState(false)
-  /** Bumped by a write the console itself made, and by a finished run: every space re-reads. */
   const [refreshToken, setRefreshToken] = useState(0)
-  /** Bumped by every run event: the Runs space follows a batch as it moves. */
   const [runsRefreshToken, setRunsRefreshToken] = useState(0)
-  /** Bumped when a run changes state or the queue moves — not on every node, which the Inbox does not show. */
-  const [inboxRefreshToken, setInboxRefreshToken] = useState(0)
-  const [collapsed, setCollapsed] = useState<boolean>(() => !readSidebarWide())
-  const [theme, setTheme] = useState(readSavedTheme)
-  const [paletteOpen, setPaletteOpen] = useState(false)
-  const mainRef = useRef<HTMLElement | null>(null)
 
-  useEffect(() => {
-    const onTheme = (event: Event) => setTheme((event as CustomEvent<'dark' | 'light'>).detail)
-    window.addEventListener(THEME_CHANGE_EVENT, onTheme)
-    return () => window.removeEventListener(THEME_CHANGE_EVENT, onTheme)
-  }, [])
+  // Measured sliding indicator for desktop sidebar nav
+  const navRef = useRef<HTMLElement>(null)
+  const navItemRefs = useRef<Map<PageKey, HTMLButtonElement>>(new Map())
+  const [navPill, setNavPill] = useState<{ y: number; h: number; visible: boolean }>({
+    y: 0,
+    h: 40,
+    visible: false,
+  })
+  const [navAnimated, setNavAnimated] = useState(false)
 
-  const navigate: NavigateFn = useCallback((next, intent) => {
+  const navigate: NavigateFn = useCallback((next: PageKey, intent?: RouteIntent) => {
     setPageState(next)
-    setRouteIntent({ ...(intent ?? {}), nonce: Date.now() })
-    const target = buildUrl(next, intent)
-    const current = `${window.location.pathname}${window.location.search}`
-    if (current !== target) {
-      window.history.pushState(null, '', target)
+    setRouteIntent({ ...(intent || {}), nonce: Date.now() })
+    const targetUrl = buildUrl(next, intent)
+    const currentUrl = `${window.location.pathname}${window.location.search}`
+    if (currentUrl !== targetUrl) {
+      window.history.pushState(null, '', targetUrl)
     }
-    // The page column is the one that scrolls; a new page starts at its top.
-    mainRef.current?.scrollTo({ top: 0 })
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
   }, [])
 
   useEffect(() => {
@@ -200,32 +175,6 @@ function AppShell() {
     }
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
-  }, [])
-
-  // An old address is replaced by the page that is really shown, so that a reload, a bookmark
-  // or the back button lands there.
-  useEffect(() => {
-    const clean = window.location.pathname.replace(/\/+$/, '') || '/'
-    if (clean === '/about') {
-      window.history.replaceState(null, '', '/settings')
-      return
-    }
-    const landed = parseLocation(window.location.pathname, window.location.search)
-    if (clean !== PAGE_PATHS[landed.page]) {
-      window.history.replaceState(null, '', buildUrl(landed.page, landed.intent))
-    }
-  }, [])
-
-  const toggleSidebar = useCallback(() => {
-    setCollapsed((prev) => {
-      const next = !prev
-      try {
-        localStorage.setItem(SIDEBAR_KEY, next ? 'narrow' : 'wide')
-      } catch {
-        // Storage is unavailable: the sidebar stays as it is for as long as the page is open.
-      }
-      return next
-    })
   }, [])
 
   const refreshOverview = useCallback(() => {
@@ -239,312 +188,297 @@ function AppShell() {
     refreshOverview()
     setRefreshToken((n) => n + 1)
     setRunsRefreshToken((n) => n + 1)
-    setInboxRefreshToken((n) => n + 1)
   }, [refreshOverview])
 
-  // One event stream for the whole console. Each event re-reads only what it can change:
-  // a node moving is followed by Runs alone, a run changing state also by the Inbox, and a
-  // finished run by everything.
-  // Each space reads for itself when it mounts, so the first read here is the shell's own;
-  // a token is bumped only by a write the console made or by a finished run.
   useEffect(() => {
-    refreshOverview()
+    refreshAll()
     const es = new EventSource('/api/events')
     es.addEventListener('connected', () => setSseConnected(true))
-    const onNode = () => {
+
+    // Scoped SSE refresh: live node/queue updates refresh overview + runs/automations
+    // without needlessly resetting unrelated governance/policy forms.
+    const onRunLive = () => {
       refreshOverview()
       setRunsRefreshToken((n) => n + 1)
     }
-    const onRunState = () => {
-      refreshOverview()
-      setRunsRefreshToken((n) => n + 1)
-      setInboxRefreshToken((n) => n + 1)
-    }
-    es.addEventListener('node_update', onNode)
-    for (const name of [
-      'run_started',
-      'awaiting_approval',
-      'run_failed',
-      'run_rejected',
-      'queue_updated',
-      'automation_updated',
-    ]) {
-      es.addEventListener(name, onRunState)
-    }
-    es.addEventListener('run_completed', refreshAll)
+    const onGlobalLive = () => refreshAll()
+
+    es.addEventListener('run_started', onRunLive)
+    es.addEventListener('node_update', onRunLive)
+    es.addEventListener('awaiting_approval', onRunLive)
+    es.addEventListener('queue_updated', onRunLive)
+    es.addEventListener('run_completed', onGlobalLive)
+    es.addEventListener('run_failed', onRunLive)
+    es.addEventListener('run_rejected', onRunLive)
+    es.addEventListener('automation_updated', onRunLive)
     es.onerror = () => setSseConnected(false)
     return () => es.close()
   }, [refreshAll, refreshOverview])
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-        event.preventDefault()
-        setPaletteOpen((open) => !open)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
-
   const brandName = overview?.site?.brand?.name || 'AI Flywheel'
   const hasApprovalWaiting = overview?.latest_run?.status === 'AWAITING_APPROVAL'
-  const dots: Partial<Record<PageKey, boolean>> = { inbox: hasApprovalWaiting }
 
-  const commands = useMemo<PaletteCommand[]>(
-    () => [
-      { id: 'inbox', group: '前往', label: 'Inbox', keywords: '收件箱 审批 错题 分歧 inbox', run: () => navigate('inbox') },
-      {
-        id: 'runs-queue',
-        group: '前往',
-        label: 'Runs · 沉淀队列库存',
-        keywords: 'runs 队列 待整理 queue',
-        run: () => navigate('runs', { runsTab: 'queue' }),
-      },
-      {
-        id: 'runs-pipeline',
-        group: '前往',
-        label: 'Runs · 执行流水线',
-        keywords: 'runs 批次 排程 调度 pipeline schedule',
-        run: () => navigate('runs', { runsTab: 'pipeline' }),
-      },
-      {
-        id: 'rules',
-        group: '前往',
-        label: 'Governance · 规则与错题',
-        keywords: 'governance 规则 审计 rules',
-        run: () => navigate('rules', { rulesTab: 'rules' }),
-      },
-      {
-        id: 'clues',
-        group: '前往',
-        label: 'Governance · 错题、分歧与异常线索',
-        keywords: 'governance 观察池 分歧 线索 clues',
-        run: () => navigate('rules', { rulesTab: 'clues' }),
-      },
-      {
-        id: 'assets',
-        group: '前往',
-        label: 'Governance · 知识与 Skill 资产',
-        keywords: 'governance 资产 保鲜 台账 skills knowledge',
-        run: () => navigate('rules', { rulesTab: 'assets' }),
-      },
-      {
-        id: 'policies',
-        group: '前往',
-        label: 'Governance · 策略 YAML',
-        keywords: 'governance 策略 配置 policy yaml',
-        run: () => navigate('rules', { rulesTab: 'policies' }),
-      },
-      {
-        id: 'connect',
-        group: '前往',
-        label: 'System · 连接 AI 工具',
-        keywords: 'system 接入 mcp hook connect',
-        run: () => navigate('settings', { settingsTab: 'connect' }),
-      },
-      {
-        id: 'storage',
-        group: '前往',
-        label: 'System · 目录与模型',
-        keywords: 'system 设置 存储 模型 渠道 storage',
-        run: () => navigate('settings', { settingsTab: 'storage' }),
-      },
-      {
-        id: 'sandbox',
-        group: '前往',
-        label: 'System · 模拟测试',
-        keywords: 'system 沙箱 自测 sandbox test',
-        run: () => navigate('settings', { settingsTab: 'test' }),
-      },
-      {
-        id: 'theme',
-        group: '操作',
-        label: theme === 'dark' ? '切换到高对比浅色主题' : '切换到 OLED 深色主题',
-        keywords: 'theme 主题 浅色 深色 light dark',
-        run: () => applyTheme(theme === 'dark' ? 'light' : 'dark'),
-      },
-      {
-        id: 'sidebar',
-        group: '操作',
-        label: collapsed ? '展开导航栏' : '收起导航栏',
-        keywords: 'sidebar 导航 侧栏 折叠',
-        run: toggleSidebar,
-      },
-    ],
-    [navigate, theme, collapsed, toggleSidebar]
-  )
+  const mainNav: Array<{
+    key: PageKey
+    label: string
+    shortLabel: string
+    icon: React.FC<{ className?: string }>
+    dot?: boolean
+  }> = [
+    { key: 'home', label: '今日态势', shortLabel: '态势', icon: Activity },
+    {
+      key: 'runs',
+      label: '沉淀与审批',
+      shortLabel: '沉淀',
+      icon: GitBranch,
+      dot: hasApprovalWaiting,
+    },
+    { key: 'automations', label: '自动化调度', shortLabel: '调度', icon: Clock },
+    { key: 'rules', label: '规则与进化', shortLabel: '规则', icon: Shield },
+    { key: 'settings', label: '接入与设置', shortLabel: '设置', icon: Settings },
+  ]
 
-  const toggleTheme = () => applyTheme(theme === 'dark' ? 'light' : 'dark')
+  useLayoutEffect(() => {
+    const btn = navItemRefs.current.get(page)
+    if (!btn) {
+      setNavPill((prev) => ({ ...prev, visible: false }))
+      return
+    }
+    setNavPill({ y: btn.offsetTop, h: btn.offsetHeight, visible: true })
+    const raf = requestAnimationFrame(() => setNavAnimated(true))
+    return () => cancelAnimationFrame(raf)
+  }, [page])
+
+  const activeMobileIdx = mainNav.findIndex((m) => m.key === page)
 
   return (
-    <div className="flex h-dvh min-w-[1180px] bg-bg text-ink">
-      {/* Sidebar: 220px with names, 56px with icons only. */}
-      <aside
-        className={`flex shrink-0 flex-col border-r border-line bg-sidebar transition-[width] duration-[160ms] ease-[var(--ease-out-quint)] motion-reduce:transition-none ${
-          collapsed ? 'w-14' : 'w-[220px]'
-        }`}
-      >
-        <div className={`flex h-12 shrink-0 items-center ${collapsed ? 'justify-center' : 'gap-2.5 px-3'}`}>
-          <button
-            type="button"
-            onClick={() => navigate('inbox')}
-            aria-label={`${brandName} · Inbox`}
-            title={`${brandName} · Inbox`}
-            className="pressable flex size-8 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-accent text-accent-contrast"
-          >
-            <RefreshCw className="size-4" />
-          </button>
-          {!collapsed && (
-            <span className="min-w-0 truncate text-[13.5px] font-bold tracking-tight text-ink">{brandName}</span>
-          )}
-        </div>
+    <div className="min-h-dvh flex bg-bg text-ink">
+      {/* Minimal Desktop Left Sidebar (5 main + About) */}
+      <aside className="sticky top-0 hidden h-dvh w-[204px] shrink-0 flex-col border-r border-line bg-sidebar px-3 pb-3.5 pt-6 lg:flex">
+        <button
+          type="button"
+          onClick={() => navigate('home')}
+          className="pressable mb-5 flex h-[44px] items-center gap-2 px-1.5 text-left text-ink rounded-[var(--radius-control)]"
+        >
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-accent text-accent-contrast">
+            <RefreshCw className="w-3.5 h-3.5" />
+          </span>
+          <span className="min-w-0 truncate text-[14px] font-bold tracking-tight">
+            {brandName}
+          </span>
+        </button>
 
-        <nav aria-label="主导航" className="flex flex-col gap-0.5 px-2">
-          {NAV.map((item) => {
-            const active = page === item.key
+        <nav
+          ref={navRef}
+          className="relative -mx-1 flex-1 overflow-y-auto px-1 flex flex-col gap-1"
+          aria-label="主导航"
+        >
+          {/* Smooth sliding active pill */}
+          {navPill.visible && (
+            <span
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-x-1 top-0 rounded-[var(--radius-control)] bg-accent/10 dark:bg-accent-soft ${
+                navAnimated
+                  ? 'transition-[transform,height,opacity] duration-[220ms] ease-[var(--ease-out-quint)]'
+                  : ''
+              }`}
+              style={{
+                transform: `translate3d(0, ${navPill.y}px, 0)`,
+                height: `${navPill.h}px`,
+              }}
+            />
+          )}
+          {mainNav.map((item) => {
+            const isActive = page === item.key
             const Icon = item.icon
             return (
               <button
                 key={item.key}
+                ref={(node) => {
+                  if (node) navItemRefs.current.set(item.key, node)
+                  else navItemRefs.current.delete(item.key)
+                }}
                 type="button"
                 onClick={() => navigate(item.key)}
-                aria-label={item.label}
-                aria-current={active ? 'page' : undefined}
-                title={collapsed ? `${item.label} · ${item.hint}` : item.hint}
-                className={`pressable relative flex h-9 w-full items-center gap-2.5 rounded-[var(--radius-control)] text-[13px] transition-colors duration-[110ms] ${
-                  collapsed ? 'justify-center' : 'px-2.5'
-                } ${
-                  active
-                    ? 'bg-accent/12 font-semibold text-ink'
-                    : 'font-medium text-ink-3 hover:bg-bg-sunk hover:text-ink'
+                aria-current={isActive ? 'page' : undefined}
+                className={`pressable relative z-10 flex h-10 w-full items-center gap-2.5 rounded-[var(--radius-control)] px-2.5 text-[14px] ${
+                  isActive
+                    ? 'font-semibold text-ink'
+                    : 'font-medium text-ink-3 hover:bg-bg-sunk/70 hover:text-ink'
                 }`}
               >
-                {active && (
+                <span
+                  className={`flex w-[20px] shrink-0 justify-center transition-colors duration-150 ${
+                    isActive ? 'text-accent' : ''
+                  }`}
+                >
+                  <Icon className="w-[17px] h-[17px]" />
+                </span>
+                <span className="min-w-0 truncate">{item.label}</span>
+                {item.dot && (
                   <span
-                    aria-hidden="true"
-                    className={`absolute top-1.5 bottom-1.5 w-0.5 rounded-full bg-accent ${collapsed ? 'left-0' : '-left-2'}`}
+                    className="status-dot-live ml-auto shrink-0 bg-amber"
+                    title="有批次等待审批"
                   />
                 )}
-                <Icon className={`size-4 shrink-0 ${active ? 'text-accent' : ''}`} />
-                {!collapsed && <span className="min-w-0 truncate">{item.label}</span>}
-                {dots[item.key] &&
-                  (collapsed ? (
-                    <span
-                      aria-label="有批次等待审批"
-                      className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-amber"
-                    />
-                  ) : (
-                    <span className="status-dot-live ml-auto bg-amber" title="有批次等待审批" />
-                  ))}
               </button>
             )
           })}
         </nav>
 
-        <div className="mt-2 px-2">
+        {/* Bottom quiet area: About + Theme + Status */}
+        <div className="mt-2 space-y-2.5 px-1 pt-2.5 border-t border-line-soft">
           <button
             type="button"
-            onClick={() => setPaletteOpen(true)}
-            aria-label="打开命令面板"
-            title="命令面板（Ctrl/Cmd+K）"
-            className={`pressable flex h-9 w-full items-center gap-2.5 rounded-[var(--radius-control)] border border-line bg-surface text-[12px] text-ink-3 hover:border-line-strong hover:text-ink ${
-              collapsed ? 'justify-center' : 'px-2.5'
+            onClick={() => navigate('about')}
+            aria-current={page === 'about' ? 'page' : undefined}
+            className={`pressable flex h-9 w-full items-center gap-2.5 rounded-[var(--radius-control)] px-2 text-[13.5px] ${
+              page === 'about'
+                ? 'bg-accent/10 font-semibold text-ink dark:bg-accent-soft'
+                : 'font-medium text-ink-3 hover:bg-bg-sunk hover:text-ink'
             }`}
           >
-            <Search className="size-4 shrink-0" />
-            {!collapsed && (
-              <>
-                <span className="min-w-0 flex-1 truncate text-left">搜索与跳转</span>
-                <kbd className="rounded-[3px] border border-line bg-bg-muted px-1.5 py-px font-sans text-[11px] text-ink-2">
-                  Ctrl K
-                </kbd>
-              </>
-            )}
+            <Info className={`w-4 h-4 ${page === 'about' ? 'text-accent' : ''}`} />
+            <span>关于</span>
           </button>
-        </div>
 
-        <div className="mt-auto border-t border-line-soft px-2 pb-2 pt-2">
-          {collapsed ? (
-            <button
-              type="button"
-              onClick={toggleTheme}
-              role="switch"
-              aria-checked={theme === 'dark'}
-              aria-label="OLED 深色主题"
-              title={theme === 'dark' ? '当前：OLED 深色，点击切换到浅色' : '当前：浅色，点击切换到 OLED 深色'}
-              className="icon-button mx-auto flex"
+          <ThemeSwitch className="mx-0.5" />
+
+          <div className="flex items-center justify-between px-1.5 text-[11px] text-ink-4">
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                className={`size-1.5 rounded-full transition-colors duration-200 ${
+                  sseConnected ? 'bg-ok' : 'status-dot-live bg-amber'
+                }`}
+              />
+              <span>{sseConnected ? '实时同步中' : '重连中…'}</span>
+            </span>
+            <a
+              href="/llms.txt"
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-ink-2 transition-colors"
             >
-              {theme === 'dark' ? <Moon className="size-4 text-accent" /> : <Sun className="size-4 text-amber" />}
-            </button>
-          ) : (
-            <ThemeSwitch />
-          )}
-          <div
-            className={`flex h-7 items-center gap-2 text-[11px] text-ink-4 ${collapsed ? 'justify-center' : 'px-2.5'}`}
-            title={sseConnected ? '实时事件流已连接' : '实时事件流断开，正在重连'}
-          >
-            <span
-              className={`size-1.5 shrink-0 rounded-full transition-colors duration-200 ${
-                sseConnected ? 'bg-ok' : 'status-dot-live bg-amber'
-              }`}
-            />
-            {!collapsed && <span>{sseConnected ? '实时同步中' : '重连中…'}</span>}
+              llms.txt
+            </a>
           </div>
-          <button
-            type="button"
-            onClick={toggleSidebar}
-            aria-label={collapsed ? '展开导航栏' : '收起导航栏'}
-            aria-expanded={!collapsed}
-            title={collapsed ? '展开导航栏' : '收起导航栏'}
-            className={`pressable flex h-7 w-full items-center gap-2 text-[11px] text-ink-4 hover:text-ink-2 ${
-              collapsed ? 'justify-center' : 'px-2.5'
-            }`}
-          >
-            {collapsed ? <PanelLeftOpen className="size-3.5" /> : <PanelLeftClose className="size-3.5" />}
-            {!collapsed && <span>收起导航</span>}
-          </button>
         </div>
       </aside>
 
-      {/* The page column is the one that scrolls. */}
-      <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-3">
-        <div key={page} className="animate-page-enter mx-auto max-w-[var(--page-max-wide)]">
-          {page === 'inbox' && (
-            <InboxPage
-              overview={overview}
-              refreshToken={inboxRefreshToken}
-              onGlobalRefresh={refreshAll}
-              onNavigate={navigate}
-            />
-          )}
-          {page === 'runs' && (
-            <RunsPage
-              refreshToken={runsRefreshToken}
-              onGlobalRefresh={refreshAll}
-              onNavigate={navigate}
-              intent={routeIntent}
-            />
-          )}
-          {page === 'rules' && (
-            <RulesRetroPage refreshToken={refreshToken} onGlobalRefresh={refreshAll} intent={routeIntent} />
-          )}
-          {page === 'settings' && (
-            <ConnectPolicyPage
-              brand={overview?.site?.brand}
-              intent={routeIntent}
-              onNavigate={navigate}
-              onGlobalRefresh={refreshAll}
-            />
-          )}
-        </div>
-      </main>
+      {/* Main Content Column */}
+      <div className="min-w-0 flex-1 flex flex-col">
+        {/* Mobile Header (now includes ThemeCycleButton so mobile can switch light/dark!) */}
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-line bg-sidebar/95 backdrop-blur-md px-4 lg:hidden">
+          <button
+            type="button"
+            onClick={() => navigate('home')}
+            className="pressable flex items-center gap-2 text-ink"
+          >
+            <span className="flex size-6 items-center justify-center rounded-[var(--radius-mark)] bg-accent text-accent-contrast">
+              <RefreshCw className="w-3.5 h-3.5" />
+            </span>
+            <span className="text-[15px] font-bold">{brandName}</span>
+          </button>
+          <div className="flex items-center gap-2.5">
+            <TodayLabel />
+            <button
+              type="button"
+              onClick={() => navigate('about')}
+              className={`pressable-sm px-2 py-1 rounded-[var(--radius-mark)] text-[12.5px] font-medium ${
+                page === 'about' ? 'bg-accent-soft text-accent' : 'text-ink-3 hover:text-ink'
+              }`}
+            >
+              关于
+            </button>
+            <ThemeCycleButton />
+          </div>
+        </header>
 
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        commands={commands}
-      />
+        <main className="flex-1 px-4 pb-24 pt-5 lg:px-10 lg:pb-10 lg:pt-8">
+          <div key={page} className="animate-page-enter">
+            {page === 'home' && (
+              <HomePage overview={overview} onNavigate={navigate} onRefresh={refreshAll} />
+            )}
+            {page === 'runs' && (
+              <WorkflowsPage
+                refreshToken={runsRefreshToken}
+                onGlobalRefresh={refreshAll}
+                intent={routeIntent}
+              />
+            )}
+            {page === 'automations' && (
+              <AutomationsPage
+                refreshToken={runsRefreshToken}
+                onNavigate={navigate}
+                onGlobalRefresh={refreshAll}
+              />
+            )}
+            {page === 'rules' && (
+              <RulesRetroPage
+                refreshToken={refreshToken}
+                onGlobalRefresh={refreshAll}
+                intent={routeIntent}
+              />
+            )}
+            {page === 'settings' && (
+              <ConnectPolicyPage
+                intent={routeIntent}
+                onNavigate={navigate}
+                onGlobalRefresh={refreshAll}
+              />
+            )}
+            {page === 'about' && (
+              <AboutPage onNavigate={navigate} refreshToken={refreshToken} />
+            )}
+          </div>
+        </main>
+      </div>
+
+      {/* Mobile Bottom Tab Bar (5 clean items, sliding top accent bar + approval dot) */}
+      <nav
+        aria-label="移动端导航"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-sidebar/95 backdrop-blur-md lg:hidden"
+      >
+        <div className="relative grid grid-cols-5 py-1.5">
+          {activeMobileIdx >= 0 && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-0 left-0 h-[2px] w-[20%] px-4 transition-transform duration-[220ms] ease-[var(--ease-out-quint)]"
+              style={{ transform: `translate3d(${activeMobileIdx * 100}%, 0, 0)` }}
+            >
+              <span className="block h-full w-full rounded-full bg-accent" />
+            </span>
+          )}
+          {mainNav.map((t) => {
+            const active = page === t.key
+            const Icon = t.icon
+            return (
+              <button
+                key={t.key}
+                type="button"
+                onClick={() => navigate(t.key)}
+                aria-current={active ? 'page' : undefined}
+                className={`pressable-sm relative flex flex-col items-center gap-0.5 py-1 text-[11px] ${
+                  active ? 'font-semibold text-accent' : 'text-ink-4'
+                }`}
+              >
+                <span className="relative">
+                  <Icon className="w-[18px] h-[18px]" />
+                  {t.dot && (
+                    <span
+                      aria-label="有批次等待审批"
+                      className="status-dot-live absolute -top-0.5 -right-1.5 bg-amber ring-2 ring-sidebar"
+                    />
+                  )}
+                </span>
+                <span className="truncate">{t.shortLabel}</span>
+              </button>
+            )
+          })}
+        </div>
+      </nav>
+
+      <BackToTop />
     </div>
   )
 }

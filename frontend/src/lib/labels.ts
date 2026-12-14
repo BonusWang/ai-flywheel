@@ -107,6 +107,11 @@ export const PHASE_LABELS: Record<string, string> = {
   auto: '自动（按日期）',
 }
 
+export const SINK_TYPE_LABELS: Record<string, string> = {
+  builtin_kb: '内置笔记库',
+  local_markdown_wiki: '本地知识库',
+}
+
 /** Unified freshness tiers for knowledge notes. */
 export const FRESHNESS_TIER_SHORT: Record<string, string> = {
   volatile: '30天',
@@ -204,6 +209,20 @@ export function dictLabels(
     }
   }
   return merged
+}
+
+/** Product-facing "today" label strictly in Asia/Shanghai timezone. */
+export function formatShanghaiToday(now: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    month: 'numeric',
+    day: 'numeric',
+    weekday: 'short',
+  }).formatToParts(now)
+  const month = parts.find((p) => p.type === 'month')?.value || ''
+  const day = parts.find((p) => p.type === 'day')?.value || ''
+  const weekday = parts.find((p) => p.type === 'weekday')?.value || ''
+  return `${month}月${day}日 · ${weekday}`
 }
 
 export function formatDateYMD(iso: string | null | undefined): string {

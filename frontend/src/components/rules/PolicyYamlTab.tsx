@@ -222,13 +222,22 @@ export const PolicyYamlTab: React.FC<{
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2">
-      <div className="flex h-10 shrink-0 items-center gap-3 border-b border-line">
-        <PillTabs items={TAB_ORDER.map((id) => ({ key: id, label: POLICY_NAMES[id] }))} active={policyId} onChange={setPolicyId} />
+      {/* One row when everything fits; wraps instead of clipping or squeezing the policy tabs into two rows. */}
+      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line pb-2">
+        <PillTabs
+          className="shrink-0"
+          items={TAB_ORDER.map((id) => ({ key: id, label: POLICY_NAMES[id] }))}
+          active={policyId}
+          onChange={(key) => {
+            const next = TAB_ORDER.find((id) => id === key)
+            if (next) setPolicyId(next)
+          }}
+        />
         <div className="flex min-w-0 items-center gap-2 text-[12px]">
           <span className={`chip shrink-0 ${SOURCE_CLASS[item._source ?? 'default'] ?? SOURCE_CLASS.default}`}>
             来源：{POLICY_SOURCE_LABELS[item._source ?? 'default'] ?? item._source}
           </span>
-          <span className="truncate font-mono text-ink-3" title={item.override_path}>
+          <span className="hidden min-w-0 truncate font-mono text-ink-3 sm:inline" title={item.override_path}>
             {item.override_path}
           </span>
           {item._override_fields?.length ? (
@@ -244,6 +253,7 @@ export const PolicyYamlTab: React.FC<{
               onConfirm={reset}
               disabled={busy}
               className="btn-secondary"
+              confirmClassName="h-8 px-3 rounded-[var(--radius-control)] border border-hot bg-hot text-hot-contrast text-[12.5px] font-semibold"
             />
           ) : (
             <button type="button" onClick={discard} disabled={!dirty || busy} className="btn-secondary" title="放弃还没有保存的修改">
@@ -256,11 +266,11 @@ export const PolicyYamlTab: React.FC<{
             onClick={save}
             disabled={!dirty || busy}
             title="保存到本机覆盖文件（Ctrl/Cmd+S）"
-            className="btn-primary-action"
+            className="btn-primary-action h-8 px-3.5 rounded-[var(--radius-control)] text-[12.5px]"
           >
             <Save className="size-3.5" />
             {busy ? '保存中…' : '保存'}
-            <kbd className="ml-1 text-[10.5px] font-normal opacity-70">Ctrl+S</kbd>
+            <kbd className="ml-1 hidden text-[10.5px] font-normal opacity-70 sm:inline">Ctrl+S</kbd>
           </button>
         </div>
       </div>
@@ -277,8 +287,9 @@ export const PolicyYamlTab: React.FC<{
         </span>
       </div>
 
-      <div className="grid min-h-0 flex-1 grid-cols-2 gap-2">
-        <section className="flex min-h-0 flex-col gap-2" aria-label="策略 YAML">
+      {/* Stacked panes on small screens, each a viewport tall so that it scrolls inside itself; side by side from `md` up. */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 md:grid-cols-2">
+        <section className="flex h-[60vh] min-h-0 flex-col gap-2 md:h-auto" aria-label="策略 YAML">
           <YamlEditor
             ref={editorRef}
             value={draft}

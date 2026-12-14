@@ -45,10 +45,10 @@ export const ConnectSandboxTab: React.FC<Props> = ({ onGlobalRefresh }) => {
   }
 
   return (
-    <div key="tab-test" className="animate-tab-enter max-w-2xl card p-3 space-y-3">
+    <div key="tab-test" className="animate-tab-enter max-w-2xl card p-5 space-y-4">
       <div className="flex items-center gap-2">
         <Zap className="w-4 h-4 text-accent" />
-        <h2 className="text-[13.5px] font-bold text-ink">模拟一次开局提醒</h2>
+        <h2 className="text-[15px] font-bold text-ink">模拟一次开局提醒</h2>
       </div>
       <p className="text-[13px] text-ink-3">
         输入你准备交给 AI 的任务，立即预览系统会自动注入哪些执行规矩与避坑规则。
@@ -114,7 +114,7 @@ export const ConnectSandboxTab: React.FC<Props> = ({ onGlobalRefresh }) => {
               · 命中避坑规则{' '}
               <strong className="num text-ink">{pfResult.matched_rules.length}</strong> 条
             </div>
-            <pre className="mono text-[12px] leading-[1.65] bg-bg-sunk border border-line-soft rounded-[var(--radius-control)] p-3 whitespace-pre-wrap max-h-80 overflow-y-auto text-ink-2">
+            <pre className="mono text-[12px] leading-[1.65] bg-bg-sunk border border-line-soft rounded-[var(--radius-control)] p-3.5 whitespace-pre-wrap max-h-80 overflow-y-auto text-ink-2">
               {pfResult.compact_context}
             </pre>
           </div>

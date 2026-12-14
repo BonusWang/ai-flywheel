@@ -60,7 +60,7 @@ export const ManualSessionModal: React.FC<{
           onClose()
         }
       }}
-      className="card p-3 grid grid-cols-1 md:grid-cols-12 gap-3"
+      className="card p-4 grid grid-cols-1 md:grid-cols-12 gap-3"
     >
       <div className="md:col-span-2">
         <label className="block text-[11.5px] text-ink-4 mb-1">来源工具</label>

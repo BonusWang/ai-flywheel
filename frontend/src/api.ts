@@ -1,5 +1,6 @@
 import { ApiError, errorMessage } from './lib/errors'
 import type {
+  AboutPayload,
   AuditEventRecord,
   AutomationsSnapshot,
   ConfigSaveResponse,
@@ -94,6 +95,7 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   overview: () => req<OverviewResponse>('/api/site/overview'),
+  about: () => req<AboutPayload>('/api/site/about'),
   seed: () => req<Record<string, number>>('/api/site/seed', { method: 'POST' }),
   preflight: (body: { task: string; project?: string; client?: string }) =>
     req<PreflightResponse>('/api/site/preflight', {

@@ -70,7 +70,7 @@ export const CluesRetrosSubView: React.FC<Props> = ({
   }
 
   return (
-  <section key="sub-retros" className="animate-tab-enter card p-3 space-y-3">
+  <section key="sub-retros" className="animate-tab-enter card p-5 space-y-3.5">
     <div className="rounded-[var(--radius-tile)] bg-bg-sunk/65 border border-line-soft px-4 py-2.5 text-[12px] text-ink-3 flex items-center gap-2">
       <Radar className="w-4 h-4 text-accent shrink-0" />
       <span>

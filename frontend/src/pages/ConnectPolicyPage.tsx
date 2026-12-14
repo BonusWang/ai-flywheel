@@ -10,11 +10,9 @@ import { Switch } from '../components/ui/Switch'
 import { useToast } from '../components/ui/Toast'
 import { errorMessage } from '../lib/errors'
 import { FEISHU_LISTENER_STATE_LABELS, labelOf } from '../lib/labels'
-import type { ConnectPayload, FeishuCheckStatus, SiteProfile } from '../types'
+import type { ConnectPayload, FeishuCheckStatus } from '../types'
 
 interface Props {
-  /** The brand of the running build; shown in the footer that replaced the About page. */
-  brand?: SiteProfile['brand']
   intent?: RouteIntent
   onNavigate?: NavigateFn
   onGlobalRefresh: () => void
@@ -41,7 +39,6 @@ interface StorageDraft {
 }
 
 export const ConnectPolicyPage: React.FC<Props> = ({
-  brand,
   intent,
   onNavigate,
   onGlobalRefresh,
@@ -353,13 +350,17 @@ export const ConnectPolicyPage: React.FC<Props> = ({
           saveAdapters()
         }
       }}
-      className="mx-auto max-w-5xl space-y-3"
+      className="mx-auto max-w-[var(--page-max-wide)] space-y-5"
     >
-      <header className="flex h-9 items-center gap-3 border-b border-line">
-        <h1 className="text-[15px] font-semibold text-ink">System</h1>
-        <span className="text-[12px] text-ink-4">接入 AI 工具、目录与模型、通知渠道、沙箱自测</span>
+      <header className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-line">
+        <div>
+          <h1 className="text-[24px] font-semibold leading-[1.3] text-ink">接入与设置</h1>
+          <p className="text-[13.5px] text-ink-3 mt-1">
+            连接你的 AI 工具、指定笔记目录与后台整理模型，配好一次即可长期运行。
+          </p>
+        </div>
         {tab === 'storage' && (
-          <div className="ml-auto flex items-center gap-2">
+          <div className="flex items-center gap-2">
             {isDirty && (
               <button
                 type="button"
@@ -368,7 +369,7 @@ export const ConnectPolicyPage: React.FC<Props> = ({
                   if (baseline) applyDraft(baseline)
                   toast.push({ tone: 'info', message: '已还原未保存的设置' })
                 }}
-                className="btn-secondary"
+                className="pressable h-8 px-3 rounded-[var(--radius-control)] border border-line bg-surface text-[12.5px] text-ink-3 hover:text-ink"
               >
                 放弃修改
               </button>
@@ -377,7 +378,7 @@ export const ConnectPolicyPage: React.FC<Props> = ({
               type="button"
               disabled={!isDirty || saving}
               onClick={saveAdapters}
-              className="btn-primary-action"
+              className="pressable inline-flex items-center gap-1.5 h-8 px-3.5 rounded-[var(--radius-control)] bg-accent text-accent-contrast text-[12.5px] font-medium hover:bg-accent-ink disabled:opacity-45"
             >
               {saving ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -401,7 +402,7 @@ export const ConnectPolicyPage: React.FC<Props> = ({
       />
 
       <Collapse open={restartNotice.length > 0}>
-        <div className="rounded-[var(--radius-mark)] border border-amber/40 bg-amber-soft/55 px-3 py-2 text-[12.5px] text-ink-2">
+        <div className="rounded-[var(--radius-card)] border border-amber/40 bg-amber-soft/55 px-4 py-3 text-[12.5px] text-ink-2">
           <div className="font-semibold text-ink">
             设置已保存，以下几项需重启后台服务后生效：
           </div>
@@ -422,22 +423,22 @@ export const ConnectPolicyPage: React.FC<Props> = ({
 
       {/* Tab 2: Safety Valves, Directories, Model & Channels */}
       {tab === 'storage' && (
-        <div key="tab-storage" className="animate-tab-enter space-y-3 text-[12.5px]">
-          <section className="card space-y-3 border-accent/25 p-3">
+        <div key="tab-storage" className="animate-tab-enter space-y-4 text-[12.5px]">
+          <section className="card p-5 space-y-3.5 border-accent/25">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Shield className="w-4 h-4 text-accent" />
-                <h2 className="text-[13px] font-semibold text-ink">1. 运行护栏与审批方式</h2>
+                <h2 className="text-[14.5px] font-bold text-ink">1. 运行护栏与审批方式</h2>
               </div>
               <span className="chip">写入前护栏优先于自动模式</span>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <div>
                 <label className="block text-ink-3 mb-1">写入审批方式</label>
                 <select
                   value={approvalMode}
                   onChange={(e) => setApprovalMode(e.target.value)}
-                  className="field-input h-8 w-full px-2.5 text-[12.5px]"
+                  className="field-input w-full px-3 py-2 text-[12.5px]"
                 >
                   <option value="smart">
                     智能审批（推荐：常规笔记与规则自动通过，仅 Skill 或高风险变更需确认）
@@ -477,26 +478,26 @@ export const ConnectPolicyPage: React.FC<Props> = ({
               {onNavigate && (
                 <button
                   type="button"
-                  onClick={() => onNavigate('runs')}
+                  onClick={() => onNavigate('automations')}
                   className="pressable inline-flex items-center gap-0.5 text-accent font-semibold hover:text-accent-ink"
                 >
-                  在 Runs 调整排程
+                  前往「自动化调度」调整
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
           </section>
 
-          <div className="grid grid-cols-2 gap-3">
-            <section className="card space-y-3 p-3">
-              <h2 className="text-[13px] font-semibold text-ink">2. 个人策略与技能目录</h2>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <section className="card p-5 space-y-3">
+              <h2 className="text-[14.5px] font-bold text-ink">2. 个人策略与技能目录</h2>
               <div>
                 <label className="block text-ink-3 mb-1">个人规矩覆盖目录（选填）</label>
                 <input
                   value={overrideDir}
                   onChange={(e) => setOverrideDir(e.target.value)}
                   placeholder="例如：/path/to/your-home-repo/flywheel-profile"
-                  className="field-input mono h-8 w-full px-2.5 text-[12px]"
+                  className="field-input mono w-full px-3 py-2 text-[12px]"
                 />
               </div>
               <div>
@@ -506,19 +507,19 @@ export const ConnectPolicyPage: React.FC<Props> = ({
                   value={skillsDirs}
                   onChange={(e) => setSkillsDirs(e.target.value)}
                   placeholder="例如：/path/to/your-home-repo/skills"
-                  className="field-input mono w-full p-2 text-[12px]"
+                  className="field-input mono w-full p-2.5 text-[12px]"
                 />
               </div>
             </section>
 
-            <section className="card space-y-3 p-3">
-              <h2 className="text-[13px] font-semibold text-ink">3. 知识笔记目录</h2>
+            <section className="card p-5 space-y-3">
+              <h2 className="text-[14.5px] font-bold text-ink">3. 知识笔记目录</h2>
               <div>
                 <label className="block text-ink-3 mb-1">保存方式</label>
                 <select
                   value={kbType}
                   onChange={(e) => setKbType(e.target.value)}
-                  className="field-input h-8 w-full px-2.5 text-[12.5px]"
+                  className="field-input w-full px-3 py-2 text-[12.5px]"
                 >
                   <option value="builtin_kb">使用自带的笔记文件夹（开箱即用）</option>
                   <option value="local_markdown_wiki">保存到我自己的本地知识库目录</option>
@@ -529,19 +530,19 @@ export const ConnectPolicyPage: React.FC<Props> = ({
                 <input
                   value={kbRoot}
                   onChange={(e) => setKbRoot(e.target.value)}
-                  className="field-input mono h-8 w-full px-2.5 text-[12px]"
+                  className="field-input mono w-full px-3 py-2 text-[12px]"
                 />
               </div>
             </section>
 
-            <section className="card space-y-3 p-3">
-              <h2 className="text-[13px] font-semibold text-ink">4. 后台整理模型</h2>
+            <section className="card p-5 space-y-3">
+              <h2 className="text-[14.5px] font-bold text-ink">4. 后台整理模型</h2>
               <div>
                 <label className="block text-ink-3 mb-1">运行方式</label>
                 <select
                   value={runnerMode}
                   onChange={(e) => setRunnerMode(e.target.value)}
-                  className="field-input h-8 w-full px-2.5 text-[12.5px]"
+                  className="field-input w-full px-3 py-2 text-[12.5px]"
                 >
                   <option value="api">调用模型 API（推荐：接本地网关或云端模型）</option>
                   <option value="cli">调用本机命令行工具</option>
@@ -556,17 +557,17 @@ export const ConnectPolicyPage: React.FC<Props> = ({
                       value={apiBaseUrl}
                       onChange={(e) => setApiBaseUrl(e.target.value)}
                       placeholder="http://127.0.0.1:3425/v1"
-                      className="field-input mono h-8 w-full px-2.5 text-[12px]"
+                      className="field-input mono w-full px-3 py-2 text-[12px]"
                     />
                   </div>
-                  <div className="grid grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
                       <label className="block text-ink-3 mb-1">模型名或路由组</label>
                       <input
                         value={apiModel}
                         onChange={(e) => setApiModel(e.target.value)}
                         placeholder="group/cheap-first"
-                        className="field-input mono h-8 w-full px-2.5 text-[12px]"
+                        className="field-input mono w-full px-3 py-2 text-[12px]"
                       />
                     </div>
                     <div>
@@ -583,21 +584,21 @@ export const ConnectPolicyPage: React.FC<Props> = ({
                         value={apiKey}
                         onChange={(e) => setApiKey(e.target.value)}
                         placeholder={apiKeyConfigured ? '留空即保留当前密钥' : '输入 API Key'}
-                        className="field-input mono h-8 w-full px-2.5 text-[12px]"
+                        className="field-input mono w-full px-3 py-2 text-[12px]"
                       />
                     </div>
                   </div>
                 </div>
               </Collapse>
               <Collapse open={runnerMode === 'cli'}>
-                <div className="grid grid-cols-2 gap-2.5 pt-0.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
                   <div>
                     <label className="block text-ink-3 mb-1">命令名</label>
                     <input
                       value={cliCmd}
                       onChange={(e) => setCliCmd(e.target.value)}
                       placeholder="如 claude / codex"
-                      className="field-input mono h-8 w-full px-2.5 text-[12px]"
+                      className="field-input mono w-full px-3 py-2 text-[12px]"
                     />
                   </div>
                   <div>
@@ -606,15 +607,15 @@ export const ConnectPolicyPage: React.FC<Props> = ({
                       value={cliArgs}
                       onChange={(e) => setCliArgs(e.target.value)}
                       placeholder="-p {prompt}"
-                      className="field-input mono h-8 w-full px-2.5 text-[12px]"
+                      className="field-input mono w-full px-3 py-2 text-[12px]"
                     />
                   </div>
                 </div>
               </Collapse>
             </section>
 
-            <section className="card space-y-3 p-3">
-              <h2 className="text-[13px] font-semibold text-ink">5. 外部审批与通知（可选）</h2>
+            <section className="card p-5 space-y-3">
+              <h2 className="text-[14.5px] font-bold text-ink">5. 外部审批与通知（可选）</h2>
               <div className="p-3 rounded-[var(--radius-control)] bg-bg-sunk/70 border border-line-soft space-y-2.5">
                 <div className="flex items-center justify-between gap-3">
                   <div>
@@ -632,12 +633,12 @@ export const ConnectPolicyPage: React.FC<Props> = ({
                 </div>
                 <Collapse open={feishuEnabled}>
                   <div className="space-y-2.5 pt-2 border-t border-line-soft/70">
-                    <div className="grid grid-cols-2 gap-2 items-center">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
                       <input
                         value={feishuUserId}
                         onChange={(e) => setFeishuUserId(e.target.value)}
                         placeholder="飞书接收人 open_id（ou_xxx）"
-                        className="field-input mono h-8 px-2.5 text-[12px]"
+                        className="field-input mono px-2.5 py-1.5 text-[12px]"
                       />
                       <div className="flex items-center justify-between gap-2 text-[12px] text-ink-3 px-1">
                         <span>常规自动通过时也发简报</span>
@@ -671,7 +672,7 @@ export const ConnectPolicyPage: React.FC<Props> = ({
                           value={feishuApproverIds}
                           onChange={(e) => setFeishuApproverIds(e.target.value)}
                           placeholder="额外审批人 open_id（选填，逗号分隔）"
-                          className="field-input mono h-8 w-full px-2.5 text-[12px]"
+                          className="field-input mono w-full px-2.5 py-1.5 text-[12px]"
                         />
                         <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] bg-surface border border-line-soft px-3 py-2 text-[12px]">
                           <div className="space-y-0.5">
@@ -744,19 +745,6 @@ export const ConnectPolicyPage: React.FC<Props> = ({
       <div hidden={tab !== 'test'} className={tab === 'test' ? undefined : 'hidden'}>
         <ConnectSandboxTab onGlobalRefresh={onGlobalRefresh} />
       </div>
-
-      {/* What the former About page said: the build, and how it is put together. */}
-      <footer className="flex items-center justify-between gap-3 border-t border-line pt-2 text-[12px] text-ink-4">
-        <span>
-          {brand ? `${brand.name} · v${brand.version} · ${brand.tagline}` : 'AI Flywheel'}
-        </span>
-        <span>
-          P00–P07 流水线 · SQLite + FTS5 · MCP 与 Hook 接入 ·{' '}
-          <a href="/llms.txt" target="_blank" rel="noreferrer" className="transition-colors hover:text-accent">
-            llms.txt
-          </a>
-        </span>
-      </footer>
     </div>
   )
 }

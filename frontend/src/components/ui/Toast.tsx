@@ -189,7 +189,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   return (
     <ToastContext.Provider value={ctxValue}>
       {children}
-      {/* Floating non-blocking Toast Viewport (top-right on the desktop console, clear of the bulk island) */}
+      {/* Floating non-blocking Toast Viewport (top-right on desktop, below header on mobile — zero overlap with BackToTop or Bulk Island) */}
       <div
         aria-live="polite"
         aria-atomic="false"
@@ -203,7 +203,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             onMouseLeave={() => {
               if (!t.closing && !t.undoing) scheduleDismiss(t.id, Math.min(t.durationMs, 2600))
             }}
-            className={`pointer-events-auto flex items-center gap-2.5 max-w-[440px] w-full sm:w-auto rounded-[var(--radius-card)] border ${TONE_BORDER[t.tone]} bg-surface/95 px-3.5 py-2.5 text-[12.5px] text-ink shadow-[var(--shadow-soft)] transition-[opacity,transform] duration-[200ms] ease-[var(--ease-out-quint)] ${
+            className={`pointer-events-auto flex items-center gap-2.5 max-w-[440px] w-full sm:w-auto rounded-[var(--radius-card)] border ${TONE_BORDER[t.tone]} bg-surface/95 backdrop-blur-md px-3.5 py-2.5 text-[12.5px] text-ink shadow-[var(--shadow-soft)] transition-[opacity,transform] duration-[200ms] ease-[var(--ease-out-quint)] ${
               t.closing
                 ? 'opacity-0 -translate-y-2 scale-[0.97]'
                 : 'animate-fade-up opacity-100 translate-y-0 scale-100'

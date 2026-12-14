@@ -1,18 +1,16 @@
 @import "tailwindcss";
 
 /* ---------------------------------------------------------------------------
-   Desktop workbench tokens.
-   OLED dark by default: near-black slate surfaces, one bright green for the
-   primary action, sharp 1px borders, no glass and no heavy shadows. The light
-   theme keeps the same names on neutral surfaces, with text at 4.5:1 or above.
+   Editorial paper design tokens & unified Apple-grade motion system:
+   Warm off-white paper (#faf9f6), ink typography, single teal accent (#176b75
+   light / #12ccd8 dark), hairline borders, zero gradients.
    --------------------------------------------------------------------------- */
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 @theme {
-  --font-sans: "IBM Plex Sans", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", "Noto Sans SC",
-    system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
 
   --color-bg: var(--bg);
   --color-bg-sunk: var(--bg-sunk);
@@ -46,120 +44,132 @@
   --color-ok-contrast: var(--ok-contrast);
   --color-panel-quiet: var(--panel-quiet);
 
-  --radius-mark: 3px;
-  --radius-control: 4px;
-  --radius-tile: 4px;
-  --radius-card: 6px;
-  --radius-panel: 6px;
-  --radius-sheet: 8px;
+  --radius-mark: 5px;
+  --radius-control: 8px;
+  --radius-tile: 10px;
+  --radius-card: 12px;
+  --radius-panel: 14px;
+  --radius-sheet: 16px;
 
+  /* Unified motion language: curves & durations */
   --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
   --ease-in-out-cubic: cubic-bezier(0.65, 0, 0.35, 1);
-  --ease-out-back-subtle: cubic-bezier(0.34, 1.1, 0.64, 1);
+  --ease-out-back-subtle: cubic-bezier(0.34, 1.22, 0.64, 1);
   --ease-press: cubic-bezier(0.2, 0, 0, 1);
   --ease-exit: cubic-bezier(0.4, 0, 1, 1);
 
-  --dur-instant: 70ms;
-  --dur-fast: 110ms;
-  --dur-normal: 160ms;
-  --dur-expand: 160ms;
-  --dur-emphasis: 220ms;
+  --dur-instant: 90ms;
+  --dur-fast: 150ms;
+  --dur-normal: 220ms;
+  --dur-expand: 260ms;
+  --dur-emphasis: 340ms;
 
-  /* One layout at every window width: the console is a desktop tool. The `sm:` / `md:` /
-     `lg:` / `xl:` variants kept by the retained components are the desktop side of the
-     breakpoints they were written for, so each of them is always on. */
-  --breakpoint-sm: 1px;
-  --breakpoint-md: 1px;
-  --breakpoint-lg: 1px;
-  --breakpoint-xl: 1px;
+  --breakpoint-lg: 961px;
 }
 
 :root {
-  /* Dark is the default: these values are the OLED dark theme. */
-  color-scheme: dark;
-  --bg: #0f172a;
-  --bg-sunk: #0b1120;
-  --bg-muted: #272f42;
-  --surface: #1b2336;
-  --surface-2: #222c42;
-  --sidebar: #0c1426;
-  --field: #111a2e;
-  --ink: #f8fafc;
-  --ink-2: #e2e8f0;
-  --ink-3: #94a3b8;
-  --ink-4: #8b9ab5;
-  --line: #334155;
-  --line-strong: #475569;
-  --line-soft: #26324a;
-  --accent: #22c55e;
-  --accent-ink: #4ade80;
-  --accent-soft: rgba(34, 197, 94, 0.14);
-  --accent-softer: rgba(34, 197, 94, 0.08);
-  --accent-contrast: #0f172a;
-  --hot: #ef4444;
-  --hot-soft: rgba(239, 68, 68, 0.14);
-  --hot-contrast: #0f172a;
-  --amber: #f59e0b;
-  --amber-ink: #fbbf24;
-  --amber-soft: rgba(245, 158, 11, 0.13);
-  --amber-contrast: #0f172a;
-  --ok: #34d399;
-  --ok-soft: rgba(52, 211, 153, 0.12);
-  --ok-ink: #6ee7b7;
-  --ok-contrast: #0f172a;
-  --panel-quiet: color-mix(in srgb, var(--bg) 55%, var(--surface));
-  --shadow-card: none;
-  --shadow-card-hover: none;
-  --shadow-soft: none;
-  --shadow-sheet: none;
-  --selection: rgba(34, 197, 94, 0.28);
-  --page-max-wide: 1560px;
+  --page-max-wide: max(1180px, calc(240dvh - 236px));
+  --page-max-reading: max(1060px, calc(190dvh - 236px));
+  color-scheme: light;
+  --bg: #faf9f6;
+  --bg-sunk: #f3f3ef;
+  --bg-muted: #e9ede9;
+  --surface: #ffffff;
+  --surface-2: #fdfdfb;
+  --sidebar: #fdfdfb;
+  --field: #eef1ed;
+  --ink: #202a30;
+  --ink-2: #303c42;
+  --ink-3: #59656b;
+  /* Secondary text and placeholders: >= 4.5:1 on white, paper and the sunk grey. */
+  --ink-4: #556167;
+  --line: #dfe4e1;
+  --line-strong: #d1d9d5;
+  --line-soft: #e9ede9;
+  --accent: #176b75;
+  --accent-ink: #145f68;
+  --accent-soft: rgba(23, 107, 117, 0.08);
+  --accent-softer: rgba(23, 107, 117, 0.05);
+  --accent-contrast: #ffffff;
+  --hot: #b3402a;
+  --hot-soft: rgba(179, 64, 42, 0.08);
+  /* Text on `--hot`: 5.70:1 in light, where white on it would do; see the dark value below. */
+  --hot-contrast: #ffffff;
+  --amber: #b8873a;
+  --amber-ink: #7c5a24;
+  --amber-soft: rgba(184, 135, 58, 0.1);
+  --amber-contrast: #ffffff;
+  --ok: #2f7d5c;
+  --ok-soft: rgba(47, 125, 92, 0.1);
+  --ok-ink: #2a6e51;
+  --ok-contrast: #ffffff;
+  --panel-quiet: color-mix(in srgb, var(--bg) 48%, var(--surface));
+  --shadow-card: 0 1px 2px rgba(32, 42, 48, 0.025);
+  --shadow-card-hover: 0 4px 14px rgba(32, 42, 48, 0.06);
+  --shadow-soft: 0 8px 24px rgba(28, 39, 51, 0.1);
+  --shadow-sheet: 0 18px 48px rgba(24, 34, 42, 0.14);
+  --selection: rgba(23, 107, 117, 0.16);
 }
 
-[data-theme="light"] {
-  color-scheme: light;
-  --bg: #f8fafc;
-  --bg-sunk: #eef2f7;
-  --bg-muted: #e2e8f0;
-  --surface: #ffffff;
-  --surface-2: #f8fafc;
-  --sidebar: #f1f5f9;
-  --field: #f1f5f9;
-  --ink: #0f172a;
-  --ink-2: #1e293b;
-  --ink-3: #475569;
-  --ink-4: #556379;
-  --line: #cbd5e1;
-  --line-strong: #94a3b8;
-  --line-soft: #e2e8f0;
-  --accent: #15803d;
-  --accent-ink: #166534;
-  --accent-soft: rgba(21, 128, 61, 0.1);
-  --accent-softer: rgba(21, 128, 61, 0.06);
-  --accent-contrast: #ffffff;
-  --hot: #b91c1c;
-  --hot-soft: rgba(185, 28, 28, 0.08);
-  --hot-contrast: #ffffff;
-  --amber: #b45309;
-  --amber-ink: #92400e;
-  --amber-soft: rgba(180, 83, 9, 0.1);
-  --amber-contrast: #ffffff;
-  --ok: #047857;
-  --ok-soft: rgba(4, 120, 87, 0.1);
-  --ok-ink: #065f46;
-  --ok-contrast: #ffffff;
-  --panel-quiet: color-mix(in srgb, var(--bg) 55%, var(--surface));
-  --selection: rgba(21, 128, 61, 0.22);
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #13191c;
+  --bg-sunk: #182024;
+  --bg-muted: #202a2f;
+  --surface: #1a2226;
+  --surface-2: #1d272b;
+  --sidebar: #161e21;
+  --field: rgba(255, 255, 255, 0.06);
+  --ink: #e7eceb;
+  --ink-2: #d2dada;
+  --ink-3: #a5b0b3;
+  --ink-4: #89979d;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-strong: rgba(255, 255, 255, 0.15);
+  --line-soft: rgba(255, 255, 255, 0.06);
+  --accent: #12ccd8;
+  --accent-ink: #2ce2e8;
+  --accent-soft: rgba(18, 204, 216, 0.12);
+  --accent-softer: rgba(18, 204, 216, 0.06);
+  --accent-contrast: #0b1114;
+  --hot: #d86a52;
+  --hot-soft: rgba(216, 106, 82, 0.12);
+  /* White on this `--hot` is 3.44:1; the dark ink gives 5.53:1. */
+  --hot-contrast: #0b1114;
+  --amber: #d3b26a;
+  --amber-ink: #d3b26a;
+  --amber-soft: rgba(211, 178, 106, 0.12);
+  --amber-contrast: #0b1114;
+  --ok: #5fc79a;
+  --ok-soft: rgba(95, 199, 154, 0.12);
+  --ok-ink: #7fd1ad;
+  --ok-contrast: #0b1114;
+  --panel-quiet: color-mix(in srgb, var(--bg) 42%, var(--surface));
+  --shadow-card: none;
+  --shadow-card-hover: none;
+  --shadow-soft: 0 8px 24px rgba(0, 0, 0, 0.42);
+  --shadow-sheet: 0 20px 56px rgba(0, 0, 0, 0.55);
+  --selection: rgba(18, 204, 216, 0.22);
+}
+
+/* Smooth theme crossfade ONLY during explicit user switch */
+html.theme-transitioning body,
+html.theme-transitioning aside,
+html.theme-transitioning header,
+html.theme-transitioning nav,
+html.theme-transitioning .card,
+html.theme-transitioning .card-quiet,
+html.theme-transitioning .well {
+  transition:
+    background-color 180ms var(--ease-in-out-cubic),
+    border-color 180ms var(--ease-in-out-cubic),
+    color 180ms var(--ease-in-out-cubic);
 }
 
 @layer base {
-  html,
-  body,
-  #root {
-    height: 100%;
-  }
   html {
+    -webkit-text-size-adjust: 100%;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -168,34 +178,23 @@
     background: var(--bg);
     color: var(--ink);
     font-family: var(--font-sans);
-    font-size: 13px;
+    font-size: 14px;
     line-height: 1.5;
-    /* The console is a fixed-height shell that scrolls in its page column; a window narrower
-       than the shell's minimum width scrolls sideways instead of squeezing the layout. */
-    overflow-x: auto;
-    overflow-y: hidden;
   }
   ::selection {
     background: var(--selection);
   }
   :focus-visible {
-    outline: 1px solid var(--accent);
-    outline-offset: 1px;
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 6px;
   }
   button {
     cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
   }
   button:disabled {
     cursor: default;
-  }
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: var(--line-strong) transparent;
-  }
-  /* The YAML editor's own text is transparent; a selection must not hide the layer under it. */
-  textarea[data-yaml-editor]::selection {
-    background: var(--selection);
-    color: transparent;
   }
 }
 
@@ -205,71 +204,108 @@
   }
   .mono {
     font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
   }
   .card {
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: var(--radius-card);
+    box-shadow: var(--shadow-card);
   }
   .card-quiet {
     background: var(--panel-quiet);
-    border: 1px solid var(--line-soft);
+    border: 1px solid var(--line);
     border-radius: var(--radius-card);
   }
   .well {
     background: var(--bg-sunk);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-tile);
+    border: 1px solid var(--line-soft);
   }
-  .pressable,
-  .pressable-sm {
+
+  /* Tactile press feedback (GPU transform only, fast & interruptible) */
+  .pressable {
     transition:
+      transform var(--dur-instant) var(--ease-press),
       background-color var(--dur-fast) var(--ease-out-quint),
       border-color var(--dur-fast) var(--ease-out-quint),
       color var(--dur-fast) var(--ease-out-quint),
       opacity var(--dur-fast) var(--ease-out-quint),
-      transform var(--dur-instant) var(--ease-press);
+      box-shadow var(--dur-fast) var(--ease-out-quint);
   }
   .pressable:not(:disabled):active {
-    transform: scale(0.985);
+    transform: scale(0.975);
+  }
+
+  .pressable-sm {
+    transition:
+      transform var(--dur-instant) var(--ease-press),
+      background-color var(--dur-fast) var(--ease-out-quint),
+      border-color var(--dur-fast) var(--ease-out-quint),
+      color var(--dur-fast) var(--ease-out-quint),
+      opacity var(--dur-fast) var(--ease-out-quint);
   }
   .pressable-sm:not(:disabled):active {
-    transform: scale(0.97);
+    transform: scale(0.94);
   }
+
+  /* Interactive card lift (hover gated to pointer devices, dark-mode safe) */
   .card-interactive {
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: var(--radius-card);
+    box-shadow: var(--shadow-card);
     transition:
+      transform var(--dur-fast) var(--ease-out-quint),
       border-color var(--dur-fast) var(--ease-out-quint),
-      background-color var(--dur-fast) var(--ease-out-quint);
+      background-color var(--dur-fast) var(--ease-out-quint),
+      box-shadow var(--dur-fast) var(--ease-out-quint);
   }
-  .card-interactive:hover {
-    border-color: var(--line-strong);
-    background: var(--surface-2);
+  @media (hover: hover) {
+    .card-interactive:hover {
+      border-color: var(--line-strong);
+      transform: translateY(-1px);
+      box-shadow: var(--shadow-card-hover);
+    }
+    [data-theme="dark"] .card-interactive:hover {
+      background: var(--surface-2);
+    }
   }
   .card-interactive:active {
-    background: var(--panel-quiet);
+    transform: translateY(0) scale(0.99);
+    transition-duration: var(--dur-instant);
   }
-  .animate-fade-up,
-  .animate-page-enter,
+
+  /* Entrance & micro-animations (`backwards` avoids trapping fixed descendants after finish) */
+  .animate-fade-up {
+    animation: flywheel-fade-up var(--dur-emphasis) var(--ease-out-quint) backwards;
+  }
+  .animate-page-enter {
+    animation: flywheel-page-enter var(--dur-normal) var(--ease-out-quint) backwards;
+  }
   .animate-tab-enter {
-    animation: flywheel-fade-up var(--dur-normal) var(--ease-out-quint);
+    animation: flywheel-tab-enter 180ms var(--ease-out-quint) backwards;
   }
   .animate-check-pop {
-    animation: flywheel-check-pop var(--dur-emphasis) var(--ease-out-back-subtle);
+    animation: flywheel-check-pop 200ms var(--ease-out-back-subtle) backwards;
   }
   .animate-shake {
-    animation: flywheel-shake 300ms var(--ease-out-quint);
+    animation: flywheel-shake 240ms var(--ease-out-quint) backwards;
   }
   .animate-row-highlight {
-    animation: flywheel-row-highlight 1350ms var(--ease-out-quint);
+    animation: flywheel-row-highlight 1250ms var(--ease-out-quint) backwards;
   }
   .animate-row-flash-ok {
-    animation: flywheel-row-flash-ok 900ms var(--ease-out-quint);
+    animation: flywheel-row-flash-ok 650ms var(--ease-out-quint) backwards;
   }
+
+  /* Quiet status dot breath (replaces full-badge animate-pulse) */
   .status-dot-live {
-    animation: flywheel-dot-breath 1800ms var(--ease-in-out-cubic) infinite;
+    position: relative;
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    animation: flywheel-dot-breath 1.8s var(--ease-in-out-cubic) infinite;
   }
   .status-dot-ring {
     position: relative;
@@ -277,134 +313,190 @@
   .status-dot-ring::after {
     content: "";
     position: absolute;
-    inset: -2px;
-    border: 1px solid currentColor;
+    inset: -3px;
     border-radius: 9999px;
-    animation: flywheel-ring-ripple 1800ms var(--ease-out-quint) infinite;
+    border: 1.5px solid currentColor;
+    opacity: 0;
+    animation: flywheel-ring-ripple 1.8s var(--ease-out-quint) infinite;
+    pointer-events: none;
   }
+
+  /* Calm paper skeleton (no harsh sweeping glare) */
   .skeleton-block {
-    background: var(--bg-muted);
-    border-radius: var(--radius-mark);
-    animation: flywheel-skeleton-breath 1500ms var(--ease-in-out-cubic) infinite;
+    border-radius: var(--radius-control);
+    background: var(--bg-sunk);
+    animation: flywheel-skeleton-breath 1.5s var(--ease-in-out-cubic) infinite;
   }
+
   .chip {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    height: 22px;
-    padding: 0 8px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-mark);
-    background: var(--bg-sunk);
-    color: var(--ink-3);
+    gap: 0.25rem;
+    height: 1.5rem;
+    padding: 0 0.55rem;
+    border-radius: 9999px;
     font-size: 11.5px;
-    line-height: 1;
-    white-space: nowrap;
+    color: var(--ink-3);
+    background: var(--bg-sunk);
+    border: 1px solid var(--line-soft);
   }
   .field-input {
-    height: 30px;
-    padding: 0 8px;
-    background: var(--field);
+    background: var(--surface);
     border: 1px solid var(--line);
     border-radius: var(--radius-control);
     color: var(--ink);
-    font-size: 12.5px;
-    outline: none;
     transition:
       border-color var(--dur-fast) var(--ease-out-quint),
-      background-color var(--dur-fast) var(--ease-out-quint);
-  }
-  textarea.field-input {
-    height: auto;
-    padding: 6px 8px;
-    line-height: 1.5;
+      box-shadow var(--dur-fast) var(--ease-out-quint);
   }
   .field-input:focus {
-    border-color: var(--line-strong);
-    background: var(--bg);
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-softer);
   }
   .field-input::placeholder {
     color: var(--ink-4);
+    opacity: 1;
   }
   .field-input.field-input-error,
   .field-input.field-input-error:focus {
     border-color: var(--hot);
+    box-shadow: 0 0 0 3px var(--hot-soft);
   }
-  select.field-input {
-    padding-right: 24px;
-  }
-  .btn-primary-action,
-  .btn-secondary,
-  .icon-button {
+
+  /* Primary action: teal only while it can be pressed. Disabled falls back to neutral
+     paper at full opacity, in light and dark alike, instead of a faded accent. */
+  .btn-primary-action {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
-    height: 28px;
-    padding: 0 12px;
+    gap: 0.375rem;
     border: 1px solid transparent;
-    border-radius: var(--radius-control);
-    font-size: 12.5px;
-    font-weight: 600;
-    white-space: nowrap;
-    transition:
-      background-color var(--dur-fast) var(--ease-out-quint),
-      border-color var(--dur-fast) var(--ease-out-quint),
-      color var(--dur-fast) var(--ease-out-quint),
-      transform var(--dur-instant) var(--ease-press);
-  }
-  .btn-primary-action {
     background: var(--accent);
     color: var(--accent-contrast);
+    font-weight: 500;
+    transition:
+      transform var(--dur-instant) var(--ease-press),
+      background-color var(--dur-fast) var(--ease-out-quint),
+      border-color var(--dur-fast) var(--ease-out-quint),
+      color var(--dur-fast) var(--ease-out-quint);
   }
-  .btn-secondary {
-    background: var(--surface);
+  .btn-primary-action:hover:not(:disabled) {
+    background: var(--accent-ink);
+  }
+  .btn-primary-action:active:not(:disabled) {
+    transform: scale(0.975);
+  }
+  .btn-primary-action:disabled {
+    background: var(--bg-sunk);
+    color: var(--ink-3);
     border-color: var(--line);
+    opacity: 1;
+  }
+
+  /* Secondary action: the paper button that sits beside `.btn-primary-action`, with the
+     same height, radius and press feedback. Disabled falls back to neutral paper at full
+     opacity, exactly like the primary one. */
+  .btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    height: 2rem;
+    padding: 0 0.75rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-control);
+    background: var(--surface);
     color: var(--ink-2);
+    font-size: 12.5px;
+    white-space: nowrap;
+    transition:
+      transform var(--dur-instant) var(--ease-press),
+      background-color var(--dur-fast) var(--ease-out-quint),
+      border-color var(--dur-fast) var(--ease-out-quint),
+      color var(--dur-fast) var(--ease-out-quint);
   }
   .btn-secondary:hover:not(:disabled) {
     border-color: var(--line-strong);
     color: var(--ink);
   }
+  .btn-secondary:active:not(:disabled) {
+    transform: scale(0.975);
+  }
+  .btn-secondary:disabled {
+    background: var(--bg-sunk);
+    color: var(--ink-4);
+    border-color: var(--line);
+    opacity: 1;
+  }
+
+  /* Icon-only action (copy, close): square, quiet until hovered. */
   .icon-button {
-    width: 28px;
-    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
     background: transparent;
-    border-color: transparent;
     color: var(--ink-3);
+    transition:
+      transform var(--dur-instant) var(--ease-press),
+      background-color var(--dur-fast) var(--ease-out-quint),
+      border-color var(--dur-fast) var(--ease-out-quint),
+      color var(--dur-fast) var(--ease-out-quint);
   }
   .icon-button:hover:not(:disabled) {
-    background: var(--bg-muted);
+    background: var(--bg-sunk);
     color: var(--ink);
   }
-  .btn-primary-action:hover:not(:disabled) {
-    filter: brightness(1.08);
-  }
-  .btn-primary-action:active:not(:disabled),
-  .btn-secondary:active:not(:disabled),
   .icon-button:active:not(:disabled) {
-    transform: scale(0.97);
+    transform: scale(0.94);
   }
-  .btn-primary-action:disabled,
-  .btn-secondary:disabled,
   .icon-button:disabled {
-    opacity: 0.45;
+    color: var(--ink-4);
+    opacity: 1;
   }
 }
 
 @keyframes flywheel-fade-up {
   from {
     opacity: 0;
+    transform: translateY(5px);
   }
   to {
     opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes flywheel-page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes flywheel-tab-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
 @keyframes flywheel-check-pop {
   0% {
     opacity: 0;
-    transform: scale(0.9);
+    transform: scale(0.65);
   }
   100% {
     opacity: 1;
@@ -413,25 +505,20 @@
 }
 
 @keyframes flywheel-shake {
-  0%,
-  100% {
-    transform: translateX(0);
-  }
-  22% {
-    transform: translateX(-3px);
-  }
-  50% {
-    transform: translateX(3px);
-  }
-  78% {
-    transform: translateX(-2px);
-  }
+  0%, 100% { transform: translateX(0); }
+  22% { transform: translateX(-3px); }
+  50% { transform: translateX(3px); }
+  78% { transform: translateX(-2px); }
 }
 
 @keyframes flywheel-row-highlight {
   0% {
     background-color: var(--accent-soft);
-    box-shadow: inset 0 0 0 1px var(--accent);
+    box-shadow: inset 0 0 0 1.5px var(--accent);
+  }
+  55% {
+    background-color: var(--accent-softer);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
   }
   100% {
     background-color: transparent;
@@ -440,22 +527,13 @@
 }
 
 @keyframes flywheel-row-flash-ok {
-  0% {
-    background-color: var(--ok-soft);
-  }
-  100% {
-    background-color: transparent;
-  }
+  0% { background-color: var(--ok-soft); }
+  100% { background-color: transparent; }
 }
 
 @keyframes flywheel-dot-breath {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.38;
-  }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.38; }
 }
 
 @keyframes flywheel-ring-ripple {
@@ -470,16 +548,11 @@
 }
 
 @keyframes flywheel-skeleton-breath {
-  0%,
-  100% {
-    opacity: 0.55;
-  }
-  50% {
-    opacity: 0.9;
-  }
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 0.9; }
 }
 
-/* Respect OS "Reduce Motion" everywhere. */
+/* Strict accessibility: respect OS "Reduce Motion" everywhere */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -491,5 +564,16 @@
   }
   .status-dot-ring::after {
     display: none !important;
+  }
+}
+
+/* Mobile form controls: iOS Safari zooms the page when a focused input is set below
+   16px. Kept outside the cascade layers on purpose, so it wins over per-element
+   `text-[12px]`-style utilities; desktop (>= 640px) keeps its compact sizes. */
+@media (max-width: 639px) {
+  input.field-input,
+  select.field-input,
+  textarea.field-input {
+    font-size: 16px;
   }
 }

@@ -5,7 +5,8 @@
 2. a ``flywheel.yaml`` written before v1.0 (it still names ``git_closure``) loads and
    starts, and loses the retired keys at the next save;
 3. ``retry_counters`` is in no new store and leaves an old one on the next start;
-4. the showcase exports, the About page and their helpers are gone.
+4. the unused public-snapshot showcase exports and their helpers are gone (while
+   the standalone About page, FlywheelRiver and ``/api/site/about`` remain available).
 """
 from __future__ import annotations
 
@@ -311,10 +312,9 @@ def test_retry_counters_is_in_no_new_store_and_leaves_an_old_one(tmp_path: Path)
 # ---------------------------------------------------------------- 4. the showcase
 
 
-def test_the_showcase_exports_the_about_page_and_their_helpers_are_gone(capsys):
+def test_the_showcase_exports_and_dead_helpers_are_gone(capsys):
     for owner, name in (
         (PublicationLayer, "export_public_snapshot"),
-        (PublicationLayer, "get_about_payload"),
         (PolicyEngine, "list_public_default_policies"),
         (DeliveryAdapter, "_git_closure"),
         (DeliveryAdapter, "_publish_commit"),
@@ -326,13 +326,15 @@ def test_the_showcase_exports_the_about_page_and_their_helpers_are_gone(capsys):
     assert "invalid choice: 'export-public'" in capsys.readouterr().err
 
     routes = (BACKEND / "routes" / "overview.py").read_text(encoding="utf-8")
-    for path in ("/api/v1/about", "/api/v1/public-snapshot", "/api/site/about"):
+    for path in ("/api/v1/about", "/api/v1/public-snapshot"):
         assert path not in routes
 
-    assert not (FRONTEND_SRC / "pages" / "AboutPage.tsx").exists()
-    assert not (FRONTEND_SRC / "components" / "FlywheelRiver.tsx").exists()
-    assert "/api/site/about" not in (FRONTEND_SRC / "api.ts").read_text(encoding="utf-8")
-    # `/about` is the settings page now, and the address bar says so.
+    # The local About page, FlywheelRiver and `/api/site/about` stay wired for the 5+1 console.
+    assert hasattr(PublicationLayer, "get_about_payload")
+    assert "/api/site/about" in routes
+    assert (FRONTEND_SRC / "pages" / "AboutPage.tsx").exists()
+    assert (FRONTEND_SRC / "components" / "FlywheelRiver.tsx").exists()
+    assert "/api/site/about" in (FRONTEND_SRC / "api.ts").read_text(encoding="utf-8")
     app = (FRONTEND_SRC / "App.tsx").read_text(encoding="utf-8").replace("\r\n", "\n")
-    assert "if (clean === '/about') {\n    return { page: 'settings', intent }\n  }" in app
-    assert "window.history.replaceState(null, '', '/settings')" in app
+    assert "about: '/about'" in app
+    assert "page === 'about'" in app

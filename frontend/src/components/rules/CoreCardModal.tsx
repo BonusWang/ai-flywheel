@@ -10,7 +10,7 @@ import type { CoreCardPayload } from '../../types'
 /**
  * The shared FLYWHEEL-CORE.md preview and rebuild modal.
  *
- * Used by 「Inbox」 and 「Governance」. Built on top of the unified Modal
+ * Used by 「今日态势」 and 「规则与进化」. Built on top of the unified Modal
  * primitive (Esc, backdrop close, smooth enter/exit sheet animation).
  */
 export const CoreCardModal: React.FC<{

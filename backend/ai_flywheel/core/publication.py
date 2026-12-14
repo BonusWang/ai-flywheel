@@ -56,6 +56,9 @@ PUBLIC_SAFETY_VALVES = (
 )
 PUBLIC_LOCK_KEYS = ("acquired_at", "expires_at", "heartbeat_at")
 
+#: How a public export names what feeds the portal's "river": by kind, never by content.
+PUBLIC_SOURCE_NAMES = {"session": "会话信号", "rule": "规则信号", "retro": "复盘信号"}
+
 _OUTSIDE_VOCABULARY = "other"
 
 _ISO_TIMESTAMP_RE = re.compile(
@@ -405,3 +408,54 @@ class PublicationLayer:
             f"- Workflow Runs: {metrics['workflow_runs_total']}",
         ]
         return "\n".join(lines) + "\n"
+
+    def get_about_payload(self, public_mode: bool = False) -> dict[str, Any]:
+        overview = self.get_overview(public_mode=public_mode)
+        base_url = "" if public_mode else f"http://{self.cfg.server.host}:{self.cfg.server.port}"
+        sessions = self.db.list_sessions(limit=40)
+        rules = self.db.list_rules()
+        retro = self.db.list_retro_items(limit=20)
+
+        river_sources: list[dict[str, Any]] = []
+        for s in sessions[:18]:
+            river_sources.append(
+                {
+                    # In public mode a source is named by its kind alone: a session title
+                    # and a client name are both local text.
+                    "name": s.title if not public_mode else PUBLIC_SOURCE_NAMES["session"],
+                    "kind": s.client if not public_mode else "session",
+                    "signal_only": s.status == SessionStatus.PENDING,
+                }
+            )
+        for r in [rule for rule in rules if rule.status.value in ACTIVE_RULE_STATUSES][:12]:
+            river_sources.append(
+                {
+                    "name": r.title if not public_mode else PUBLIC_SOURCE_NAMES["rule"],
+                    "kind": "rule",
+                    "signal_only": r.status != RuleStatus.VERIFIED_ACTIVE,
+                }
+            )
+        for item in retro[:10]:
+            river_sources.append(
+                {
+                    "name": item.summary[:42] if not public_mode else PUBLIC_SOURCE_NAMES["retro"],
+                    "kind": "retro",
+                    "signal_only": True,
+                }
+            )
+
+        return {
+            "site": overview["site"],
+            "metrics": overview["metrics"],
+            "endpoints": {
+                "portal_url": "/" if public_mode else base_url,
+                "mcp_http_url": f"{base_url}/mcp",
+                "mcp_stdio_cmd": "flywheel mcp-stdio",
+                "llms_txt_url": f"{base_url}/llms.txt",
+                "overview_api_url": f"{base_url}/api/v1/overview",
+            },
+            "mcp_tools": MCP_TOOL_CATALOG,
+            "llms_txt": self.build_llms_txt(),
+            "river_sources": river_sources,
+            "recent_rules": overview["recent_rules"],
+        }
