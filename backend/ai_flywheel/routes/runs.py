@@ -1,14 +1,16 @@
-"""Sessions and P00-P07 runs, including the background start / approval helpers."""
+"""Sessions, distill queue control plane, and thin HTTP transport for P00–P07 runs."""
 from __future__ import annotations
 
-import logging
-import threading
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from ai_flywheel.core.orchestrator import ApprovalLockBusy, WorkflowLockError
+from ai_flywheel.core.orchestrator import (
+    ApprovalLockBusy,
+    BackgroundRunStartError,
+    WorkflowLockError,
+)
 from ai_flywheel.models import DistillQueueItem, RegisterSessionRequest
 from ai_flywheel.runtime import FlywheelRuntime
 
@@ -224,9 +226,16 @@ def build_runs_router(rt: FlywheelRuntime) -> APIRouter:
 
     @router.post("/api/site/runs")
     def site_start_run(body: RunTriggerBody, background: bool = False) -> dict[str, Any]:
-        if background:
-            return _start_run_in_background(body)
         try:
+            if background:
+                run_id = rt.orchestrator.start_run_async(
+                    trigger="api",
+                    phase=body.phase,
+                    session_keys=body.session_keys,
+                    queue_ids=body.queue_ids,
+                    auto_approve_override=body.auto_approve,
+                )
+                return {"run": None, "run_id": run_id, "background": True, "status": "RUNNING"}
             run = rt.orchestrator.start_run(
                 trigger="api",
                 phase=body.phase,
@@ -237,67 +246,19 @@ def build_runs_router(rt: FlywheelRuntime) -> APIRouter:
             return {"run": run.model_dump(mode="json")}
         except WorkflowLockError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except BackgroundRunStartError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    def _start_run_in_background(body: RunTriggerBody) -> dict[str, Any]:
-        """Take the lock now, run the pipeline on a worker thread, answer at once.
-
-        The lock is taken in the request thread so a busy lock is reported as a
-        clean 409 instead of a failure nobody sees; the pipeline itself runs on
-        a daemon thread and reports through the SSE stream.
-        """
-        if not rt.cfg.safety_valves.workflow_enabled:
-            raise HTTPException(
-                status_code=400,
-                detail="Workflow execution is disabled by safety valve WORKFLOW_ENABLED=false.",
-            )
-        run_id = rt.orchestrator.new_run_id()
-        if not rt.db.acquire_workflow_lock(run_id):
-            lock = rt.db.get_workflow_lock()
-            raise HTTPException(
-                status_code=409, detail=f"Another workflow run already holds the lock: {lock}"
-            )
-
-        def _runner() -> None:
-            try:
-                rt.orchestrator.start_run(
-                    trigger="api",
-                    phase=body.phase,
-                    session_keys=body.session_keys,
-                    queue_ids=body.queue_ids,
-                    auto_approve_override=body.auto_approve,
-                    run_id=run_id,
-                )
-            except Exception as exc:  # the thread is the last line of defence
-                logging.getLogger("ai_flywheel.background").exception(
-                    "background run %s failed", run_id
-                )
-                rt.db.release_workflow_lock(run_id)
-                rt.broker.publish(
-                    "run_failed",
-                    {
-                        "run_id": run_id,
-                        "status": "FAILED",
-                        "error": str(exc),
-                        "nodes": [],
-                        "planned_writes": [],
-                    },
-                )
-
-        try:
-            threading.Thread(target=_runner, name=f"flywheel-run-{run_id}", daemon=True).start()
-        except Exception as exc:
-            # The worker never started: the lock this request took must not stay.
-            rt.db.release_workflow_lock(run_id)
-            raise HTTPException(status_code=500, detail=f"Cannot start the background run: {exc}") from exc
-        return {"run": None, "run_id": run_id, "background": True, "status": "RUNNING"}
-
     @router.post("/api/site/runs/{run_id}/approve")
     def site_approve_run(run_id: str, body: ApprovalBody, background: bool = False) -> dict[str, Any]:
-        if background:
-            return _approve_run_in_background(run_id, body)
         try:
+            if background:
+                run = rt.orchestrator.approve_and_resume_async(
+                    run_id, approved_indices=body.approved_indices
+                )
+                return {"run": run.model_dump(mode="json"), "background": True}
             run = rt.orchestrator.approve_and_resume(run_id, approved_indices=body.approved_indices)
             return {"run": run.model_dump(mode="json")}
         except ApprovalLockBusy as exc:
@@ -306,60 +267,8 @@ def build_runs_router(rt: FlywheelRuntime) -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    def _approve_run_in_background(run_id: str, body: ApprovalBody) -> dict[str, Any]:
-        """Claim the approval now, resume the pipeline on a worker thread.
-
-        The claim is the fast, atomic half — it takes the lock and decides the
-        outcome — so a busy lock or a stale run is still reported as a clean
-        409 / 404 / 400 before the answer goes out.
-        """
-        try:
-            run = rt.orchestrator.claim_approval_for_resume(
-                run_id, approved_indices=body.approved_indices
-            )
-        except ApprovalLockBusy as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-        def _runner() -> None:
-            try:
-                rt.orchestrator.resume_claimed_run(run)
-            except Exception as exc:  # the thread is the last line of defence
-                logging.getLogger("ai_flywheel.background").exception(
-                    "background approval %s failed", run_id
-                )
-                rt.broker.publish(
-                    "run_failed",
-                    {
-                        "run_id": run_id,
-                        "status": "FAILED",
-                        "error": str(exc),
-                        "nodes": [],
-                        "planned_writes": [],
-                    },
-                )
-
-        try:
-            threading.Thread(
-                target=_runner, name=f"flywheel-approve-{run_id}", daemon=True
-            ).start()
-        except Exception as exc:
-            # The worker never started: the claimed run must not stay half-open.
-            rt.db.finish_run_terminal(
-                run_id,
-                status="FAILED",
-                card_state="failed",
-                error=f"background approval could not start: {exc}",
-                source="portal",
-            )
-            raise HTTPException(
-                status_code=500, detail=f"Cannot start the background approval: {exc}"
-            ) from exc
-        return {"run": run.model_dump(mode="json"), "background": True}
+        except BackgroundRunStartError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     @router.post("/api/site/runs/{run_id}/reject")
     def site_reject_run(run_id: str, body: RejectBody) -> dict[str, Any]:

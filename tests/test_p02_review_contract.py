@@ -1065,8 +1065,9 @@ def test_the_session_budget_is_a_configured_setting(tmp_path: Path, monkeypatch:
     cli._invoke_cli = lambda stage, prompt, **kwargs: json.loads(_review("s1"))  # type: ignore[method-assign]
     cli.review_sessions(_sessions("s1"), [])
 
-    # Both runners hand the configured budget to the prompt; neither invents another.
-    assert seen == [3000, 3000]
+    # The API runner applies runner.api.p02_session_char_limit; the CLI runner stays
+    # decoupled from API runner budgets and uses P02_SESSION_TEXT_LIMIT (16,000).
+    assert seen == [3000, P02_SESSION_TEXT_LIMIT]
 
 
 def test_the_structured_brief_comes_before_the_dialogue_and_is_never_excerpted():

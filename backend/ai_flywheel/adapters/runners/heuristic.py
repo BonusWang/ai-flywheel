@@ -204,7 +204,6 @@ class DryRunHeuristicRunner(BaseWorkflowRunner):
         prefix = default_doc_prefix.replace("\\", "/").strip("/")
         prefix = f"{prefix}/" if prefix else "lessons/"
         plans: list[PlannedWrite] = []
-        use_two_track_gate = "eligible_promotions" in review_findings
         eligible_promotions = review_findings.get("eligible_promotions") or []
 
         for item in review_findings.get("findings", []):
@@ -270,96 +269,58 @@ class DryRunHeuristicRunner(BaseWorkflowRunner):
                 )
             )
 
-            # Backward-compatible path when called directly outside orchestrator's two-track observation gate
-            if (
-                not use_two_track_gate
-                and item.get("suggest_rule")
-                and title.lower() not in existing_titles
-                and len(plans) < max_write_set
-            ):
-                triggers = list(
-                    dict.fromkeys([t for t in item.get("tags", []) if len(t) >= 2] + [item["project"]])
-                )[:5]
-                rule_pw = PlannedWrite(
-                    target_kind="flywheel_rule",
-                    relative_path=None,
-                    action="register_rule",
-                    title=f"先例防线：{title[:40]}",
-                    summary="基于复盘线索新增试运行避坑规则（后续自然任务实测后自动晋升已生效）",
-                    content_preview=f"触发词: {', '.join(triggers)}\n必查项: 回顾经验卡 {rel_path}，核对根因与前置条件",
-                    rule_payload={
-                        "title": f"先例防线：{title[:40]}",
-                        "domain": "engineering",
-                        "projects": [item["project"], "generic"],
-                        "triggers": triggers or ["debug"],
-                        "checklist": [
-                            f"回顾经验卡 {rel_path}，核对根因与前置条件",
-                        ],
-                        # No forbidden route: a keyword planner knows nothing about how the
-                        # lesson was missed, and a generic sentence would read like one.
-                        "forbidden_routes": [],
-                        "source_pointers": [rel_path],
-                        "origin_session_key": item["session_key"],
-                    },
-                    source_session_keys=[item["session_key"]],
-                    approved=True,
-                )
-                rule_pw.rule_payload = normalize_rule_payload(rule_pw)
-                plans.append(rule_pw)
-
         # Two-track mistake promotion: only red_silent (count>=1) or yellow_caught (count>=3) promote to rules
-        if use_two_track_gate:
-            for obs in eligible_promotions:
-                if len(plans) >= max_write_set:
-                    break
-                rc_key = str(obs.get("root_cause_key") or "")
-                obs_title = _clean_title(str(obs.get("title") or ""), str(obs.get("phenomenon") or ""))
-                rule_title = f"避坑规则：{obs_title[:36]}"
-                if rc_key in existing_rc_keys or rule_title.lower() in existing_titles:
-                    continue
-                if observation_promotion_missing_fields(obs):
-                    continue
-                is_red = obs.get("severity_grade") == "red_silent"
-                reason_tag = (
-                    "🔴 高危沉默错误直通试运行规则"
-                    if is_red
-                    else f"🟡 同根因累计出现 {obs.get('occurrence_count', 3)} 次，满足事不过三晋升条件"
-                )
-                tokens = re.findall(r"[a-zA-Z0-9_-]{3,}|[一-鿿]{2,6}", obs_title)
-                triggers = list(dict.fromkeys(tokens))[:5] or ["debug"]
-                sess_list = obs.get("session_keys") or []
-                # What the observation actually established, never a filler sentence: a
-                # keyword planner has no root cause to state, and says so by leaving it empty.
-                checklist = concrete_check_items(obs.get("truth"))
-                forbidden = concrete_check_items(obs.get("thinking_root_cause"))
-                rule_pw = PlannedWrite(
-                    target_kind="flywheel_rule",
-                    relative_path=None,
-                    action="register_rule",
-                    title=rule_title,
-                    summary=reason_tag,
-                    content_preview=(
-                        f"晋升依据: {reason_tag}\n"
-                        f"思维根因: {obs.get('thinking_root_cause') or '待补充'}\n"
-                        f"检查项: {'；'.join(checklist) if checklist else '（观察未记录具体检查项）'}"
-                    ),
-                    rule_payload={
-                        "title": rule_title,
-                        "domain": "engineering",
-                        "projects": ["generic"],
-                        "triggers": triggers,
-                        "checklist": checklist,
-                        "forbidden_routes": forbidden,
-                        "source_pointers": sess_list[:3],
-                        "origin_session_key": sess_list[0] if sess_list else None,
-                        "root_cause_key": rc_key,
-                        "obs_id": obs.get("obs_id"),
-                    },
-                    source_session_keys=sess_list[:3],
-                    approved=True,
-                )
-                rule_pw.rule_payload = normalize_rule_payload(rule_pw)
-                plans.append(rule_pw)
+        for obs in eligible_promotions:
+            if len(plans) >= max_write_set:
+                break
+            rc_key = str(obs.get("root_cause_key") or "")
+            obs_title = _clean_title(str(obs.get("title") or ""), str(obs.get("phenomenon") or ""))
+            rule_title = f"避坑规则：{obs_title[:36]}"
+            if rc_key in existing_rc_keys or rule_title.lower() in existing_titles:
+                continue
+            if observation_promotion_missing_fields(obs):
+                continue
+            is_red = obs.get("severity_grade") == "red_silent"
+            reason_tag = (
+                "🔴 高危沉默错误直通试运行规则"
+                if is_red
+                else f"🟡 同根因累计出现 {obs.get('occurrence_count', 3)} 次，满足事不过三晋升条件"
+            )
+            tokens = re.findall(r"[a-zA-Z0-9_-]{3,}|[一-鿿]{2,6}", obs_title)
+            triggers = list(dict.fromkeys(tokens))[:5] or ["debug"]
+            sess_list = obs.get("session_keys") or []
+            # What the observation actually established, never a filler sentence: a
+            # keyword planner has no root cause to state, and says so by leaving it empty.
+            checklist = concrete_check_items(obs.get("truth"))
+            forbidden = concrete_check_items(obs.get("thinking_root_cause"))
+            rule_pw = PlannedWrite(
+                target_kind="flywheel_rule",
+                relative_path=None,
+                action="register_rule",
+                title=rule_title,
+                summary=reason_tag,
+                content_preview=(
+                    f"晋升依据: {reason_tag}\n"
+                    f"思维根因: {obs.get('thinking_root_cause') or '待补充'}\n"
+                    f"检查项: {'；'.join(checklist) if checklist else '（观察未记录具体检查项）'}"
+                ),
+                rule_payload={
+                    "title": rule_title,
+                    "domain": "engineering",
+                    "projects": ["generic"],
+                    "triggers": triggers,
+                    "checklist": checklist,
+                    "forbidden_routes": forbidden,
+                    "source_pointers": sess_list[:3],
+                    "origin_session_key": sess_list[0] if sess_list else None,
+                    "root_cause_key": rc_key,
+                    "obs_id": obs.get("obs_id"),
+                },
+                source_session_keys=sess_list[:3],
+                approved=True,
+            )
+            rule_pw.rule_payload = normalize_rule_payload(rule_pw)
+            plans.append(rule_pw)
 
         # Repeated workflows are reported, never written. A keyword-triggered planner cannot author a
         # Skill: its SKILL.md would be template prose, and an "update" would overwrite a real Skill.

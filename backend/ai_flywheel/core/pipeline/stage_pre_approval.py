@@ -7,10 +7,9 @@ until approved and executed by P04.
 from __future__ import annotations
 
 import inspect
-import json
 import logging
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ai_flywheel.adapters.runners import (
@@ -27,17 +26,11 @@ from ai_flywheel.adapters.runners.contracts import (
     PlanOutcome,
     is_single_project_rule_projects,
 )
+from ai_flywheel.adapters.runners.normalizers import normalize_rule_evaluations
 from ai_flywheel.adapters.runners.prompts import (
     P02_EXISTING_OBSERVATIONS_LIMIT,
     P02_PREFLIGHT_RULES_LIMIT,
     p03_has_writable_input,
-)
-from ai_flywheel.adapters.runners.normalizers import normalize_rule_evaluations
-from ai_flywheel.plugins.wiki_schema import (
-    PRACTICE_CARD_TYPES,
-    ROUTE_DECLARED,
-    ROUTE_EVIDENCE,
-    build_practice_fingerprint,
 )
 from ai_flywheel.core.activation import rule_content_version
 from ai_flywheel.core.pipeline.constants import (
@@ -45,7 +38,9 @@ from ai_flywheel.core.pipeline.constants import (
     PLAN_SOURCE_LABELS,
     REVIEW_SOURCE_LABELS,
 )
+from ai_flywheel.core.pipeline.context import PipelineContext, StageTracker  # noqa: F401
 from ai_flywheel.core.pipeline.helpers import (
+    HandDistilledPlan,
     _active_rule_root_cause_keys,
     apply_route_decision,
     candidate_dissents,
@@ -59,32 +54,29 @@ from ai_flywheel.core.pipeline.helpers import (
 from ai_flywheel.core.queue_service import (
     DISTILL_MODE_GOVERNANCE_ONLY,
     DISTILL_MODE_SKIPPED,
-    HAND_DISTILLED_SKIP,
 )
 from ai_flywheel.models import (
-    DistillQueueItem,
     INCIDENT_PAGE_TYPE,
+    DistillQueueItem,
     NodeStatus,
     PlannedWrite,
     QueueStatus,
     RetroStatus,
+    RuleRecord,
     RuleStatus,
     RunStatus,
     SessionRecord,
     SessionStatus,
     WorkflowRunRecord,
-    is_incident_write,
+)
+from ai_flywheel.plugins.wiki_schema import (
+    PRACTICE_CARD_TYPES,
+    ROUTE_DECLARED,
+    ROUTE_EVIDENCE,
+    build_practice_fingerprint,
 )
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass
-class StageTracker:
-    """Tracks the currently executing node and its start timestamp for fail-run reporting."""
-
-    active_node: str
-    t0: float
 
 
 def _facade_module() -> Any:
@@ -136,10 +128,49 @@ def _empty_archive_sync_report() -> dict[str, Any]:
     }
 
 
-class PreApprovalStagesMixin:
-    """Cohesive P00–P03 + approval-gate stage implementations mixed into WorkflowOrchestrator."""
+@dataclass
+class _P03RoutingContext:
+    """Prepared inputs for P03 planning and routing."""
 
-    def _run_p00_prepare(
+    existing_rules: list[RuleRecord]
+    max_write_set: int
+    max_physical_paths: int
+    default_prefix: str
+    routing_candidates: Any
+
+
+@dataclass
+class _P03GovernanceGateResult:
+    """Outputs of deterministic P03 hand-distilled filtering and high-order rule gates."""
+
+    planned_writes: list[PlannedWrite]
+    governance_only_keys: list[str]
+    hand_plan: HandDistilledPlan
+    taken_out_sessions: set[str]
+    cap_blocked_rules: list[dict[str, Any]]
+    single_project_demoted: list[dict[str, Any]]
+    max_active_rules: int
+
+
+@dataclass
+class _P03WikiRoutingResult:
+    """Outputs of schema-governed Wiki routing and write-set capacity checks."""
+
+    planned_writes: list[PlannedWrite]
+    routed_docs: list[dict[str, Any]] = field(default_factory=list)
+    unrouted_docs: list[dict[str, Any]] = field(default_factory=list)
+    index_capacity_drops: list[dict[str, Any]] = field(default_factory=list)
+    knowledge_write_paths: set[str] = field(default_factory=set)
+    domain_docs: list[dict[str, Any]] = field(default_factory=list)
+
+
+class PreApprovalStageRunner:
+    """Typed collaborator executing P00–P03 and the approval gate over :class:`PipelineContext`."""
+
+    def __init__(self, ctx: PipelineContext) -> None:
+        self.ctx = ctx
+
+    def run_p00_prepare(
         self,
         run: WorkflowRunRecord,
         tracker: StageTracker,
@@ -148,15 +179,15 @@ class PreApprovalStagesMixin:
         queue_ids: list[str] | None,
         simulate_fail_node: str | None,
     ) -> list[SessionRecord]:
-        t0 = self._enter_stage(run, tracker, "P00_PREPARE", simulate_fail_node, "Simulated P00 failure")
-        policies = self.policies.list_policies()
+        t0 = self.ctx.enter_stage(run, tracker, "P00_PREPARE", simulate_fail_node, "Simulated P00 failure")
+        policies = self.ctx.policies.list_policies()
         explicit_batch = bool(session_keys or queue_ids)
         explicit_targets_present = False
         if queue_ids:
             explicit_targets_present = True
         elif session_keys:
             explicit_targets_present = all(
-                self.db.get_session(str(sk)) is not None for sk in session_keys
+                self.ctx.db.get_session(str(sk)) is not None for sk in session_keys
             )
         if explicit_batch and explicit_targets_present:
             scan_report = {
@@ -170,24 +201,24 @@ class PreApprovalStagesMixin:
             }
             archive_sync = _empty_archive_sync_report()
         else:
-            scan_report = self.sessions.reconcile_scan_sources()
+            scan_report = self.ctx.sessions.reconcile_scan_sources()
             # Codex is strict-archive only: the archive directories are reconciled
             # here, before the batch decides what to admit.
             archive_sync = (
-                self.queue.reconcile_codex_archives()
-                if self.cfg.sessions.codex_archive_sources
+                self.ctx.queue.reconcile_codex_archives()
+                if self.ctx.cfg.sessions.codex_archive_sources
                 else _empty_archive_sync_report()
             )
         open_retro_keys = {
-            r.session_key for r in self.db.list_retro_items(status=RetroStatus.OPEN.value, limit=200)
+            r.session_key for r in self.ctx.db.list_retro_items(status=RetroStatus.OPEN.value, limit=200)
         }
         triage_report = (
-            self.sessions.sweep_pending_triage(open_retro_keys)
+            self.ctx.sessions.sweep_pending_triage(open_retro_keys)
             if not explicit_batch
             else {"checked": 0, "admitted": 0, "skipped": 0, "reasons": {}}
         )
         if triage_report["skipped"] > 0:
-            self.db.append_audit_event(
+            self.ctx.db.append_audit_event(
                 entity_type="workflow_run",
                 entity_id=run.run_id,
                 event_type="triage_skipped",
@@ -199,14 +230,14 @@ class PreApprovalStagesMixin:
         # batch bridges the still-pending profiles into `distill_queue` so the
         # queue stays the one source of work inventory.
         bridged_to_queue = (
-            0 if explicit_batch else self.queue.bridge_pending_sessions_to_queue()
+            0 if explicit_batch else self.ctx.queue.bridge_pending_sessions_to_queue()
         )
         if session_keys:
             # Explicitly named sessions are fetched one by one: filtering a recency-limited
             # page would silently drop the ones that are not among the most recent.
             wanted = list(dict.fromkeys(str(sk) for sk in session_keys))
             selected_sessions = [
-                record for sk in wanted if (record := self.db.get_session(sk)) is not None
+                record for sk in wanted if (record := self.ctx.db.get_session(sk)) is not None
             ]
         elif queue_ids:
             # An explicit queue_ids batch claims exactly those items in P01.
@@ -214,9 +245,9 @@ class PreApprovalStagesMixin:
         else:
             # The priority order lives in SQL, so a P0_CORE session beyond the recency
             # window is never starved by a flood of P1_GENERAL sessions.
-            selected_sessions = self.db.list_pending_sessions_prioritized(limit=50)
-        queue_summary = self.db.summarize_queue(
-            max_sessions_per_run=self.cfg.workflow.max_sessions_per_run
+            selected_sessions = self.ctx.db.list_pending_sessions_prioritized(limit=50)
+        queue_summary = self.ctx.db.summarize_queue(
+            max_sessions_per_run=self.ctx.cfg.workflow.max_sessions_per_run
         )
         queued_total = int(queue_summary.get("by_status", {}).get("queued", 0))
         if session_keys:
@@ -225,7 +256,7 @@ class PreApprovalStagesMixin:
             candidate_count = len(queue_ids)
         else:
             candidate_count = max(len(selected_sessions), queued_total)
-        self._finish_node(
+        self.ctx.finish_node(
             run,
             "P00_PREPARE",
             t0,
@@ -254,7 +285,7 @@ class PreApprovalStagesMixin:
 
         return selected_sessions
 
-    def _run_p01_begin(
+    def run_p01_begin(
         self,
         run: WorkflowRunRecord,
         tracker: StageTracker,
@@ -265,9 +296,9 @@ class PreApprovalStagesMixin:
         runner_mode: str,
         simulate_fail_node: str | None,
     ) -> list[tuple[SessionRecord, str]]:
-        t0 = self._enter_stage(run, tracker, "P01_BEGIN", simulate_fail_node, "Simulated P01 failure")
-        max_sess = self.cfg.workflow.max_sessions_per_run
-        max_chars = self.cfg.workflow.max_chars_per_run
+        t0 = self.ctx.enter_stage(run, tracker, "P01_BEGIN", simulate_fail_node, "Simulated P01 failure")
+        max_sess = self.ctx.cfg.workflow.max_sessions_per_run
+        max_chars = self.ctx.cfg.workflow.max_chars_per_run
         if runner_mode != "dry_run":
             # The model reviewers only see the first P02_MAX_SESSIONS. Admitting more would
             # leave the surplus unreviewed, so it stays `pending` for the next batch instead
@@ -281,7 +312,7 @@ class PreApprovalStagesMixin:
 
         def session_taken_out(session_key: str) -> bool:
             """Record a session the client took out of distillation, and say whether it was."""
-            if not self._taken_out_of_distillation(session_key):
+            if not self.ctx.taken_out_of_distillation(session_key):
                 return False
             if session_key not in taken_out_sessions:
                 taken_out_sessions.append(session_key)
@@ -292,27 +323,27 @@ class PreApprovalStagesMixin:
             # Naming an item is not the explicit enqueue that takes a session back:
             # one of a session taken out of distillation is left where it is.
             for qid in dict.fromkeys(str(q) for q in queue_ids if str(q).strip()):
-                item = self.db.get_queue_item(qid)
+                item = self.ctx.db.get_queue_item(qid)
                 if item is None:
                     continue
-                sess = self.db.get_session(item.session_key)
+                sess = self.ctx.db.get_session(item.session_key)
                 if sess is None:
                     continue
                 if session_taken_out(item.session_key):
                     if item.status is QueueStatus.QUEUED:
                         # Left in the queue by a run that ended after the declaration:
                         # it gets the end state the declaration gives it, not another claim.
-                        self.queue.on_hand_distilled_skip(item.session_key, actor="p01_begin")
+                        self.ctx.queue.on_hand_distilled_skip(item.session_key, actor="p01_begin")
                         taken_out_queue_ids.append(item.queue_id)
                     continue
-                text = self.queue.load_queue_item_text(item)
+                text = self.ctx.queue.load_queue_item_text(item)
                 if used_chars + len(text) > max_chars and admitted:
                     break
-                if self._claim_queue_item(item, run) is None:
+                if self.ctx.claim_queue_item(item, run) is None:
                     continue
                 used_chars += len(text)
-                self.db.update_session_status(sess.session_key, SessionStatus.IN_PROGRESS)
-                admitted.append((self._reviewed_session(sess, item), text))
+                self.ctx.db.update_session_status(sess.session_key, SessionStatus.IN_PROGRESS)
+                admitted.append((self.ctx.reviewed_session(sess, item), text))
                 claimed_queue_ids.append(item.queue_id)
         elif session_keys:
             # Explicit session_keys keep the historical admission path; any queued
@@ -321,48 +352,48 @@ class PreApprovalStagesMixin:
             for sess in selected_sessions[:max_sess]:
                 if session_taken_out(sess.session_key):
                     continue
-                text = self.sessions.load_session_text(sess, max_chars=24000)
+                text = self.ctx.sessions.load_session_text(sess, max_chars=24000)
                 if used_chars + len(text) > max_chars and admitted:
                     break
                 used_chars += len(text)
                 admitted.append((sess, text))
-                self.db.update_session_status(sess.session_key, SessionStatus.IN_PROGRESS)
+                self.ctx.db.update_session_status(sess.session_key, SessionStatus.IN_PROGRESS)
                 claimed_here: list[DistillQueueItem] = []
-                for item in self.db.list_session_queue_items(
+                for item in self.ctx.db.list_session_queue_items(
                     sess.session_key, statuses=[QueueStatus.QUEUED]
                 ):
-                    if self._claim_queue_item(item, run) is not None:
+                    if self.ctx.claim_queue_item(item, run) is not None:
                         claimed_queue_ids.append(item.queue_id)
                         claimed_here.append(item)
                 for item in claimed_here:
-                    reviewed = self._reviewed_session(sess, item)
+                    reviewed = self.ctx.reviewed_session(sess, item)
                     if reviewed is not sess:
                         # The brief of the item's first chunk is reviewed with its session.
                         admitted[-1] = (reviewed, text)
                         break
         else:
             # A normal batch claims the prioritized backlog of `distill_queue`.
-            for item in self.db.list_queued_items_prioritized(limit=max_sess):
+            for item in self.ctx.db.list_queued_items_prioritized(limit=max_sess):
                 if len(admitted) >= max_sess:
                     break
-                sess = self.db.get_session(item.session_key)
+                sess = self.ctx.db.get_session(item.session_key)
                 if sess is None:
                     continue
                 if session_taken_out(item.session_key):
                     # Only a run that ended after the declaration leaves a queued item
                     # of such a session behind. It is excluded here as the declaration
                     # would have excluded it, instead of being claimed or left to wait.
-                    self.queue.on_hand_distilled_skip(item.session_key, actor="p01_begin")
+                    self.ctx.queue.on_hand_distilled_skip(item.session_key, actor="p01_begin")
                     taken_out_queue_ids.append(item.queue_id)
                     continue
-                text = self.queue.load_queue_item_text(item)
+                text = self.ctx.queue.load_queue_item_text(item)
                 if used_chars + len(text) > max_chars and admitted:
                     break
-                if self._claim_queue_item(item, run) is None:
+                if self.ctx.claim_queue_item(item, run) is None:
                     continue
                 used_chars += len(text)
-                self.db.update_session_status(sess.session_key, SessionStatus.IN_PROGRESS)
-                admitted.append((self._reviewed_session(sess, item), text))
+                self.ctx.db.update_session_status(sess.session_key, SessionStatus.IN_PROGRESS)
+                admitted.append((self.ctx.reviewed_session(sess, item), text))
                 claimed_queue_ids.append(item.queue_id)
             if not admitted:
                 # A database seeded without queue rows still runs: the P00 bridge
@@ -374,14 +405,14 @@ class PreApprovalStagesMixin:
                         continue
                     if session_taken_out(sess.session_key):
                         continue
-                    text = self.sessions.load_session_text(sess, max_chars=24000)
+                    text = self.ctx.sessions.load_session_text(sess, max_chars=24000)
                     if used_chars + len(text) > max_chars and admitted:
                         break
                     used_chars += len(text)
                     admitted.append((sess, text))
-                    self.db.update_session_status(sess.session_key, SessionStatus.IN_PROGRESS)
+                    self.ctx.db.update_session_status(sess.session_key, SessionStatus.IN_PROGRESS)
         run.admitted_sessions = list(dict.fromkeys(s.session_key for s, _ in admitted))
-        distill_modes = self._distill_modes(run.admitted_sessions)
+        distill_modes = self.ctx.distill_modes(run.admitted_sessions)
         governance_only_keys = [
             key for key, mode in distill_modes.items() if mode == DISTILL_MODE_GOVERNANCE_ONLY
         ]
@@ -399,7 +430,7 @@ class PreApprovalStagesMixin:
             else ""
         )
         if taken_out_sessions:
-            self.db.append_audit_event(
+            self.ctx.db.append_audit_event(
                 entity_type="workflow_run",
                 entity_id=run.run_id,
                 event_type="hand_distilled_skip_not_admitted",
@@ -413,7 +444,7 @@ class PreApprovalStagesMixin:
                     "excluded_queue_ids": list(taken_out_queue_ids),
                 },
             )
-        self._finish_node(
+        self.ctx.finish_node(
             run,
             "P01_BEGIN",
             t0,
@@ -453,11 +484,11 @@ class PreApprovalStagesMixin:
                 "hand_distilled_excluded_queue_ids": list(taken_out_queue_ids),
             },
         )
-        self._publish_queue_update("p01_claim", run.run_id, claimed_queue_ids + taken_out_queue_ids)
+        self.ctx.publish_queue_update("p01_claim", run.run_id, claimed_queue_ids + taken_out_queue_ids)
 
         return admitted
 
-    def _offered_preflight_rules(
+    def offered_preflight_rules(
         self, admitted: list[tuple[SessionRecord, str]]
     ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
         """The precedent rules this batch may judge, with the version each session was shown.
@@ -477,7 +508,7 @@ class PreApprovalStagesMixin:
         order. Read-only: P02 writes nothing.
         """
         sent_keys = [session.session_key for session, _ in admitted[:P02_MAX_SESSIONS]]
-        shown = self.db.list_session_shown_rules(sent_keys)
+        shown = self.ctx.db.list_session_shown_rules(sent_keys)
         if not shown:
             return [], {}
         order: list[str] = []
@@ -489,7 +520,7 @@ class PreApprovalStagesMixin:
                     order.append(rule_id)
                 sessions_by_rule[rule_id].append(session_key)
         active_statuses = {RuleStatus.UNVERIFIED_ACTIVE, RuleStatus.VERIFIED_ACTIVE}
-        rules_by_id = {rule.rule_id: rule for rule in self.db.list_rules()}
+        rules_by_id = {rule.rule_id: rule for rule in self.ctx.db.list_rules()}
         entries: list[dict[str, Any]] = []
         versions: dict[str, dict[str, str]] = {}
         for rule_id in order:
@@ -528,14 +559,14 @@ class PreApprovalStagesMixin:
         }
         return entries, offered_versions
 
-    def _preflight_rules_for_review(
+    def preflight_rules_for_review(
         self, admitted: list[tuple[SessionRecord, str]]
     ) -> list[dict[str, Any]]:
-        """The rule entries of `_offered_preflight_rules`, without the version map."""
-        entries, _versions = self._offered_preflight_rules(admitted)
+        """The rule entries of `offered_preflight_rules`, without the version map."""
+        entries, _versions = self.offered_preflight_rules(admitted)
         return entries
 
-    def _run_p02_review(
+    def run_p02_review(
         self,
         run: WorkflowRunRecord,
         tracker: StageTracker,
@@ -544,18 +575,18 @@ class PreApprovalStagesMixin:
         resolved_phase: str,
         simulate_fail_node: str | None,
     ) -> tuple[Any, list[dict[str, Any]], dict[str, Any]]:
-        t0 = self._enter_stage(run, tracker, "P02_REVIEW", simulate_fail_node, "Simulated P02 failure")
-        runner = _facade_module().build_runner(self.cfg, self.fs_store)
-        open_retros = self.db.list_retro_items(status=RetroStatus.OPEN.value, limit=50)
-        existing_skills = self.activation.probe_local_skills()
+        t0 = self.ctx.enter_stage(run, tracker, "P02_REVIEW", simulate_fail_node, "Simulated P02 failure")
+        runner = _facade_module().build_runner(self.ctx.cfg, self.ctx.fs_store)
+        open_retros = self.ctx.db.list_retro_items(status=RetroStatus.OPEN.value, limit=50)
+        existing_skills = self.ctx.activation.probe_local_skills()
         # The root causes already in the observing pool go to the reviewer, so a recurrence
         # reuses its existing key instead of creating a duplicate. Reading the pool is
         # read-only: P02 still writes nothing, and P04 stays the only stage that persists.
-        all_observing = self.db.list_mistake_observations(status="observing", limit=300)
+        all_observing = self.ctx.db.list_mistake_observations(status="observing", limit=300)
         existing_observations = select_relevant_observations(
             all_observing,
             admitted,
-            existing_rule_keys=_active_rule_root_cause_keys(self.db),
+            existing_rule_keys=_active_rule_root_cause_keys(self.ctx.db),
             limit=P02_EXISTING_OBSERVATIONS_LIMIT,
         )
         review_kwargs: dict[str, Any] = {
@@ -567,14 +598,14 @@ class PreApprovalStagesMixin:
         # The active precedent rules the sessions sent to review were shown before they ran:
         # P02 asks the reviewer to judge them against the dialogue. Still read-only — the
         # verdicts are candidates in the node payload until P04 settles them.
-        preflight_rules, preflight_rule_versions = self._offered_preflight_rules(admitted)
+        preflight_rules, preflight_rule_versions = self.offered_preflight_rules(admitted)
         if _accepts_keyword_argument(runner.review_sessions, "preflight_rules"):
             review_kwargs["preflight_rules"] = preflight_rules
         try:
             review_findings = runner.review_sessions(admitted, open_retros, **review_kwargs)
         except ReviewUnavailableError as exc:
             # The configured reviewer produced nothing usable: fail the run, never swap in another reviewer.
-            self._trace_unavailable_review(run, exc)
+            self.ctx.trace_unavailable_review(run, exc)
             raise
         # A runner that does not say where its review came from is reported as undeclared, never guessed.
         review_source = review_findings.get("review_source") or REVIEW_SOURCE_UNDECLARED
@@ -585,7 +616,7 @@ class PreApprovalStagesMixin:
         dissent_candidates = candidate_dissents(review_findings.get("dissents") or [])
         # The rule verdicts are candidates too, and only for the rules that were offered.
         rule_evaluations = normalize_rule_evaluations(review_findings.get("rule_evaluations"))
-        promotion_ready = eligible_promotions(self.db, mistake_candidates)
+        promotion_ready = eligible_promotions(self.ctx.db, mistake_candidates)
         sent_session_keys = [
             str(key)
             for key in (review_findings.get("sent_session_keys") or [])
@@ -613,7 +644,7 @@ class PreApprovalStagesMixin:
         # P02 reviews a session the client hand-distilled like any other: its mistakes,
         # dissents and rule candidates are what it was queued for. What makes it
         # different is carried along for P03 and named in the planner's input.
-        review_findings["governance_only_session_keys"] = self._declared_keys(
+        review_findings["governance_only_session_keys"] = self.ctx.declared_keys(
             run.admitted_sessions, frozenset({DISTILL_MODE_GOVERNANCE_ONLY})
         )
         # What the review found that stands on its own (a delivery, an incident, a decision,
@@ -631,7 +662,7 @@ class PreApprovalStagesMixin:
             len(review_findings.get("findings") or []),
             (review_findings.get("review_diagnostics") or {}).get("sessions_sent", "?"),
         )
-        self._finish_node(
+        self.ctx.finish_node(
             run,
             "P02_REVIEW",
             t0,
@@ -676,104 +707,108 @@ class PreApprovalStagesMixin:
 
         return runner, existing_skills, review_findings
 
-    def _run_p03_route_plan(
-        self,
-        run: WorkflowRunRecord,
-        tracker: StageTracker,
-        *,
-        admitted: list[tuple[SessionRecord, str]],
-        runner: Any,
-        existing_skills: list[dict[str, Any]],
-        review_findings: dict[str, Any],
-        resolved_phase: str,
-        simulate_fail_node: str | None,
-    ) -> list[PlannedWrite]:
-        t0 = self._enter_stage(run, tracker, "P03_ROUTE_PLAN", simulate_fail_node, "Simulated P03 failure")
+    # ---------------- P03: Route & Plan (decomposed sub-steps) ----------------
+
+    def _prepare_p03_routing_context(self) -> _P03RoutingContext:
+        """Read active/revision rules, write caps, default prefix, and Wiki routing candidates."""
         p03_rule_statuses = {
             RuleStatus.VERIFIED_ACTIVE,
             RuleStatus.UNVERIFIED_ACTIVE,
             RuleStatus.NEEDS_REVISION,
         }
-        existing_rules = [r for r in self.db.list_rules() if r.status in p03_rule_statuses]
+        existing_rules = [r for r in self.ctx.db.list_rules() if r.status in p03_rule_statuses]
         max_ws = min(
-            self.cfg.workflow.max_writes_per_run,
-            self.cfg.knowledge_sink.max_write_set,
+            self.ctx.cfg.workflow.max_writes_per_run,
+            self.ctx.cfg.knowledge_sink.max_write_set,
         )
         # The planner's item cap (`max_ws`) counts the items that are not project-domain pages;
         # domain pages are counted under a cap of their own. The physical paths a batch writes
         # — a document and the index entries it needs — are bounded by the sink alone, whoever
         # planned them: the bound holds on the merged plan.
-        max_physical_paths = max(1, int(self.cfg.knowledge_sink.max_write_set))
+        max_physical_paths = max(1, int(self.ctx.cfg.knowledge_sink.max_write_set))
         default_prefix = (
-            self.cfg.knowledge_sink.allowed_write_prefixes[0]
-            if self.cfg.knowledge_sink.allowed_write_prefixes
+            self.ctx.cfg.knowledge_sink.allowed_write_prefixes[0]
+            if self.ctx.cfg.knowledge_sink.allowed_write_prefixes
             else "lessons/"
         )
-        # The routing candidate set (page types and projects read off the mounted Wiki) goes to the planner.
         routing_candidates = (
-            self.knowledge.wiki_gate.routing_candidates() if self.knowledge.wiki_gate.applicable else None
+            self.ctx.knowledge.wiki_gate.routing_candidates()
+            if self.ctx.knowledge.wiki_gate.applicable
+            else None
         )
+        return _P03RoutingContext(
+            existing_rules=existing_rules,
+            max_write_set=max_ws,
+            max_physical_paths=max_physical_paths,
+            default_prefix=default_prefix,
+            routing_candidates=routing_candidates,
+        )
+
+    def _invoke_p03_planner(
+        self,
+        run: WorkflowRunRecord,
+        *,
+        runner: Any,
+        existing_skills: list[dict[str, Any]],
+        review_findings: dict[str, Any],
+        resolved_phase: str,
+        routing_ctx: _P03RoutingContext,
+    ) -> PlanOutcome:
+        """Invoke the configured P03 planner, or short-circuit when review has zero writable signal."""
         if _p03_nothing_to_plan(run, review_findings):
             # Nothing in the review can become a write, so the plan is empty whatever a planner
             # would answer: the model is not asked for an empty plan.
-            plan_outcome = PlanOutcome(
+            return PlanOutcome(
                 planned_writes=[],
                 diagnostics=PlanDiagnostics(source=PLAN_SOURCE_SHORT_CIRCUIT),
             )
-        else:
-            if routing_candidates is not None:
-                # The planner cannot fit rows into a table it has never seen: the domain pages the
-                # review signalled lend it their section layout before the plan is written.
-                self.knowledge.wiki_gate.sketch_domain_pages(
-                    routing_candidates, domain_signal_names(review_findings.get("findings"))
-                )
-            try:
-                plan_outcome = runner.plan_writes_detailed(
-                    review_findings,
-                    existing_rules,
-                    max_write_set=max_ws,
-                    default_doc_prefix=default_prefix,
-                    existing_skills=existing_skills,
-                    phase=resolved_phase,
-                    routing_candidates=routing_candidates,
-                )
-            except PlanUnavailableError as exc:
-                # The configured planner produced nothing usable: fail the run, never swap in another planner.
-                self._trace_unavailable_plan(run, exc)
-                raise
-        planned_writes = plan_outcome.planned_writes
-        plan_info = plan_outcome.diagnostics
-        # A session the client hand-distilled had its knowledge written up by hand. The
-        # planner is told so and asked not to propose a document for it, but a model's
-        # plan is not trusted: a knowledge document that speaks only for such sessions is
-        # taken out here, deterministically, before it is routed or can reach the approval
-        # card. Its rules, Skill plans, mistakes and dissents are what it was queued for.
-        # A session taken out of distillation entirely (`governance_only=false`) is one
-        # step further: it is not admitted, and whatever the plan still puts behind it —
-        # a document, a rule, a Skill plan — is taken out too.
-        # The declaration is read again rather than taken from P01/P02: it may have been
-        # made while this batch was already running. This never fails the node: a plan
-        # left with nothing to write is an empty plan, not an unavailable one.
+        if routing_ctx.routing_candidates is not None:
+            # The planner cannot fit rows into a table it has never seen: the domain pages the
+            # review signalled lend it their section layout before the plan is written.
+            self.ctx.knowledge.wiki_gate.sketch_domain_pages(
+                routing_ctx.routing_candidates,
+                domain_signal_names(review_findings.get("findings")),
+            )
+        try:
+            return runner.plan_writes_detailed(
+                review_findings,
+                routing_ctx.existing_rules,
+                max_write_set=routing_ctx.max_write_set,
+                default_doc_prefix=routing_ctx.default_prefix,
+                existing_skills=existing_skills,
+                phase=resolved_phase,
+                routing_candidates=routing_ctx.routing_candidates,
+            )
+        except PlanUnavailableError as exc:
+            # The configured planner produced nothing usable: fail the run, never swap in another planner.
+            self.ctx.trace_unavailable_plan(run, exc)
+            raise
+
+    def _apply_p03_governance_gates(
+        self,
+        run: WorkflowRunRecord,
+        planned_writes: list[PlannedWrite],
+        *,
+        existing_rules: list[RuleRecord],
+        review_findings: dict[str, Any],
+    ) -> _P03GovernanceGateResult:
+        """Apply hand-distilled filtering and deterministic high-order rule admission gates."""
         governance_only_keys = sorted(
             {
-                *self._declared_keys(
+                *self.ctx.declared_keys(
                     run.admitted_sessions,
                     frozenset({DISTILL_MODE_GOVERNANCE_ONLY, DISTILL_MODE_SKIPPED}),
                 ),
                 *(review_findings.get("governance_only_session_keys") or []),
             }
         )
-        hand_plan, _taken_out_sessions = self._leave_out_hand_distilled(
+        hand_plan, taken_out_sessions = self.ctx.leave_out_hand_distilled(
             run,
             planned_writes,
             actor="p03_plan",
             documents_summary="篇笔记所属会话已由客户端手工沉淀，仅做治理提炼，未列入写入计划",
             items_summary="项计划所属会话已被声明 hand_distilled skip（完全跳过），或本批未准入任何会话，未列入写入计划",
         )
-        planned_writes = hand_plan.kept
-        governance_only_skipped = hand_plan.documents_left_out
-        taken_out_skipped = hand_plan.items_left_out
-
         # Deterministic high-order rule admission gates:
         #   1. Single-project concrete rules are demoted out of the global rule plane.
         #   2. Once active rules (`verified_active` + `unverified_active`) reach
@@ -784,13 +819,13 @@ class PreApprovalStagesMixin:
             for r in existing_rules
             if r.status in {RuleStatus.VERIFIED_ACTIVE, RuleStatus.UNVERIFIED_ACTIVE}
         )
-        max_active_rules = int(self.cfg.governance.max_active_rules)
-        block_single_project = bool(self.cfg.governance.block_single_project_rules)
+        max_active_rules = int(self.ctx.cfg.governance.max_active_rules)
+        block_single_project = bool(self.ctx.cfg.governance.block_single_project_rules)
         cap_blocked_rules: list[dict[str, Any]] = []
         single_project_demoted: list[dict[str, Any]] = []
         kept_new_rules = 0
         governed_writes: list[PlannedWrite] = []
-        for w in planned_writes:
+        for w in hand_plan.kept:
             if w.target_kind != "flywheel_rule":
                 governed_writes.append(w)
                 continue
@@ -807,7 +842,7 @@ class PreApprovalStagesMixin:
                         "recommendation": "项目经验卡/事故卡",
                     }
                     single_project_demoted.append(entry)
-                    self.db.append_audit_event(
+                    self.ctx.db.append_audit_event(
                         entity_type="workflow_run",
                         entity_id=run.run_id,
                         event_type="single_project_rule_demoted",
@@ -830,7 +865,7 @@ class PreApprovalStagesMixin:
                     "source_session_keys": list(w.source_session_keys),
                 }
                 cap_blocked_rules.append(entry)
-                self.db.append_audit_event(
+                self.ctx.db.append_audit_event(
                     entity_type="workflow_run",
                     entity_id=run.run_id,
                     event_type="active_rule_cap_reached",
@@ -846,178 +881,176 @@ class PreApprovalStagesMixin:
             if not supersedes_id:
                 kept_new_rules += 1
             governed_writes.append(w)
-        planned_writes = governed_writes
+        return _P03GovernanceGateResult(
+            planned_writes=governed_writes,
+            governance_only_keys=governance_only_keys,
+            hand_plan=hand_plan,
+            taken_out_sessions=taken_out_sessions,
+            cap_blocked_rules=cap_blocked_rules,
+            single_project_demoted=single_project_demoted,
+            max_active_rules=max_active_rules,
+        )
 
-        if not self.knowledge.wiki_gate.applicable:
-            plan_info.kept_count = len(planned_writes)
-        # On a schema-governed Wiki every knowledge_doc is routed before it is adapted: the planner's
-        # declaration, validated against workspace and draft evidence and never corrected, says whether
-        # it is written and where. A document without a consistent route is dropped here and surfaced
-        # instead of being guessed into a project or failing the whole batch in P04.
-        unrouted_docs: list[dict[str, Any]] = []
-        routed_docs: list[dict[str, Any]] = []
-        index_capacity_drops: list[dict[str, Any]] = []
-        knowledge_write_paths: set[str] = set()
-        domain_docs: list[dict[str, Any]] = []
-        if self.knowledge.wiki_gate.applicable:
-            used_norm_paths: set[str] = set()
-            reserved_incident_names: set[str] = set()
-            reserved_incident_sessions: set[str] = set()
-            reserved_practice_cards: list[dict[str, Any]] = []
-            sess_by_key = {s.session_key: s for s, _ in admitted}
-            routed_writes: list[PlannedWrite] = []
-            deposit = routing_candidates.deposit_routing if routing_candidates is not None else None
-            domain_page_types = set(deposit.page_types) if deposit is not None else set()
+    def _route_and_plan_wiki_writes(
+        self,
+        run: WorkflowRunRecord,
+        planned_writes: list[PlannedWrite],
+        *,
+        admitted: list[tuple[SessionRecord, str]],
+        routing_candidates: Any,
+        max_physical_paths: int,
+    ) -> _P03WikiRoutingResult:
+        """Validate, normalize, index-plan, and capacity-bound knowledge docs on schema-governed Wikis."""
+        if not self.ctx.knowledge.wiki_gate.applicable:
+            return _P03WikiRoutingResult(planned_writes=planned_writes)
+        result = _P03WikiRoutingResult(planned_writes=[])
+        used_norm_paths: set[str] = set()
+        reserved_incident_names: set[str] = set()
+        reserved_incident_sessions: set[str] = set()
+        reserved_practice_cards: list[dict[str, Any]] = []
+        sess_by_key = {s.session_key: s for s, _ in admitted}
+        deposit = routing_candidates.deposit_routing if routing_candidates is not None else None
+        domain_page_types = set(deposit.page_types) if deposit is not None else set()
 
-            def domain_page_last(write: PlannedWrite) -> bool:
-                """A project-domain page claims the batch's write capacity after everything else.
+        def domain_page_last(write: PlannedWrite) -> bool:
+            """Project-domain pages claim batch write capacity after main experience cards."""
+            route = write.wiki_route if isinstance(write.wiki_route, dict) else {}
+            return (
+                write.target_kind == "knowledge_doc"
+                and str(route.get("page_type") or "").lower() in domain_page_types
+            )
 
-                The main experience card keeps its slot: within one batch's limit the
-                card (with the index entry it needs) is counted first, and the domain
-                pages fill what is left.
-                """
-                route = write.wiki_route if isinstance(write.wiki_route, dict) else {}
-                return (
-                    write.target_kind == "knowledge_doc"
-                    and str(route.get("page_type") or "").lower() in domain_page_types
+        for w in sorted(planned_writes, key=domain_page_last):
+            if w.target_kind != "knowledge_doc":
+                result.planned_writes.append(w)
+                continue
+            decision = route_knowledge_doc(
+                self.ctx.knowledge,
+                run,
+                w,
+                sess_by_key,
+                routing_candidates,
+                reserved_incident_names=reserved_incident_names,
+                reserved_incident_sessions=reserved_incident_sessions,
+                reserved_practice_cards=reserved_practice_cards,
+            )
+            adapted = (
+                self.ctx.knowledge.wiki_gate.normalize_planned_document(
+                    w.relative_path,
+                    w.title,
+                    w.summary,
+                    w.content_preview,
+                    source_sessions=w.source_session_keys,
+                    route=decision,
+                    action=w.action,
                 )
-
-            for w in sorted(planned_writes, key=domain_page_last):
-                if w.target_kind != "knowledge_doc":
-                    routed_writes.append(w)
+                if decision.routed
+                else None
+            )
+            if adapted is None:
+                result.unrouted_docs.append(
+                    {
+                        "title": w.title,
+                        "relative_path": w.relative_path,
+                        "source_session_keys": list(w.source_session_keys),
+                        "reason": decision.detail or LANDING_FAILED_REASON,
+                        "reason_code": decision.reason_code or "landing_failed",
+                        "declared": decision.declared,
+                        "evidence": decision.evidence,
+                    }
+                )
+                continue
+            new_rel, new_md = adapted
+            if decision.page_type == "incident":
+                _, _, inc_file_name = new_rel.rpartition("/")
+                if inc_file_name:
+                    reserved_incident_names.add(inc_file_name)
+                for sk in w.source_session_keys:
+                    if str(sk).strip():
+                        reserved_incident_sessions.add(f"ai-flywheel session: {str(sk).strip()}".lower())
+            if new_rel in used_norm_paths and not decision.domain:
+                stem = new_rel[:-3] if new_rel.endswith(".md") else new_rel
+                new_rel = f"{stem}-{len(used_norm_paths) + 1}.md"
+            index_registration = self.ctx.knowledge.wiki_gate.plan_practice_index_registration(new_rel, new_md)
+            wiki_index_registration = self.ctx.knowledge.wiki_gate.plan_wiki_index_registration(new_rel, new_md)
+            side_effects: list[dict[str, Any]] = []
+            candidate_paths = {new_rel}
+            for reg in (index_registration, wiki_index_registration):
+                if reg is None:
                     continue
-                decision = route_knowledge_doc(
-                    self.knowledge,
-                    run,
-                    w,
-                    sess_by_key,
-                    routing_candidates,
-                    reserved_incident_names=reserved_incident_names,
-                    reserved_incident_sessions=reserved_incident_sessions,
-                    reserved_practice_cards=reserved_practice_cards,
-                )
-                adapted = (
-                    self.knowledge.wiki_gate.normalize_planned_document(
-                        w.relative_path,
-                        w.title,
-                        w.summary,
-                        w.content_preview,
-                        source_sessions=w.source_session_keys,
-                        route=decision,
-                        action=w.action,
-                    )
-                    if decision.routed
-                    else None
-                )
-                if adapted is None:
-                    unrouted_docs.append(
-                        {
-                            "title": w.title,
-                            "relative_path": w.relative_path,
-                            "source_session_keys": list(w.source_session_keys),
-                            "reason": decision.detail or LANDING_FAILED_REASON,
-                            "reason_code": decision.reason_code or "landing_failed",
-                            "declared": decision.declared,
-                            "evidence": decision.evidence,
-                        }
-                    )
-                    continue
-                new_rel, new_md = adapted
-                if decision.page_type == "incident":
-                    _, _, inc_file_name = new_rel.rpartition("/")
-                    if inc_file_name:
-                        reserved_incident_names.add(inc_file_name)
-                    for sk in w.source_session_keys:
-                        if str(sk).strip():
-                            reserved_incident_sessions.add(f"ai-flywheel session: {str(sk).strip()}".lower())
-                if new_rel in used_norm_paths and not decision.domain:
-                    stem = new_rel[:-3] if new_rel.endswith(".md") else new_rel
-                    new_rel = f"{stem}-{len(used_norm_paths) + 1}.md"
-                # A domain page keeps its path even when the plan names it twice: one table is
-                # one page. The later increment is merged after the earlier one at write time.
-                index_registration = (
-                    self.knowledge.wiki_gate.plan_practice_index_registration(
-                        new_rel,
-                        new_md,
-                    )
-                )
-                wiki_index_registration = (
-                    self.knowledge.wiki_gate.plan_wiki_index_registration(
-                        new_rel,
-                        new_md,
-                    )
-                )
-                side_effects: list[dict[str, Any]] = []
-                candidate_paths = {new_rel}
-                for reg in (index_registration, wiki_index_registration):
-                    if reg is None:
-                        continue
-                    eff = reg.side_effect()
-                    side_effects.append(eff)
-                    if eff.get("status") == "update":
-                        candidate_paths.add(str(eff["target_path"]))
-                if len(knowledge_write_paths | candidate_paths) > max_physical_paths:
-                    index_capacity_drops.append(
-                        {
-                            "title": w.title,
-                            "relative_path": new_rel,
-                            "reason": "WRITE_SET_TOTAL_LIMIT",
-                            "planned_paths": sorted(candidate_paths),
-                            "limit": max_physical_paths,
-                        }
-                    )
-                    continue
-                knowledge_write_paths.update(candidate_paths)
-                used_norm_paths.add(new_rel)
-                if decision.page_type in PRACTICE_CARD_TYPES and not decision.domain and w.action == "create":
-                    reserved_practice_cards.append(
-                        {
-                            **build_practice_fingerprint(
-                                path=new_rel,
-                                title=w.title,
-                                summary=w.summary,
-                                content=new_md,
-                                source_sessions=list(w.source_session_keys),
-                                scope="intra_batch",
-                            ),
-                            "project_dir": decision.project_dir or "",
-                        }
-                    )
-                w.relative_path = new_rel
-                w.content_preview = new_md
-                w.side_effects = side_effects
-                apply_route_decision(w, decision)
-                routed_writes.append(w)
-                routed_docs.append(
+                eff = reg.side_effect()
+                side_effects.append(eff)
+                if eff.get("status") == "update":
+                    candidate_paths.add(str(eff["target_path"]))
+            if len(result.knowledge_write_paths | candidate_paths) > max_physical_paths:
+                result.index_capacity_drops.append(
                     {
                         "title": w.title,
                         "relative_path": new_rel,
-                        "source_session_keys": list(w.source_session_keys),
-                        "route": decision.to_dict(),
-                        "side_effects": list(w.side_effects),
+                        "reason": "WRITE_SET_TOTAL_LIMIT",
+                        "planned_paths": sorted(candidate_paths),
+                        "limit": max_physical_paths,
                     }
                 )
-                if decision.domain:
-                    domain_docs.append(routed_docs[-1])
-            planned_writes = routed_writes
-            plan_info.kept_count = len(planned_writes)
-        run.planned_writes = planned_writes
+                continue
+            result.knowledge_write_paths.update(candidate_paths)
+            used_norm_paths.add(new_rel)
+            if decision.page_type in PRACTICE_CARD_TYPES and not decision.domain and w.action == "create":
+                reserved_practice_cards.append(
+                    {
+                        **build_practice_fingerprint(
+                            path=new_rel,
+                            title=w.title,
+                            summary=w.summary,
+                            content=new_md,
+                            source_sessions=list(w.source_session_keys),
+                            scope="intra_batch",
+                        ),
+                        "project_dir": decision.project_dir or "",
+                    }
+                )
+            w.relative_path = new_rel
+            w.content_preview = new_md
+            w.side_effects = side_effects
+            apply_route_decision(w, decision)
+            result.planned_writes.append(w)
+            routed_entry = {
+                "title": w.title,
+                "relative_path": new_rel,
+                "source_session_keys": list(w.source_session_keys),
+                "route": decision.to_dict(),
+                "side_effects": list(w.side_effects),
+            }
+            result.routed_docs.append(routed_entry)
+            if decision.domain:
+                result.domain_docs.append(routed_entry)
+        return result
+
+    def _record_p03_audit_events(
+        self,
+        run: WorkflowRunRecord,
+        *,
+        plan_info: PlanDiagnostics,
+        routing_res: _P03WikiRoutingResult,
+        max_physical_paths: int,
+    ) -> Counter:
+        """Emit P03 audit trail entries for dropped items, capacity drops, deferred skills, and routing."""
         if plan_info.dropped_items:
-            self._trace_dropped_plan_items(run, plan_info)
-        if index_capacity_drops:
-            self.db.append_audit_event(
+            self.ctx.trace_dropped_plan_items(run, plan_info)
+        if routing_res.index_capacity_drops:
+            self.ctx.db.append_audit_event(
                 entity_type="workflow_run",
                 entity_id=run.run_id,
                 event_type="planned_doc_write_set_limited",
                 actor="wiki_gate",
                 summary=(
-                    f"{len(index_capacity_drops)} 篇笔记连同项目索引超过单批 "
+                    f"{len(routing_res.index_capacity_drops)} 篇笔记连同项目索引超过单批 "
                     f"{max_physical_paths} 个物理写入路径，未列入计划"
                 ),
-                payload={"dropped": index_capacity_drops, "limit": max_physical_paths},
+                payload={"dropped": routing_res.index_capacity_drops, "limit": max_physical_paths},
             )
         if plan_info.deferred_skill_candidates:
-            self.db.append_audit_event(
+            self.ctx.db.append_audit_event(
                 entity_type="workflow_run",
                 entity_id=run.run_id,
                 event_type="skill_candidates_deferred",
@@ -1028,132 +1061,166 @@ class PreApprovalStagesMixin:
                     "candidates": plan_info.deferred_skill_candidates,
                 },
             )
-        unrouted_reasons = Counter(doc["reason_code"] for doc in unrouted_docs)
-        if routed_docs:
-            self.db.append_audit_event(
+        unrouted_reasons = Counter(doc["reason_code"] for doc in routing_res.unrouted_docs)
+        if routing_res.routed_docs:
+            self.ctx.db.append_audit_event(
                 entity_type="workflow_run",
                 entity_id=run.run_id,
                 event_type="planned_doc_routed",
                 actor="wiki_gate",
                 summary=(
-                    f"{len(routed_docs)} 篇笔记已确定归属："
+                    f"{len(routing_res.routed_docs)} 篇笔记已确定归属："
                     + "；".join(
                         # An incident card belongs to no project: its page type says where it went.
                         f"{doc['title']} → {doc['route']['project'] or doc['route']['page_type']}"
-                        for doc in routed_docs[:6]
+                        for doc in routing_res.routed_docs[:6]
                     )
                 ),
-                payload={"routed_docs": routed_docs},
+                payload={"routed_docs": routing_res.routed_docs},
             )
-        if unrouted_docs:
-            self.db.append_audit_event(
+        if routing_res.unrouted_docs:
+            self.ctx.db.append_audit_event(
                 entity_type="workflow_run",
                 entity_id=run.run_id,
                 event_type="planned_doc_unrouted",
                 actor="wiki_gate",
                 summary=(
-                    f"{len(unrouted_docs)} 篇笔记未列入写入计划：{unrouted_reason_breakdown(unrouted_reasons)}"
+                    f"{len(routing_res.unrouted_docs)} 篇笔记未列入写入计划：{unrouted_reason_breakdown(unrouted_reasons)}"
                 ),
-                payload={"unrouted_docs": unrouted_docs},
+                payload={"unrouted_docs": routing_res.unrouted_docs},
             )
+        return unrouted_reasons
+
+    @staticmethod
+    def _build_p03_summary(
+        *,
+        existing_rules: list[RuleRecord],
+        existing_skills: list[dict[str, Any]],
+        planned_writes: list[PlannedWrite],
+        plan_info: PlanDiagnostics,
+        gate_res: _P03GovernanceGateResult,
+        routing_res: _P03WikiRoutingResult,
+        unrouted_reasons: Counter,
+    ) -> tuple[str, int, int, list[dict[str, Any]]]:
+        """Compose P03 node summary text plus derived counts reused in checks and payload."""
         skill_plans = sum(1 for w in planned_writes if w.target_kind == "skill_improvement")
-        unrouted_note = (
-            f"；{len(unrouted_docs)} 篇笔记因无法归属项目未列入计划（{unrouted_reason_breakdown(unrouted_reasons)}）"
-            if unrouted_docs
-            else ""
-        )
-        capacity_note = (
-            f"；{len(index_capacity_drops)} 篇笔记连同索引超过物理写入上限，未列入计划"
-            if index_capacity_drops
-            else ""
-        )
-        domain_updates = sum(1 for doc in domain_docs if doc["route"].get("incremental"))
-        domain_sensitive = sum(1 for doc in domain_docs if doc["route"].get("sensitive"))
-        domain_note = (
-            f"；其中 {len(domain_docs)} 项为项目领域页（增量更新 {domain_updates}、新建 "
-            f"{len(domain_docs) - domain_updates}、敏感待审批 {domain_sensitive}）"
-            if domain_docs
-            else ""
-        )
-        incident_docs = [doc for doc in routed_docs if doc["route"].get("page_type") == INCIDENT_PAGE_TYPE]
-        incident_note = (
-            f"；其中 {len(incident_docs)} 项为事故卡（敏感写入，待人工审批）" if incident_docs else ""
-        )
+        incident_docs = [
+            doc for doc in routing_res.routed_docs if doc["route"].get("page_type") == INCIDENT_PAGE_TYPE
+        ]
         invalid_items = len(plan_info.dropped_items) - plan_info.over_limit_count
-        dropped_note = ""
+        short_circuited = plan_info.source == PLAN_SOURCE_SHORT_CIRCUIT
+        header = f"计划来源：{PLAN_SOURCE_LABELS.get(plan_info.source, plan_info.source)}；"
+        if short_circuited:
+            summary = (
+                header
+                + "审查未产出可写入的内容（值得沉淀的发现、可晋升观察、事件与重复流程均为空），写入计划为空"
+            )
+            return summary, skill_plans, invalid_items, incident_docs
+        notes: list[str] = []
         if plan_info.dropped_items:
             over_note = f"、{plan_info.over_limit_count} 项超出单批上限" if plan_info.over_limit_count else ""
-            dropped_note = (
+            notes.append(
                 f"；计划项共 {plan_info.returned_count} 项，{len(plan_info.dropped_items)} 项未列入"
                 f"（{invalid_items} 项未通过校验{over_note}）"
             )
-        deferred_count = len(plan_info.deferred_skill_candidates)
-        deferred_note = f"；{deferred_count} 个重复流程候选未生成 Skill 计划" if deferred_count else ""
-        governance_note = (
-            f"；{len(governance_only_skipped)} 篇笔记所属会话已手工沉淀（仅治理提炼），未列入计划"
-            if governance_only_skipped
-            else ""
+        if routing_res.unrouted_docs:
+            notes.append(
+                f"；{len(routing_res.unrouted_docs)} 篇笔记因无法归属项目未列入计划"
+                f"（{unrouted_reason_breakdown(unrouted_reasons)}）"
+            )
+        if routing_res.index_capacity_drops:
+            notes.append(f"；{len(routing_res.index_capacity_drops)} 篇笔记连同索引超过物理写入上限，未列入计划")
+        if routing_res.domain_docs:
+            domain_updates = sum(1 for doc in routing_res.domain_docs if doc["route"].get("incremental"))
+            domain_sensitive = sum(1 for doc in routing_res.domain_docs if doc["route"].get("sensitive"))
+            notes.append(
+                f"；其中 {len(routing_res.domain_docs)} 项为项目领域页（增量更新 {domain_updates}、新建 "
+                f"{len(routing_res.domain_docs) - domain_updates}、敏感待审批 {domain_sensitive}）"
+            )
+        if incident_docs:
+            notes.append(f"；其中 {len(incident_docs)} 项为事故卡（敏感写入，待人工审批）")
+        if plan_info.deferred_skill_candidates:
+            notes.append(f"；{len(plan_info.deferred_skill_candidates)} 个重复流程候选未生成 Skill 计划")
+        if gate_res.hand_plan.documents_left_out:
+            notes.append(
+                f"；{len(gate_res.hand_plan.documents_left_out)} 篇笔记所属会话已手工沉淀（仅治理提炼），未列入计划"
+            )
+        if gate_res.hand_plan.items_left_out:
+            notes.append(
+                f"；{len(gate_res.hand_plan.items_left_out)} 项计划所属会话已被声明 hand_distilled skip（完全跳过）"
+                "或本批未准入任何会话，未列入计划"
+            )
+        if gate_res.cap_blocked_rules:
+            notes.append(
+                f"；{len(gate_res.cap_blocked_rules)} 条新规则因活跃规则已达上限（{gate_res.max_active_rules}）被拦截"
+            )
+        if gate_res.single_project_demoted:
+            notes.append(
+                f"；{len(gate_res.single_project_demoted)} 条单项目规则已拦截（建议归入项目经验卡/事故卡）"
+            )
+        summary = (
+            header
+            + f"查重比对 {len(existing_rules)} 条规则与 {len(existing_skills)} 个技能，"
+            + f"整理出 {len(planned_writes)} 项建议（含 {skill_plans} 项 Skill 封装/优化）"
+            + "".join(notes)
         )
-        taken_out_note = (
-            f"；{len(taken_out_skipped)} 项计划所属会话已被声明 hand_distilled skip（完全跳过）"
-            f"或本批未准入任何会话，未列入计划"
-            if taken_out_skipped
-            else ""
+        return summary, skill_plans, invalid_items, incident_docs
+
+    def _finish_p03_node(
+        self,
+        run: WorkflowRunRecord,
+        t0: float,
+        *,
+        existing_rules: list[RuleRecord],
+        existing_skills: list[dict[str, Any]],
+        review_findings: dict[str, Any],
+        plan_info: PlanDiagnostics,
+        gate_res: _P03GovernanceGateResult,
+        routing_res: _P03WikiRoutingResult,
+        unrouted_reasons: Counter,
+        max_physical_paths: int,
+    ) -> None:
+        """Finalize P03 node record with summary, internal checks, and structured payload."""
+        planned_writes = routing_res.planned_writes
+        summary, skill_plans, invalid_items, incident_docs = self._build_p03_summary(
+            existing_rules=existing_rules,
+            existing_skills=existing_skills,
+            planned_writes=planned_writes,
+            plan_info=plan_info,
+            gate_res=gate_res,
+            routing_res=routing_res,
+            unrouted_reasons=unrouted_reasons,
         )
-        cap_blocked_note = (
-            f"；{len(cap_blocked_rules)} 条新规则因活跃规则已达上限（{max_active_rules}）被拦截"
-            if cap_blocked_rules
-            else ""
-        )
-        single_project_note = (
-            f"；{len(single_project_demoted)} 条单项目规则已拦截（建议归入项目经验卡/事故卡）"
-            if single_project_demoted
-            else ""
-        )
-        # The plan was not asked of a planner but read off an empty-handed review: the node
-        # says so, and claims no deduplication or routing that did not happen.
         short_circuited = plan_info.source == PLAN_SOURCE_SHORT_CIRCUIT
-        self._finish_node(
-            run,
-            "P03_ROUTE_PLAN",
-            t0,
-            summary=(
-                f"计划来源：{PLAN_SOURCE_LABELS.get(plan_info.source, plan_info.source)}；"
-                + (
-                    "审查未产出可写入的内容（值得沉淀的发现、可晋升观察、事件与重复流程均为空），写入计划为空"
-                    if short_circuited
-                    else f"查重比对 {len(existing_rules)} 条规则与 {len(existing_skills)} 个技能，"
-                    f"整理出 {len(planned_writes)} 项建议（含 {skill_plans} 项 Skill 封装/优化）"
-                    f"{dropped_note}{unrouted_note}{capacity_note}{domain_note}{incident_note}"
-                    f"{deferred_note}{governance_note}{taken_out_note}{cap_blocked_note}{single_project_note}"
-                )
-            ),
-            internal_checks=[
-                *(
-                    [
-                        {
-                            "name": "零信号短路判定",
-                            "status": "PASS",
-                            "detail": {
-                                "review_source": review_findings.get("review_source"),
-                                "findings": len(review_findings.get("findings") or []),
-                                "planner_called": False,
-                            },
-                        }
-                    ]
-                    if short_circuited
-                    else [
-                        {"name": "规则与技能查重", "status": "PASS"},
-                        {"name": "Skill 路由判定", "status": "PASS", "detail": {"skill_plans": skill_plans}},
-                    ]
-                ),
+        governance_only_skipped = gate_res.hand_plan.documents_left_out
+        taken_out_skipped = gate_res.hand_plan.items_left_out
+        internal_checks: list[dict[str, Any]] = (
+            [
+                {
+                    "name": "零信号短路判定",
+                    "status": "PASS",
+                    "detail": {
+                        "review_source": review_findings.get("review_source"),
+                        "findings": len(review_findings.get("findings") or []),
+                        "planner_called": False,
+                    },
+                }
+            ]
+            if short_circuited
+            else [
+                {"name": "规则与技能查重", "status": "PASS"},
+                {"name": "Skill 路由判定", "status": "PASS", "detail": {"skill_plans": skill_plans}},
+            ]
+        )
+        internal_checks.extend(
+            [
                 {
                     "name": "单批数量上限校验",
                     "status": "PASS",
                     "detail": {
                         "planned": len(planned_writes),
-                        "physical_knowledge_paths": len(knowledge_write_paths),
-                        "index_capacity_dropped": len(index_capacity_drops),
+                        "physical_knowledge_paths": len(routing_res.knowledge_write_paths),
+                        "index_capacity_dropped": len(routing_res.index_capacity_drops),
                         "limit": max_physical_paths,
                     },
                 },
@@ -1168,82 +1235,136 @@ class PreApprovalStagesMixin:
                         "completed_fields": dict(plan_info.completed_fields),
                     },
                 },
-                *(
-                    [
-                        {
-                            "name": "已手工沉淀会话的知识文档过滤",
-                            "status": "PASS",
-                            "detail": {
-                                "governance_only_session_keys": governance_only_keys,
-                                "skipped_docs": len(governance_only_skipped),
-                            },
-                        }
-                    ]
-                    if governance_only_skipped
-                    else []
-                ),
-                *(
-                    [
-                        {
-                            "name": "无送审会话或已声明完全跳过会话的计划项排除",
-                            "status": "PASS",
-                            "detail": {
-                                "taken_out_session_keys": sorted(_taken_out_sessions),
-                                "items": len(taken_out_skipped),
-                            },
-                        }
-                    ]
-                    if taken_out_skipped
-                    else []
-                ),
-                *(
-                    [
-                        {
-                            "name": "知识文档路由校验",
-                            "status": "PASS",
-                            "detail": {
-                                "routed": len(routed_docs),
-                                "declared": sum(1 for d in routed_docs if d["route"]["source"] == ROUTE_DECLARED),
-                                "evidence": sum(1 for d in routed_docs if d["route"]["source"] == ROUTE_EVIDENCE),
-                                "unrouted": len(unrouted_docs),
-                                **({"domain_pages": len(domain_docs)} if domain_docs else {}),
-                                **({"incident_cards": len(incident_docs)} if incident_docs else {}),
-                            },
-                        }
-                    ]
-                    if self.knowledge.wiki_gate.applicable
-                    else []
-                ),
-            ],
+            ]
+        )
+        if governance_only_skipped:
+            internal_checks.append(
+                {
+                    "name": "已手工沉淀会话的知识文档过滤",
+                    "status": "PASS",
+                    "detail": {
+                        "governance_only_session_keys": gate_res.governance_only_keys,
+                        "skipped_docs": len(governance_only_skipped),
+                    },
+                }
+            )
+        if taken_out_skipped:
+            internal_checks.append(
+                {
+                    "name": "无送审会话或已声明完全跳过会话的计划项排除",
+                    "status": "PASS",
+                    "detail": {
+                        "taken_out_session_keys": sorted(gate_res.taken_out_sessions),
+                        "items": len(taken_out_skipped),
+                    },
+                }
+            )
+        if self.ctx.knowledge.wiki_gate.applicable:
+            internal_checks.append(
+                {
+                    "name": "知识文档路由校验",
+                    "status": "PASS",
+                    "detail": {
+                        "routed": len(routing_res.routed_docs),
+                        "declared": sum(
+                            1 for d in routing_res.routed_docs if d["route"]["source"] == ROUTE_DECLARED
+                        ),
+                        "evidence": sum(
+                            1 for d in routing_res.routed_docs if d["route"]["source"] == ROUTE_EVIDENCE
+                        ),
+                        "unrouted": len(routing_res.unrouted_docs),
+                        **({"domain_pages": len(routing_res.domain_docs)} if routing_res.domain_docs else {}),
+                        **({"incident_cards": len(incident_docs)} if incident_docs else {}),
+                    },
+                }
+            )
+        self.ctx.finish_node(
+            run,
+            "P03_ROUTE_PLAN",
+            t0,
+            summary=summary,
+            internal_checks=internal_checks,
             payload={
                 "planned_count": len(planned_writes),
                 "skill_plans": skill_plans,
-                "routed_docs": routed_docs,
-                "unrouted_docs": unrouted_docs,
-                "index_capacity_drops": index_capacity_drops,
+                "routed_docs": routing_res.routed_docs,
+                "unrouted_docs": routing_res.unrouted_docs,
+                "index_capacity_drops": routing_res.index_capacity_drops,
                 "plan_source": plan_info.source,
                 "plan_diagnostics": plan_info.to_dict(),
-                # What the model call cost: attempts, duration, served model, token usage.
                 "call_telemetry": plan_info.call_telemetry,
-                # The knowledge documents left out because their sessions were written up
-                # by hand (hand_distilled), and the sessions that made them be.
-                "governance_only_session_keys": governance_only_keys,
+                "governance_only_session_keys": gate_res.governance_only_keys,
                 "governance_only_skipped_docs": governance_only_skipped,
                 "governance_only_wiki_skipped": len(governance_only_skipped),
-                # Plan items of every kind left out: their sessions were taken out of
-                # distillation entirely (hand_distilled skip), or the batch admitted nothing.
-                "taken_out_session_keys": sorted(_taken_out_sessions),
+                "taken_out_session_keys": sorted(gate_res.taken_out_sessions),
                 "items_left_out": taken_out_skipped,
-                "plan_item_unknown_source_keys": hand_plan.unknown_source_keys,
-                "cap_blocked_rules": cap_blocked_rules,
-                "single_project_demoted_rules": single_project_demoted,
+                "plan_item_unknown_source_keys": gate_res.hand_plan.unknown_source_keys,
+                "cap_blocked_rules": gate_res.cap_blocked_rules,
+                "single_project_demoted_rules": gate_res.single_project_demoted,
                 "structural_backlog": list(plan_info.structural_backlog),
             },
         )
 
+    def run_p03_route_plan(
+        self,
+        run: WorkflowRunRecord,
+        tracker: StageTracker,
+        *,
+        admitted: list[tuple[SessionRecord, str]],
+        runner: Any,
+        existing_skills: list[dict[str, Any]],
+        review_findings: dict[str, Any],
+        resolved_phase: str,
+        simulate_fail_node: str | None,
+    ) -> list[PlannedWrite]:
+        t0 = self.ctx.enter_stage(run, tracker, "P03_ROUTE_PLAN", simulate_fail_node, "Simulated P03 failure")
+        routing_ctx = self._prepare_p03_routing_context()
+        plan_outcome = self._invoke_p03_planner(
+            run,
+            runner=runner,
+            existing_skills=existing_skills,
+            review_findings=review_findings,
+            resolved_phase=resolved_phase,
+            routing_ctx=routing_ctx,
+        )
+        plan_info = plan_outcome.diagnostics
+        gate_res = self._apply_p03_governance_gates(
+            run,
+            plan_outcome.planned_writes,
+            existing_rules=routing_ctx.existing_rules,
+            review_findings=review_findings,
+        )
+        routing_res = self._route_and_plan_wiki_writes(
+            run,
+            gate_res.planned_writes,
+            admitted=admitted,
+            routing_candidates=routing_ctx.routing_candidates,
+            max_physical_paths=routing_ctx.max_physical_paths,
+        )
+        planned_writes = routing_res.planned_writes
+        plan_info.kept_count = len(planned_writes)
+        run.planned_writes = planned_writes
+        unrouted_reasons = self._record_p03_audit_events(
+            run,
+            plan_info=plan_info,
+            routing_res=routing_res,
+            max_physical_paths=routing_ctx.max_physical_paths,
+        )
+        self._finish_p03_node(
+            run,
+            t0,
+            existing_rules=routing_ctx.existing_rules,
+            existing_skills=existing_skills,
+            review_findings=review_findings,
+            plan_info=plan_info,
+            gate_res=gate_res,
+            routing_res=routing_res,
+            unrouted_reasons=unrouted_reasons,
+            max_physical_paths=routing_ctx.max_physical_paths,
+        )
         return planned_writes
 
-    def _handle_approval_gate(
+    def handle_approval_gate(
         self,
         run: WorkflowRunRecord,
         planned_writes: list[PlannedWrite],
@@ -1254,19 +1375,19 @@ class PreApprovalStagesMixin:
         # batch was started under — valve and all — not a second reading of the request.
         effective_mode = init_approval_mode
 
-        should_pause, pause_reasons = self._needs_manual_approval(
+        should_pause, pause_reasons = self.ctx.needs_manual_approval(
             planned_writes,
             effective_mode,
-            high_write_threshold=self.cfg.workflow.high_write_count_threshold,
+            high_write_threshold=self.ctx.cfg.workflow.high_write_count_threshold,
         )
         if should_pause:
-            p04 = self._get_node(run, "P04_WRITE_VERIFY")
+            p04 = self.ctx.get_node(run, "P04_WRITE_VERIFY")
             p04.status = NodeStatus.AWAITING_APPROVAL
             reason_text = "；".join(pause_reasons[:2])
             p04.summary = f"已暂停等待确认（{reason_text}）"
             run.status = RunStatus.AWAITING_APPROVAL
-            self.db.save_workflow_run(run)
-            self.db.append_audit_event(
+            self.ctx.db.save_workflow_run(run)
+            self.ctx.db.append_audit_event(
                 entity_type="workflow_run",
                 entity_id=run.run_id,
                 event_type="awaiting_approval",
@@ -1276,7 +1397,7 @@ class PreApprovalStagesMixin:
             )
             # Create structured 'ask' decision card & notify via Feishu CLI when enabled
             card_id = f"card-{run.run_id}"
-            portal_url = f"http://{self.cfg.server.host}:{self.cfg.server.port}/runs"
+            portal_url = f"http://{self.ctx.cfg.server.host}:{self.ctx.cfg.server.port}/runs"
             items_md = "\n".join(
                 f"- [{('Skill' if w.target_kind == 'skill_improvement' else '规则' if w.target_kind == 'flywheel_rule' else '笔记')}] **{w.title}**：{w.summary}"
                 for w in planned_writes[:6]
@@ -1287,7 +1408,7 @@ class PreApprovalStagesMixin:
                 f"{items_md}\n\n"
                 f"请打开控制台确认放行或取消：{portal_url}"
             )
-            self.db.save_decision_card(
+            self.ctx.db.save_decision_card(
                 card_id=card_id,
                 run_id=run.run_id,
                 kind="ask",
@@ -1296,7 +1417,7 @@ class PreApprovalStagesMixin:
                 body_markdown=card_body,
                 options=["同意并写入", "取消本次写入"],
             )
-            self.db.record_card_delivery(
+            self.ctx.db.record_card_delivery(
                 delivery_id=f"del-{card_id}-portal",
                 card_id=card_id,
                 channel="portal",
@@ -1304,27 +1425,27 @@ class PreApprovalStagesMixin:
             )
             # The webhook channel is independent of Feishu: either, both or
             # neither may be enabled. The adapter checks its own config.
-            self.delivery.notify_approval_needed(
+            self.ctx.delivery.notify_approval_needed(
                 run=run,
                 reasons=pause_reasons,
                 planned_writes=planned_writes,
                 portal_url=portal_url,
                 title=f"AI 飞轮待审批（{run.batch_date} #{run.batch_seq:02d}）",
             )
-            if self.cfg.delivery.feishu_cli.enabled:
-                if self.feishu_channel is not None:
-                    self.feishu_channel.first_send(
+            if self.ctx.cfg.delivery.feishu_cli.enabled:
+                if self.ctx.feishu_channel is not None:
+                    self.ctx.feishu_channel.first_send(
                         card_id=card_id, run=run, reasons=pause_reasons, portal_url=portal_url
                     )
                 else:
-                    fres = self.delivery.send_feishu_text_notice(
+                    fres = self.ctx.delivery.send_feishu_text_notice(
                         title=f"AI 飞轮待审批（{run.batch_date} #{run.batch_seq:02d}）",
                         markdown=card_body,
                         kind="ask",
                         idempotency_key=f"flywheel-ask-{run.run_id}",
                     )
                     if fres["status"] != "SKIPPED":
-                        self.db.record_card_delivery(
+                        self.ctx.db.record_card_delivery(
                             delivery_id=f"del-{card_id}-feishu_cli",
                             card_id=card_id,
                             channel="feishu_cli",
@@ -1332,12 +1453,12 @@ class PreApprovalStagesMixin:
                             external_ref=fres.get("external_ref"),
                             last_error=fres.get("error"),
                         )
-            self._emit_run("awaiting_approval", run)
-            self._stop_heartbeat()
+            self.ctx.emit_run("awaiting_approval", run)
+            self.ctx.stop_heartbeat()
             return True
 
         if planned_writes:
-            self.db.append_audit_event(
+            self.ctx.db.append_audit_event(
                 entity_type="workflow_run",
                 entity_id=run.run_id,
                 event_type="auto_approved",

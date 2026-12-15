@@ -924,3 +924,40 @@ def test_fts_sync_reads_a_file_again_that_it_could_not_read(tmp_path: Path, monk
     monkeypatch.undo()
     assert rt.knowledge.sync_fts_index() == 2
     assert _hits(rt, "beta-unique-token") == ["lessons/b.md"]
+
+
+def test_structured_stage_prompt_avoids_flat_reparse_in_prefix_cache_split(monkeypatch: pytest.MonkeyPatch):
+    """P02/P03 builders return StagePrompt so OpenAICompatibleRunner splits directly without json.loads reparse."""
+    from ai_flywheel.adapters.runners import prompts as prompts_mod
+
+    session = _session("codex:struct-1")
+    p02_prompt = _build_p02_prompt([(session, session.content)], [], [], "daily")
+    p03_prompt = _build_p03_prompt(
+        {"findings": [{"session_key": "codex:struct-1", "worthy": True}]},
+        [],
+        [],
+        3,
+        "lessons/",
+        "daily",
+    )
+    assert isinstance(p02_prompt, prompts_mod.StagePrompt)
+    assert isinstance(p03_prompt, prompts_mod.StagePrompt)
+    assert str(p02_prompt) == f"{p02_prompt.instructions}\n\n{p02_prompt.payload_json}"
+    assert str(p03_prompt) == f"{p03_prompt.instructions}\n\n{p03_prompt.payload_json}"
+
+    # Flat-string fallback path parses JSON; structured StagePrompt path must not call json.loads.
+    def _forbidden_loads(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("StagePrompt should not be reparsed via json.loads")
+
+    monkeypatch.setattr(prompts_mod.json, "loads", _forbidden_loads)
+    sys_p02, usr_p02 = split_prompt_for_prefix_cache(p02_prompt)
+    sys_p03, usr_p03 = split_prompt_for_prefix_cache(p03_prompt)
+    assert usr_p02 == p02_prompt.payload_json
+    assert sys_p02 == f"{DEFAULT_WORKER_SYSTEM_PROMPT}\n\n{p02_prompt.instructions}"
+    assert TODAY_PLACEHOLDER in sys_p03
+    assert usr_p03.endswith(p03_prompt.payload_json)
+    monkeypatch.undo()
+
+    # Flat strings stripped of StagePrompt still split identically via the fallback parser.
+    assert split_prompt_for_prefix_cache(str(p02_prompt)) == (sys_p02, usr_p02)
+    assert split_prompt_for_prefix_cache(str(p03_prompt)) == (sys_p03, usr_p03)

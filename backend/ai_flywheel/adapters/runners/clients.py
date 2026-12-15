@@ -47,6 +47,7 @@ from ai_flywheel.adapters.runners.outcomes import (
     reply_carries_secret,
 )
 from ai_flywheel.adapters.runners.prompts import (
+    P02_SESSION_TEXT_LIMIT,
     _build_p02_prompt,
     _build_p03_prompt,
     _existing_skill_sections,
@@ -209,6 +210,15 @@ class _CachedModelRunner(BaseWorkflowRunner):
     def _stage_model(self, stage: str) -> str | None:
         return None
 
+    def _p02_session_char_limit(self) -> int:
+        """Per-session character budget for P02 prompts.
+
+        CLI subprocess runners use the neutral default ``P02_SESSION_TEXT_LIMIT``
+        (16,000 chars) instead of silently reading ``runner.api.p02_session_char_limit``;
+        :class:`OpenAICompatibleRunner` overrides this to read the API runner budget.
+        """
+        return P02_SESSION_TEXT_LIMIT
+
     def _review_runner_label(self, model: str | None) -> str:
         raise NotImplementedError
 
@@ -229,7 +239,7 @@ class _CachedModelRunner(BaseWorkflowRunner):
             open_retros,
             existing_skills,
             phase,
-            session_char_limit=self.cfg.runner.api.p02_session_char_limit,
+            session_char_limit=self._p02_session_char_limit(),
             existing_observations=existing_observations,
             preflight_rules=preflight_rules,
         )
@@ -728,6 +738,10 @@ class OpenAICompatibleRunner(_CachedModelRunner):
 
     def _stage_model(self, stage: str) -> str | None:
         return self._resolve_stage_api_params(stage)[0]
+
+    def _p02_session_char_limit(self) -> int:
+        """Per-session P02 character budget configured under ``runner.api.p02_session_char_limit``."""
+        return self.cfg.runner.api.p02_session_char_limit
 
     def _review_runner_label(self, model: str | None) -> str:
         return f"api:{model or ''}"

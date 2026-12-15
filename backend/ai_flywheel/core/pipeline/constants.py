@@ -75,6 +75,10 @@ class LockLostError(RuntimeError):
     """Raised at a synchronous checkpoint when the lock is gone or no longer ours."""
 
 
+class BackgroundRunStartError(RuntimeError):
+    """Raised when a background worker thread fails to launch after locking or claiming."""
+
+
 def _error_payload_with_telemetry(exc: Exception) -> dict[str, Any]:
     """The trace of a failed model call: the stage, the threshold, the attempts, the exception type.
 

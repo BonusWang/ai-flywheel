@@ -1545,3 +1545,62 @@ def test_with_the_valve_open_auto_releases_routine_writes_but_never_an_incident_
     assert _knowledge_files(tmp_path) == sorted(
         ["lessons/2026-11-25-routine-note.md", "lessons/2026-11-25-card-note.md", CARD_PATH]
     )
+    p06 = next(n for n in done.nodes if n.node_id == "P06_REPORT")
+    assert [c["name"] for c in p06.internal_checks] == ["8 节点结构化报告生成", "批次报告摘要"]
+
+
+def test_orchestrator_uses_explicit_composition_and_async_run_methods(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """WorkflowOrchestrator composes typed runners (no Mixin inheritance) and owns async launch/resume."""
+    import threading
+
+    from ai_flywheel.core.orchestrator import BackgroundRunStartError
+    from ai_flywheel.core.pipeline.context import PipelineContext
+    from ai_flywheel.core.pipeline.recovery import RunRecoveryRunner
+    from ai_flywheel.core.pipeline.stage_post_approval import PostApprovalStageRunner
+    from ai_flywheel.core.pipeline.stage_pre_approval import PreApprovalStageRunner
+
+    assert WorkflowOrchestrator.__bases__ == (object,)
+
+    rt, _ = _runtime(tmp_path)
+    assert isinstance(rt.orchestrator._ctx, PipelineContext)
+    assert isinstance(rt.orchestrator._recovery, RunRecoveryRunner)
+    assert isinstance(rt.orchestrator._pre_approval, PreApprovalStageRunner)
+    assert isinstance(rt.orchestrator._post_approval, PostApprovalStageRunner)
+
+    # Mutable coordinator state assigned post-init stays synced with PipelineContext.
+    sentinel_channel = object()
+    rt.orchestrator.feishu_channel = sentinel_channel  # type: ignore[assignment]
+    assert rt.orchestrator._ctx.feishu_channel is sentinel_channel
+    rt.orchestrator.feishu_channel = None
+
+    # Thread launch failure during start_run_async releases the lock cleanly.
+    def _boom_start(self: Any) -> None:
+        raise RuntimeError("thread spawn failed")
+
+    monkeypatch.setattr(threading.Thread, "start", _boom_start)
+    with pytest.raises(BackgroundRunStartError, match="Cannot start the background run"):
+        rt.orchestrator.start_run_async(trigger="test", phase="daily")
+    assert rt.db.get_workflow_lock() is None
+    monkeypatch.undo()
+
+    # Happy path: start_run_async -> awaiting approval -> approve_and_resume_async -> PASS.
+    _register(rt, "s-async")
+    _enqueue(rt, "codex:s-async")
+    _use_model(
+        monkeypatch,
+        _FakeModel(_review("codex:s-async"), [_doc("async-note", "codex:s-async"), _card("codex:s-async")]),
+    )
+    run_id = rt.orchestrator.start_run_async(trigger="test", phase="daily")
+    awaiting = _awaiting_run(rt, run_id)
+    assert awaiting.status == RunStatus.AWAITING_APPROVAL
+
+    claimed = rt.orchestrator.approve_and_resume_async(run_id, source="test")
+    assert claimed.status != RunStatus.AWAITING_APPROVAL
+    deadline = time.monotonic() + 15.0
+    final = rt.db.get_workflow_run(run_id)
+    while time.monotonic() < deadline and (final is None or final.status == RunStatus.RUNNING):
+        time.sleep(0.05)
+        final = rt.db.get_workflow_run(run_id)
+    assert final is not None and final.status == RunStatus.PASS, getattr(final, "error", None)

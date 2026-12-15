@@ -223,7 +223,35 @@ def _p02_session_entry(session: SessionRecord, text: str, limit: int) -> dict[st
     return entry
 
 
-def _build_p02_prompt(
+class StagePrompt(str):
+    """A stage prompt string that also carries its structured ``(instructions, payload_json)`` split.
+
+    Subclasses ``str`` so every flat-string consumer (CLI subprocess stdin/argv,
+    cache hashing, ``startswith`` checks, and test doubles) sees the exact same
+    prompt string byte-for-byte, while ``OpenAICompatibleRunner`` can format
+    prefix-cache ``system`` / ``user`` messages directly from ``instructions``
+    and ``payload_json`` without reparsing ``rfind("\\n\\n{")`` + ``json.loads``.
+    """
+
+    instructions: str
+    payload_json: str
+    today_ymd: str | None
+
+    def __new__(
+        cls,
+        instructions: str,
+        payload_json: str,
+        *,
+        today_ymd: str | None = None,
+    ) -> StagePrompt:
+        obj = super().__new__(cls, f"{instructions}\n\n{payload_json}")
+        obj.instructions = instructions
+        obj.payload_json = payload_json
+        obj.today_ymd = today_ymd
+        return obj
+
+
+def _build_p02_prompt_parts(
     sessions: list[tuple[SessionRecord, str]],
     open_retros: list[RetroItem],
     existing_skills: list[dict[str, Any]] | None,
@@ -232,18 +260,8 @@ def _build_p02_prompt(
     session_char_limit: int | None = None,
     existing_observations: list[dict[str, Any]] | None = None,
     preflight_rules: list[dict[str, Any]] | None = None,
-) -> str:
-    """The P02 prompt of a batch.
-
-    ``session_char_limit`` is how much of one session's dialogue it may carry; a caller that
-    passes none gets `P02_SESSION_TEXT_LIMIT`. ``existing_observations`` is the observing
-    mistake pool, when the caller read one: a non-empty list adds a compact block that asks
-    the reviewer to reuse an existing ``root_cause_key`` for a recurrence. ``preflight_rules``
-    is the precedent rules this batch's preflight receipts recorded for the sessions, when the
-    caller read them: a non-empty list adds the rule-check instruction and the
-    ``rule_evaluations`` output. A caller that passes none, or an empty list, for either gets
-    the prompt without that block, byte for byte.
-    """
+) -> tuple[str, str]:
+    """Return structured ``(static_instructions, payload_json)`` for the P02 review prompt."""
     limit = P02_SESSION_TEXT_LIMIT if session_char_limit is None else max(1, int(session_char_limit))
     payload = [_p02_session_entry(s, t, limit) for s, t in sessions[:P02_MAX_SESSIONS]]
     skills_brief = [
@@ -293,7 +311,7 @@ def _build_p02_prompt(
         if phase in {"weekly", "both"}
         else ""
     )
-    return (
+    instructions = (
         "You are the P02 Review Worker of AI Flywheel.\n"
         f"{weekly_note}"
         "CRITICAL WORTHINESS GATE (Anti-Noise): Only project engineering sessions, reusable knowledge/research sessions, "
@@ -357,27 +375,61 @@ def _build_p02_prompt(
         '"counter_claim":"反例或例外说明","condition_scope":"适用例外条件","evidence_pointer":"...","session_key":"..."}],'
         f"{rule_evaluations_schema}"
         '"repeated_workflows":[{"session_key":"...","name_hint":"kebab-case-skill-slug","title":"简洁中文标题",'
-        '"summary":"...","existing_skill_match":"existing-slug-or-null","action":"create|update","reason":"..."}]}\n\n'
-        + json.dumps(
-            {
-                "phase": phase,
-                "sessions": payload,
-                "open_retros": [r.summary for r in open_retros[:15]],
-                "existing_skills": skills_brief,
-                **(
-                    {"existing_observations": observation_entries}
-                    if observation_entries
-                    else {}
-                ),
-                **(
-                    {"preflight_rules": preflight_rule_entries}
-                    if preflight_rule_entries
-                    else {}
-                ),
-            },
-            ensure_ascii=False,
-        )
+        '"summary":"...","existing_skill_match":"existing-slug-or-null","action":"create|update","reason":"..."}]}'
     )
+    payload_json = json.dumps(
+        {
+            "phase": phase,
+            "sessions": payload,
+            "open_retros": [r.summary for r in open_retros[:15]],
+            "existing_skills": skills_brief,
+            **(
+                {"existing_observations": observation_entries}
+                if observation_entries
+                else {}
+            ),
+            **(
+                {"preflight_rules": preflight_rule_entries}
+                if preflight_rule_entries
+                else {}
+            ),
+        },
+        ensure_ascii=False,
+    )
+    return instructions, payload_json
+
+
+def _build_p02_prompt(
+    sessions: list[tuple[SessionRecord, str]],
+    open_retros: list[RetroItem],
+    existing_skills: list[dict[str, Any]] | None,
+    phase: str,
+    *,
+    session_char_limit: int | None = None,
+    existing_observations: list[dict[str, Any]] | None = None,
+    preflight_rules: list[dict[str, Any]] | None = None,
+) -> StagePrompt:
+    """The P02 prompt of a batch.
+
+    ``session_char_limit`` is how much of one session's dialogue it may carry; a caller that
+    passes none gets `P02_SESSION_TEXT_LIMIT`. ``existing_observations`` is the observing
+    mistake pool, when the caller read one: a non-empty list adds a compact block that asks
+    the reviewer to reuse an existing ``root_cause_key`` for a recurrence. ``preflight_rules``
+    is the precedent rules this batch's preflight receipts recorded for the sessions, when the
+    caller read them: a non-empty list adds the rule-check instruction and the
+    ``rule_evaluations`` output. A caller that passes none, or an empty list, for either gets
+    the prompt without that block, byte for byte.
+    """
+    instructions, payload_json = _build_p02_prompt_parts(
+        sessions,
+        open_retros,
+        existing_skills,
+        phase,
+        session_char_limit=session_char_limit,
+        existing_observations=existing_observations,
+        preflight_rules=preflight_rules,
+    )
+    return StagePrompt(instructions, payload_json)
 
 
 def _p03_routing_text(routing_candidates: RoutingCandidates | None) -> tuple[str, str]:
@@ -634,7 +686,7 @@ def _existing_skill_sections(
     return sections
 
 
-def _build_p03_prompt(
+def _build_p03_prompt_parts(
     review_findings: dict[str, Any],
     existing_rules: list[RuleRecord],
     existing_skills: list[dict[str, Any]] | None,
@@ -648,14 +700,9 @@ def _build_p03_prompt(
     total_write_set: int | None = None,
     max_skill_writes_per_run: int = 0,
     skill_create_weekly_only: bool = False,
-) -> str:
-    """The P03 prompt of a batch.
-
-    ``max_write_set`` is the cap on the items that are not project-domain pages. When the
-    plan may hold domain pages, ``max_domain_writes`` is the cap they are counted under,
-    apart from the others, and ``total_write_set`` the bound on the plan as a whole;
-    without them a Wiki that declares domain pages keeps the single cap it had.
-    """
+    today: str | None = None,
+) -> tuple[str, str]:
+    """Return structured ``(static_instructions, payload_json)`` for the P03 route/plan prompt."""
     existing_summary = [
         {
             "rule_id": r.rule_id,
@@ -669,7 +716,7 @@ def _build_p03_prompt(
     # The prompt's cap is the batch's own cap: a configured max_writes_per_run must not be
     # silently narrowed to a hard-coded number, or the high-write threshold never fires.
     capped_items = max(1, max_write_set)
-    today = shanghai_today_ymd()
+    today_ymd = today if today is not None else shanghai_today_ymd()
     routing_paragraph, knowledge_doc_routing = _p03_routing_text(routing_candidates)
     deposit_paragraph = _p03_deposit_text(
         routing_candidates, max_domain_writes=max_domain_writes, total_write_set=total_write_set
@@ -700,15 +747,9 @@ def _build_p03_prompt(
         "existing_skill_sections": skill_sections,
     }
     if events:
-        # The review's events enter the input only when there are any: every other batch gets
-        # the prompt it always had, byte for byte.
         payload["events"] = events
     if routing_candidates is not None:
         payload["routing_candidates"] = routing_candidates.to_dict(description_limit=120)
-    # Sessions the client wrote up by hand (hand_distilled): their knowledge is in the Wiki
-    # already. They are named in the input only when there are any, so every other batch gets
-    # the prompt it always had, byte for byte. A plan that drafts their knowledge again is
-    # taken out after the reply as well: this note saves the tokens, the filter is the gate.
     hand_distilled_keys = [
         str(key) for key in review_findings.get("governance_only_session_keys") or [] if str(key)
     ]
@@ -746,14 +787,13 @@ def _build_p03_prompt(
         )
     skill_cadence_note = ("\n".join(skill_cadence_parts) + "\n") if skill_cadence_parts else ""
     if domain_pages_offered and max_domain_writes is not None and total_write_set is not None:
-        # Domain pages are counted apart: the prompt names their cap and the bound on the whole.
         caps_sentence = (
             f"IMPORTANT: Output at most {capped_items} items that are not project-domain pages, and at most "
             f"{max(0, int(max_domain_writes))} project-domain pages ({max(1, int(total_write_set))} items in all). "
         )
     else:
         caps_sentence = f"IMPORTANT: Output at most {capped_items} total items. "
-    return (
+    instructions = (
         "You are the P03 Route & Write-Plan Worker of AI Flywheel.\n"
         "Deduplicate against existing_rules and existing_skills, then return the top highest-value writes in Chinese.\n"
         "CRITICAL TITLE RULE: Every item's title MUST be clean, concise Chinese (6-24 chars). NEVER output raw IDs like 'codex · 01a2072f'.\n"
@@ -779,13 +819,13 @@ def _build_p03_prompt(
         f"{skill_cadence_note}"
         f"{hand_distilled_note}"
         "Allowed target_kind values:\n"
-        f'1. "knowledge_doc": relative_path under "{default_doc_prefix}{today}-slug.md", action="create|update", '
+        f'1. "knowledge_doc": relative_path under "{default_doc_prefix}{today_ymd}-slug.md", action="create|update", '
         "content_preview=the complete structured markdown body of the document (see DOCUMENT DEPTH). "
         "STRUCTURE BY PAGE TYPE: when the item is routed to a Wiki page type that declares its own structure "
         "(for example an incident page, a T5 practice card, a T5b lite card, a project-domain page or a card "
         "template), content_preview follows that type's own schema only and MUST NOT append the generic note "
         "sections named below. Only a generic note with no page type of its own carries frontmatter "
-        f"including freshness_tier (volatile|evolving|evergreen), last_verified: {today}, valid_until, "
+        f"including freshness_tier (volatile|evolving|evergreen), last_verified: {today_ymd}, valid_until, "
         f'and sections "## 适用前提与失效条件" and "## 分歧与反例"{knowledge_doc_routing}.\n'
         '2. "flywheel_rule": ONLY emit for items in eligible_promotions (either red_silent or occurrence_count>=3) '
         "that pass BOTH the 6-MONTH SURVIVAL TEST (still valid 6 months later + concretely changes future decisions + "
@@ -819,9 +859,50 @@ def _build_p03_prompt(
         + (',"wiki_route":{"page_type":"...","project":"... or null","reason":"..."}' if routable else "")
         + "}]}\n"
         'Optional top-level key when structure-first items apply: '
-        '"structural_backlog":[{"title":"可选：可由lint/AST/Hook/测试拦截的坑","mechanism":"lint|ast|hook|test","reason":"..."}].\n\n'
-        + json.dumps(payload, ensure_ascii=False)
+        '"structural_backlog":[{"title":"可选：可由lint/AST/Hook/测试拦截的坑","mechanism":"lint|ast|hook|test","reason":"..."}].'
     )
+    return instructions, json.dumps(payload, ensure_ascii=False)
+
+
+def _build_p03_prompt(
+    review_findings: dict[str, Any],
+    existing_rules: list[RuleRecord],
+    existing_skills: list[dict[str, Any]] | None,
+    max_write_set: int,
+    default_doc_prefix: str,
+    phase: str,
+    *,
+    routing_candidates: RoutingCandidates | None = None,
+    existing_skill_sections: dict[str, list[str]] | None = None,
+    max_domain_writes: int | None = None,
+    total_write_set: int | None = None,
+    max_skill_writes_per_run: int = 0,
+    skill_create_weekly_only: bool = False,
+) -> StagePrompt:
+    """The P03 prompt of a batch.
+
+    ``max_write_set`` is the cap on the items that are not project-domain pages. When the
+    plan may hold domain pages, ``max_domain_writes`` is the cap they are counted under,
+    apart from the others, and ``total_write_set`` the bound on the plan as a whole;
+    without them a Wiki that declares domain pages keeps the single cap it had.
+    """
+    today_ymd = shanghai_today_ymd()
+    instructions, payload_json = _build_p03_prompt_parts(
+        review_findings,
+        existing_rules,
+        existing_skills,
+        max_write_set,
+        default_doc_prefix,
+        phase,
+        routing_candidates=routing_candidates,
+        existing_skill_sections=existing_skill_sections,
+        max_domain_writes=max_domain_writes,
+        total_write_set=total_write_set,
+        max_skill_writes_per_run=max_skill_writes_per_run,
+        skill_create_weekly_only=skill_create_weekly_only,
+        today=today_ymd,
+    )
+    return StagePrompt(instructions, payload_json, today_ymd=today_ymd)
 
 
 # How each stage prompt opens. A stage prompt is the only text that is split for prefix
@@ -862,6 +943,29 @@ def p03_has_writable_input(review_findings: dict[str, Any]) -> bool:
     return not isinstance(events, (list, tuple)) or any(isinstance(event, dict) for event in events)
 
 
+def format_prefix_cache_messages(
+    instructions: str,
+    payload_json: str,
+    *,
+    base_system_prompt: str = DEFAULT_WORKER_SYSTEM_PROMPT,
+    today: str | None = None,
+) -> tuple[str, str]:
+    """Turn structured ``(instructions, payload_json)`` into a cacheable ``(system, user)`` pair.
+
+    Replaces ``today`` inside ``instructions`` with ``TODAY_PLACEHOLDER`` so the cached
+    prefix stays stable across days, and prepends today's Shanghai date to ``user``.
+    """
+    date_header = ""
+    today_ymd = today if today is not None else shanghai_today_ymd()
+    if today_ymd and today_ymd in instructions:
+        instructions = instructions.replace(today_ymd, TODAY_PLACEHOLDER)
+        date_header = (
+            f"Today's date (Asia/Shanghai) is {today_ymd}. "
+            f"Where the instructions say {TODAY_PLACEHOLDER}, they mean this date.\n\n"
+        )
+    return f"{base_system_prompt}\n\n{instructions}", f"{date_header}{payload_json}"
+
+
 def split_prompt_for_prefix_cache(
     prompt: str,
     *,
@@ -870,17 +974,19 @@ def split_prompt_for_prefix_cache(
 ) -> tuple[str, str] | None:
     """Split a stage prompt into a cacheable ``system`` message and a per-batch ``user`` message.
 
-    Both stage prompts are instructions followed, after a blank line, by the batch's own JSON
-    input. The instructions change only when the product or the mounted Wiki does, so they go
-    into ``system`` behind the runner's own line: a prefix a gateway can serve from its cache
-    across batches. The input goes into ``user`` with nothing of the batch before it. The
-    current date is part of the P03 instructions (the path and the frontmatter of a new
-    document) and would move the prefix once a day: there it is replaced by `TODAY_PLACEHOLDER`,
-    and the user message opens with what the date is.
-
-    Returns ``None`` for any other text, a stage prompt included when its JSON does not read:
-    that is sent exactly as it came in.
+    When ``prompt`` is a structured :class:`StagePrompt` returned by ``_build_p02_prompt`` or
+    ``_build_p03_prompt``, its ``(instructions, payload_json)`` parts are formatted directly
+    with zero string searching or JSON reparsing. Flat-string callers (such as legacy callers
+    and direct string tests) continue to be parsed via the stage-header + trailing JSON object
+    fallback; any non-stage text returns ``None`` and is sent unchanged.
     """
+    if isinstance(prompt, StagePrompt):
+        return format_prefix_cache_messages(
+            prompt.instructions,
+            prompt.payload_json,
+            base_system_prompt=base_system_prompt,
+            today=today if today is not None else prompt.today_ymd,
+        )
     if not prompt.startswith(_STAGE_PROMPT_HEADS):
         return None
     index = prompt.rfind("\n\n{")
@@ -893,12 +999,9 @@ def split_prompt_for_prefix_cache(
         return None
     if not isinstance(payload, dict):
         return None
-    date_header = ""
-    today_ymd = today if today is not None else shanghai_today_ymd()
-    if today_ymd and today_ymd in instructions:
-        instructions = instructions.replace(today_ymd, TODAY_PLACEHOLDER)
-        date_header = (
-            f"Today's date (Asia/Shanghai) is {today_ymd}. "
-            f"Where the instructions say {TODAY_PLACEHOLDER}, they mean this date.\n\n"
-        )
-    return f"{base_system_prompt}\n\n{instructions}", f"{date_header}{payload_text}"
+    return format_prefix_cache_messages(
+        instructions,
+        payload_text,
+        base_system_prompt=base_system_prompt,
+        today=today,
+    )
