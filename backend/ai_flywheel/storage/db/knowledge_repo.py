@@ -6,6 +6,7 @@ import math
 import re
 import sqlite3
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any
 
 from ai_flywheel.core.time_utils import compute_valid_until, shanghai_today_ymd
@@ -27,9 +28,87 @@ _PREFLIGHT_LOW_ACTION_PAGE_TYPES: frozenset[str] = frozenset(
     }
 )
 
+#: Page types eligible for automatic zero-help freshness shadow-archiving.
+EPISODIC_PRACTICE_PAGE_TYPES: frozenset[str] = frozenset(
+    {
+        "project-practice-note",
+        "project-practice-lite",
+    }
+)
+
+#: Index filenames that must never be shadow-archived even when residing in a practice directory.
+_NON_ARCHIVABLE_INDEX_NAMES: frozenset[str] = frozenset(
+    {
+        "笔记索引.md",
+        "index.md",
+        "index-索引.md",
+    }
+)
+
+
+def is_episodic_practice_card(doc_path: str, page_type: str = "") -> bool:
+    """Whether a document is an episodic practice/lesson card eligible for auto-archiving.
+
+    Canonical non-practice pages (``topics``, ``entities``, ``comparisons``, ``synthesis``,
+    ``sources``, project architecture/algorithm/database/config/hub/index pages) are NEVER
+    eligible for automatic zero-help shadow-archiving.
+    """
+    norm = "/" + str(doc_path or "").replace("\\", "/").lstrip("/")
+    base = norm.rsplit("/", 1)[-1].casefold()
+    if base in _NON_ARCHIVABLE_INDEX_NAMES:
+        return False
+    pt = (page_type or "").strip().lower()
+    if pt:
+        return pt in EPISODIC_PRACTICE_PAGE_TYPES
+    low = norm.lower()
+    return ("/实战笔记/" in norm) or ("/practice/" in low) or ("/lessons/" in low)
+
 # Paths per `DELETE ... WHERE doc_path IN (...)` on the FTS table: far below SQLite's bound on
 # host parameters, and few enough statements that a whole-table replacement stays cheap.
 _FTS_DELETE_CHUNK = 500
+
+#: A Windows drive prefix (`C:` / `d:`), with or without a following slash.
+_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+
+
+def normalize_knowledge_doc_path(raw: Any, knowledge_root: str | Path | None = None) -> str:
+    """The relative POSIX path a knowledge ledger row is keyed by.
+
+    - ``\\`` becomes ``/``;
+    - an absolute path under ``knowledge_root`` (Windows drive letters compared
+      case-insensitively) loses the root prefix and becomes relative;
+    - an empty string, a remaining absolute path (drive letter or leading ``/``),
+      a path that climbs out with ``..``, or a non-``.md`` path is not a knowledge
+      document: the answer is ``""`` and the caller skips it.
+    """
+    text = str(raw or "").strip().replace("\\", "/")
+    if not text:
+        return ""
+    root = str(knowledge_root or "").strip().replace("\\", "/").rstrip("/")
+    if root:
+        flags = re.IGNORECASE if _DRIVE_PREFIX_RE.match(root) else 0
+        match = re.match(re.escape(root) + r"(?:/|$)", text, flags)
+        if match:
+            text = text[match.end():]
+    while text.startswith("./"):
+        text = text[2:]
+    if not text or text.startswith("/") or _DRIVE_PREFIX_RE.match(text):
+        return ""
+    if ".." in text.split("/"):
+        return ""
+    if not text.lower().endswith(".md"):
+        return ""
+    return text
+
+
+def _normalized_doc_paths(doc_paths: list[str]) -> list[str]:
+    """``doc_paths`` as ledger keys: relative, POSIX, ``.md``, de-duplicated in order."""
+    cleaned: list[str] = []
+    for raw in doc_paths:
+        path = normalize_knowledge_doc_path(raw)
+        if path and path not in cleaned:
+            cleaned.append(path)
+    return cleaned
 
 
 def _ascii_word_present(term: str, haystack: str) -> bool:
@@ -124,6 +203,57 @@ class KnowledgeRepoMixin:
         with self.connect() as conn:
             row = conn.execute("SELECT COUNT(*) AS cnt FROM knowledge_fts").fetchone()
         return int(row["cnt"]) if row else 0
+
+    def search_knowledge_fts_shortlist(
+        self,
+        terms: list[str],
+        *,
+        project_prefix: str = "",
+        exclude_path: str = "",
+        limit: int = 10,
+    ) -> dict[str, tuple[int, float]]:
+        """Read-only FTS5 BM25 Top-K shortlist for ingress near-duplicate screening.
+
+        Returns ``{doc_path: (rank_1_based, abs_bm25_score)}``.
+        """
+        cleaned = [t.replace('"', "").strip() for t in terms if t and t.replace('"', "").strip()]
+        if not cleaned or limit <= 0:
+            return {}
+        fts_query = " OR ".join(f'"{t}"' for t in cleaned[:24])
+        sql = """
+            SELECT doc_path,
+                   bm25(knowledge_fts,
+                        0.0, 8.0, 5.0, 0.0, 1.0, 4.0,
+                        0.0, 0.0, 0.0, 0.0, 0.0, 0.0) AS score
+            FROM knowledge_fts
+            WHERE knowledge_fts MATCH ?
+              AND doc_path NOT IN (
+                  SELECT doc_path FROM knowledge_card_metrics
+                  WHERE freshness_state IN ('archived', 'superseded')
+              )
+        """
+        params: list[Any] = [fts_query]
+        if project_prefix:
+            sql += " AND doc_path LIKE ?"
+            params.append(project_prefix.replace("\\", "/").rstrip("/") + "/%")
+        sql += " ORDER BY score LIMIT ?"
+        params.append(limit + 4)
+        with self.connect() as conn:
+            try:
+                rows = conn.execute(sql, params).fetchall()
+            except sqlite3.OperationalError:
+                return {}
+        norm_exclude = exclude_path.replace("\\", "/").lstrip("/")
+        out: dict[str, tuple[int, float]] = {}
+        rank = 0
+        for row in rows:
+            dp = str(row["doc_path"] or "")
+            if not dp or dp == norm_exclude:
+                continue
+            rank += 1
+            if rank <= limit:
+                out[dp] = (rank, abs(float(row["score"] or 0.0)))
+        return out
 
     def search_knowledge_fts(
         self,
@@ -405,7 +535,7 @@ class KnowledgeRepoMixin:
 
     # ---------------- Knowledge card metrics (D6 + v3 freshness) ----------------
     def record_knowledge_surfaces(self, doc_paths: list[str], at: str) -> None:
-        paths = [p for p in dict.fromkeys(doc_paths) if p]
+        paths = _normalized_doc_paths(doc_paths)
         if not paths:
             return
         with self.connect() as conn:
@@ -425,10 +555,10 @@ class KnowledgeRepoMixin:
     def record_knowledge_usage(
         self, doc_paths: list[str], at: str, *, cited_paths: list[str] | None = None
     ) -> None:
-        paths = [p for p in dict.fromkeys(doc_paths) if p]
+        paths = _normalized_doc_paths(doc_paths)
         if not paths:
             return
-        cited = {p for p in (cited_paths or []) if p}
+        cited = set(_normalized_doc_paths(cited_paths or []))
         with self.connect() as conn:
             for path in paths:
                 conn.execute(
@@ -500,7 +630,7 @@ class KnowledgeRepoMixin:
 
     def refresh_knowledge_freshness(self, doc_paths: list[str], verified_date_ymd: str) -> list[str]:
         """Auto-renew last_verified_at & valid_until when real verification passes."""
-        paths = [p for p in dict.fromkeys(doc_paths) if p]
+        paths = _normalized_doc_paths(doc_paths)
         if not paths:
             return []
         now = self._now_iso()
@@ -556,48 +686,86 @@ class KnowledgeRepoMixin:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def delete_knowledge_card_metrics(self, doc_paths: list[str]) -> int:
+        """Delete stale/orphan/sensitive rows from ``knowledge_card_metrics`` atomically."""
+        cleaned = list(dict.fromkeys(str(p).strip() for p in doc_paths if str(p).strip()))
+        if not cleaned:
+            return 0
+        deleted = 0
+        with self.connect() as conn:
+            for start in range(0, len(cleaned), _FTS_DELETE_CHUNK):
+                chunk = cleaned[start : start + _FTS_DELETE_CHUNK]
+                placeholders = ",".join("?" for _ in chunk)
+                cur = conn.execute(
+                    f"DELETE FROM knowledge_card_metrics WHERE doc_path IN ({placeholders})",
+                    chunk,
+                )
+                deleted += int(cur.rowcount or 0)
+        return deleted
+
     def list_stale_zero_help_cards(
         self, today_ymd: str, *, grace_days: int = 30
     ) -> list[dict[str, Any]]:
-        """Read-only query for cards past valid_until by at least grace_days with helped_count == 0."""
+        """Read-only query for episodic practice cards past valid_until by at least grace_days with helped_count == 0.
+
+        Canonical non-practice pages (topics, entities, comparisons, synthesis, project
+        architecture/algorithm/database/config pages) are never returned here.
+        """
         cutoff_ymd = (date.fromisoformat(today_ymd) - timedelta(days=grace_days)).isoformat()
         with self.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT doc_path, freshness_tier, last_verified_at, valid_until, freshness_state,
-                       surface_count, helped_count
-                FROM knowledge_card_metrics
-                WHERE valid_until IS NOT NULL AND valid_until != ''
-                  AND valid_until < ?
-                  AND COALESCE(helped_count, 0) = 0
-                  AND freshness_state NOT IN ('archived', 'superseded')
-                ORDER BY valid_until ASC
+                SELECT m.doc_path, m.freshness_tier, m.last_verified_at, m.valid_until, m.freshness_state,
+                       m.surface_count, m.helped_count,
+                       COALESCE((SELECT f.page_type FROM knowledge_fts f WHERE f.doc_path = m.doc_path LIMIT 1), '') AS page_type
+                FROM knowledge_card_metrics m
+                WHERE m.valid_until IS NOT NULL AND m.valid_until != ''
+                  AND m.valid_until < ?
+                  AND COALESCE(m.helped_count, 0) = 0
+                  AND m.freshness_state NOT IN ('archived', 'superseded')
+                ORDER BY m.valid_until ASC
                 """,
                 (cutoff_ymd,),
             ).fetchall()
-        return [dict(r) for r in rows]
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            page_type = str(item.pop("page_type", "") or "")
+            if is_episodic_practice_card(str(item.get("doc_path") or ""), page_type):
+                out.append(item)
+        return out
 
     def auto_archive_stale_zero_help_cards(
         self, today_ymd: str, *, grace_days: int = 30
     ) -> list[dict[str, Any]]:
-        """Auto-archive stale zero-help cards into freshness_state='archived' and return the list."""
+        """Auto-archive stale zero-help episodic practice cards into freshness_state='archived' and return the list.
+
+        Strictly restricted to episodic practice/lesson cards so canonical Wiki pages are
+        never silently shadow-archived in SQLite while remaining ``status: active`` on disk.
+        """
         cutoff_ymd = (date.fromisoformat(today_ymd) - timedelta(days=grace_days)).isoformat()
         now = self._now_iso()
         with self.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT doc_path, freshness_tier, last_verified_at, valid_until, freshness_state,
-                       surface_count, helped_count
-                FROM knowledge_card_metrics
-                WHERE valid_until IS NOT NULL AND valid_until != ''
-                  AND valid_until < ?
-                  AND COALESCE(helped_count, 0) = 0
-                  AND freshness_state NOT IN ('archived', 'superseded')
-                ORDER BY valid_until ASC
+                SELECT m.doc_path, m.freshness_tier, m.last_verified_at, m.valid_until, m.freshness_state,
+                       m.surface_count, m.helped_count,
+                       COALESCE((SELECT f.page_type FROM knowledge_fts f WHERE f.doc_path = m.doc_path LIMIT 1), '') AS page_type
+                FROM knowledge_card_metrics m
+                WHERE m.valid_until IS NOT NULL AND m.valid_until != ''
+                  AND m.valid_until < ?
+                  AND COALESCE(m.helped_count, 0) = 0
+                  AND m.freshness_state NOT IN ('archived', 'superseded')
+                ORDER BY m.valid_until ASC
                 """,
                 (cutoff_ymd,),
             ).fetchall()
-            cards = [dict(r) for r in rows]
+            cards: list[dict[str, Any]] = []
+            for r in rows:
+                item = dict(r)
+                page_type = str(item.pop("page_type", "") or "")
+                if is_episodic_practice_card(str(item.get("doc_path") or ""), page_type):
+                    cards.append(item)
             if cards:
                 doc_paths = [c["doc_path"] for c in cards]
                 placeholders = ",".join("?" for _ in doc_paths)
@@ -866,7 +1034,8 @@ class KnowledgeRepoMixin:
                 conn.execute(
                     """
                     SELECT COUNT(1) AS c FROM skill_assets
-                    WHERE (origin = 'flywheel' AND invoke_count = 0 AND created_at < ?)
+                    WHERE (origin LIKE 'flywheel%' AND invoke_count = 0 AND created_at < ?)
+                       OR health_state = 'stale'
                        OR fail_count >= 3
                     """,
                     (stale_cutoff,),

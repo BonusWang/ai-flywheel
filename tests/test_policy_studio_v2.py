@@ -2272,6 +2272,14 @@ def test_the_core_card_shows_a_missing_check_as_missing(tmp_path: Path):
     rt.activation.register_rule(
         CreateRuleRequest(rule_id="rule-no-check", title="没有检查项的演示规则", triggers=["演示"], checklist=[])
     )
+    # A registered local Skill with one successful receipt: the card's Skill section
+    # only carries invoked Skills with a usable local source.
+    rt.db.upsert_skill_asset(
+        skill_name="demo-skill",
+        source_dir="skills/demo-skill",
+        description="演示技能",
+        origin="manual",
+    )
     rt.db.record_skill_usage(["demo-skill"], status="success")
 
     card = render_core_card(rt.db)

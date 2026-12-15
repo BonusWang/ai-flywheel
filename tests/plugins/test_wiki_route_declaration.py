@@ -934,15 +934,22 @@ def _register(rt: FlywheelRuntime, session_id: str, workspace: Path) -> str:
     return f"claude-code:{session_id}"
 
 
-def _doc(title: str, session_key: str, wiki_route=_UNSET) -> dict:
+def _doc(
+    title: str,
+    session_key: str,
+    wiki_route=_UNSET,
+    *,
+    content: str | None = None,
+    summary: str | None = None,
+) -> dict:
     item = {
         "target_kind": "knowledge_doc",
         "action": "create",
         "title": title,
-        "summary": f"{title}：写入后比对哈希。",
+        "summary": summary if summary is not None else f"{title}：写入后比对哈希。",
         "relative_path": f"wiki-知识库/projects-项目/2026-11-24-{title}.md",
         "source_session_keys": [session_key],
-        "content_preview": DRAFT.replace(TITLE, title),
+        "content_preview": content if content is not None else DRAFT.replace(TITLE, title),
     }
     if wiki_route is not _UNSET:
         item["wiki_route"] = wiki_route
@@ -999,10 +1006,27 @@ def test_run_routes_knowledge_docs_by_declaration_and_traces_every_verdict(tmp_p
     _add_project(rt.knowledge.root, *BETA)
     alpha_key = _register(rt, "alpha-1", tmp_path / "work" / "alpha-crm")  # workspace evidence: alpha
     notes_key = _register(rt, "notes-1", tmp_path / "notes")  # workspace evidence: none
+    alt_draft = (
+        "# 草稿无项目标识复盘\n\n"
+        "> 一句话结论：异步消费队列积压时优先核查死信重试间隔与并发度上限。\n\n"
+        "## 可执行做法\n\n"
+        "1. 拉取消费组滞后指标并按分区粒度扩容工作线程。\n"
+        "2. 将死信队列退避窗口改为指数退避避免雪崩。\n\n"
+        "## 关键事实与边界\n\n"
+        "仅适用于幂等消息处理器。\n\n"
+        "## 证据指针\n\n"
+        "- `src/queue/consumer_worker.py`\n"
+    )
     runner = _ModelPlanRunner(
         [
             _doc("工作区一致复盘", alpha_key, _declare("alpha-crm")),
-            _doc("草稿无项目标识复盘", notes_key, _declare("alpha-crm")),  # the note that used to be dropped
+            _doc(
+                "草稿无项目标识复盘",
+                notes_key,
+                _declare("alpha-crm"),
+                content=alt_draft,
+                summary="异步消费队列积压时按分区扩容并改用指数退避。",
+            ),  # the note that used to be dropped
             _doc("跨项目治理审计", notes_key, _declare(None, reason="跨项目治理审计，不属于单一项目")),
             _doc("声明与工作区冲突复盘", alpha_key, _declare("beta-bill")),
             _doc("缺少声明复盘", notes_key),
@@ -1093,10 +1117,27 @@ def test_p03_counts_cards_and_shared_index_against_the_physical_write_limit(
     rt.cfg.knowledge_sink.max_write_set = 2
     _add_project(rt.knowledge.root, *ALPHA)
     alpha_key = _register(rt, "alpha-limit", tmp_path / "work" / "alpha-crm")
+    second_topic_draft = (
+        "# 容量乙\n\n"
+        "> 一句话结论：连接池耗尽故障需同步调整等待超时与空闲回收周期。\n\n"
+        "## 可执行做法\n\n"
+        "1. 核查数据库最大连接数与客户端连接池上限匹配关系。\n"
+        "2. 开启慢查询采样定位长事务持锁语句。\n\n"
+        "## 关键事实与边界\n\n"
+        "仅在高并发读写混合负载下生效。\n\n"
+        "## 证据指针\n\n"
+        "- `src/storage/pool_config.py`\n"
+    )
     runner = _ModelPlanRunner(
         [
             _doc("容量甲", alpha_key, _declare("alpha-crm")),
-            _doc("容量乙", alpha_key, _declare("alpha-crm")),
+            _doc(
+                "容量乙",
+                alpha_key,
+                _declare("alpha-crm"),
+                content=second_topic_draft,
+                summary="连接池耗尽故障需同步调整等待超时与空闲回收周期。",
+            ),
         ]
     )
     monkeypatch.setattr(orchestrator, "build_runner", lambda cfg, fs_store: runner)

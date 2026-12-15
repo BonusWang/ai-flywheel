@@ -9,7 +9,10 @@ import json
 import shutil
 import sqlite3
 
-from ai_flywheel.storage.db.asset_repo import aggregate_skill_usage_from_outcomes
+from ai_flywheel.storage.db.asset_repo import (
+    aggregate_skill_usage_from_outcomes,
+    classify_skill_health,
+)
 from ai_flywheel.storage.db.schema import (
     KNOWLEDGE_FTS_COLUMNS,
     SCHEMA_SQL,
@@ -363,7 +366,11 @@ class MigrationsMixin:
         if not agg:
             return
         rows = conn.execute(
-            "SELECT skill_name, invoke_count, verified_pass_count, fail_count, health_state FROM skill_assets"
+            """
+            SELECT skill_name, invoke_count, verified_pass_count, fail_count,
+                   health_state, origin, source_dir
+            FROM skill_assets
+            """
         ).fetchall()
         now = self._now_iso()
         for row in rows:
@@ -377,7 +384,17 @@ class MigrationsMixin:
                 and int(row["fail_count"] or 0) == stats["non_success_count"]
                 and stats["non_success_count"] > stats["fail_count"]
             ):
-                new_health = "failing" if stats["fail_count"] >= 3 else "active"
+                # Same four-state derivation as the usage writers: an observed Skill
+                # with no local source stays `external`, not `active`.
+                new_health = classify_skill_health(
+                    origin=str(row["origin"] or "manual"),
+                    source_dir=str(row["source_dir"] or ""),
+                    invoke_count=stats["invoke_count"],
+                    fail_count=stats["fail_count"],
+                    health_state=str(row["health_state"] or "active"),
+                    created_at="",
+                    cutoff_iso="",
+                )
                 conn.execute(
                     """
                     UPDATE skill_assets

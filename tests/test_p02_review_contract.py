@@ -692,7 +692,13 @@ def test_runner_without_a_declared_source_is_labelled_undeclared(tmp_path: Path,
 
 _OMITTED = object()
 
-EMPTY_SIGNALS = {"database_tables": [], "project_configs": [], "architecture_flows": [], "business_calibers": []}
+EMPTY_SIGNALS = {
+    "database_tables": [],
+    "project_configs": [],
+    "architecture_flows": [],
+    "business_calibers": [],
+    "service_cards": [],
+}
 
 
 def _domain_signals() -> dict[str, Any]:
@@ -716,6 +722,7 @@ def _domain_signals() -> dict[str, Any]:
         ],
         "architecture_flows": ["订单服务 -> 支付服务（同步回调）"],
         "business_calibers": ["客单价按已支付金额统计"],
+        "service_cards": [],
     }
 
 
@@ -752,7 +759,9 @@ def test_p02_prompt_asks_for_verified_domain_signals_and_keeps_its_input():
     for shape in (
         '"domain_signals":{"database_tables":[{"table":"table_name","verified_fields":["..."],"enums":["..."],',
         '"join_keys":["..."],"pitfalls":["..."]}],"project_configs":[{"topic":"config_topic","facts":["..."],',
-        '"pitfalls":["..."]}],"architecture_flows":["..."],"business_calibers":["..."]}',
+        '"pitfalls":["..."]}],"architecture_flows":["..."],"business_calibers":["..."],',
+        '"service_cards":[{"service_id":"service-slug","repo":["..."],"databases":["..."],',
+        '"depends_on":["..."],"pitfalls":["..."]}]}}]',
     ):
         assert shape in contract, shape
     # The input JSON is what it was: the reviewer is told nothing about the Wiki or its projects.
@@ -851,6 +860,7 @@ def test_malformed_domain_signals_are_tidied_and_never_fail_the_review(tmp_path:
         "project_configs": [],
         "architecture_flows": ["订单服务 -> 支付服务"],
         "business_calibers": [f"口径{i}" for i in range(20)],
+        "service_cards": [],
     }
     assert result["review_diagnostics"]["reason_code"] is None
 

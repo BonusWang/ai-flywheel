@@ -25,6 +25,7 @@ from ai_flywheel.plugins.wiki_schema.global_index import (
     WikiIndexRegistration,
     plan_wiki_index_registration,
 )
+from ai_flywheel.plugins.wiki_schema.practice_dedup import scan_project_practice_cards
 from ai_flywheel.plugins.wiki_schema.practice_index import (
     PracticeIndexRegistration,
     plan_practice_index_registration,
@@ -57,9 +58,10 @@ from ai_flywheel.models import INCIDENT_PAGE_TYPE, SENSITIVE_CONFIG_PAGE_TYPE, d
 class WikiGate:
     """Contract-driven pre-write and post-write gate for a schema-governed Wiki."""
 
-    def __init__(self, cfg: FlywheelConfig) -> None:
+    def __init__(self, cfg: FlywheelConfig, *, fts_shortlist_fn: Any = None) -> None:
         self.cfg = cfg
         self._schema_loader: WikiSchemaLoader | None = None
+        self._fts_shortlist_fn = fts_shortlist_fn
 
     @property
     def root(self) -> Path:
@@ -196,14 +198,19 @@ class WikiGate:
         return discover_practice_projects(projects_root, domain_subdirs=domain_subdirs)
 
     def _route_context(self, schema: dict[str, Any], candidates: RoutingCandidates) -> RouteContext:
+        projects_root_rel = self.schema_loader.projects_root_rel(schema)
         return RouteContext(
             schema=schema,
             candidates=candidates,
-            projects_root_rel=self.schema_loader.projects_root_rel(schema),
+            projects_root_rel=projects_root_rel,
             sink=self.sink,
             validate_document=self.validate_document,
             read_document=self.read_domain_page,
             list_documents=self.list_ledger_documents,
+            list_practice_cards=lambda proj_dir: scan_project_practice_cards(
+                self.root, projects_root_rel, proj_dir
+            ),
+            search_practice_fts=self._fts_shortlist_fn,
         )
 
     def list_ledger_documents(self, directory: str) -> list[str] | None:
@@ -307,6 +314,7 @@ class WikiGate:
         allow_renumber: bool = True,
         reserved_incident_names: set[str] | None = None,
         reserved_incident_sessions: set[str] | None = None,
+        reserved_practice_cards: list[dict[str, Any]] | None = None,
     ) -> RouteDecision:
         """Decide, without any model call, whether a knowledge document is written and where.
 
@@ -341,6 +349,7 @@ class WikiGate:
             allow_renumber=allow_renumber,
             reserved_incident_names=reserved_incident_names,
             reserved_incident_sessions=reserved_incident_sessions,
+            reserved_practice_cards=reserved_practice_cards,
         )
 
     def normalize_planned_document(

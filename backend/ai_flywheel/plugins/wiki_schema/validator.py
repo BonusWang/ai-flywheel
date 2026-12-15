@@ -23,6 +23,7 @@ from ai_flywheel.plugins.wiki_schema.schema import (
     deposit_routing_rules,
     normalize_relative_path,
     split_frontmatter,
+    validate_content_contract_version,
 )
 from ai_flywheel.core.time_utils import shanghai_today_ymd
 
@@ -408,6 +409,11 @@ def validate_document(
     content_contract = schema["content_contract"]
     core_contract = schema["core_contract"]
     partition_contract = schema["partition_contract"]
+    try:
+        validate_content_contract_version(content_contract)
+    except WikiGateError as exc:
+        result.error("SCHEMA_VERSION_UNSUPPORTED", str(exc))
+        return result
     result.schema_version = str(content_contract.get("version", ""))
     rel = normalize_relative_path(relative_path)
 
@@ -511,12 +517,27 @@ def validate_document(
     # 7. Status and load policy enums.
     status = fm.get("status")
     allowed_status = [str(x) for x in (type_cfg.get("allowed_status") or [])]
-    if status is not None and allowed_status and str(status) not in allowed_status:
-        result.error(
-            "STATUS_NOT_ALLOWED",
-            f"status '{status}' is not allowed for type '{raw_type}' (allowed: {allowed_status}).",
-            "status",
-        )
+    status_semantics = content_contract.get("status_semantics")
+    declared_statuses = (
+        {str(k).strip() for k in status_semantics.keys() if str(k).strip()}
+        if isinstance(status_semantics, dict) and status_semantics
+        else set()
+    )
+    if status is not None:
+        status_str = str(status)
+        if allowed_status and status_str not in allowed_status:
+            result.error(
+                "STATUS_NOT_ALLOWED",
+                f"status '{status}' is not allowed for type '{raw_type}' (allowed: {allowed_status}).",
+                "status",
+            )
+        elif not allowed_status and declared_statuses and status_str not in declared_statuses:
+            result.error(
+                "STATUS_NOT_ALLOWED",
+                f"status '{status}' is not declared in content_contract.status_semantics "
+                f"(declared: {sorted(declared_statuses)}).",
+                "status",
+            )
     load_policy = fm.get("load_policy")
     if load_policy is not None and str(load_policy) not in ALLOWED_LOAD_POLICIES:
         result.error(

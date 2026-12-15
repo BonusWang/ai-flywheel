@@ -4,6 +4,7 @@ import logging
 import uuid
 from typing import Callable
 
+from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.activation import ActivationEngine
 from ai_flywheel.core.policies import PolicyEngine
 from ai_flywheel.core.retro_advisory import normalize_retro_summary
@@ -20,6 +21,7 @@ from ai_flywheel.models import (
     utc_now_iso,
 )
 from ai_flywheel.storage.db import FlywheelDB
+from ai_flywheel.storage.db.knowledge_repo import normalize_knowledge_doc_path
 from ai_flywheel.storage.fs_store import ImmutableFileStore, canonical_hash, redact_text
 
 
@@ -36,11 +38,16 @@ class ReceiptService:
         fs_store: ImmutableFileStore,
         policies: PolicyEngine,
         activation: ActivationEngine,
+        *,
+        cfg: FlywheelConfig | None = None,
     ) -> None:
         self.db = db
         self.fs_store = fs_store
         self.policies = policies
         self.activation = activation
+        # The knowledge root turns an absolute card path an agent reports into the
+        # relative POSIX key the ledger is written and read under.
+        self.cfg = cfg
         self._state_change_hook: Callable[[], None] | None = None
 
     def set_state_change_hook(self, hook: Callable[[], None] | None) -> None:
@@ -113,7 +120,12 @@ class ReceiptService:
 
         session_key = req.session_key or (f"{req.client}:{req.session_id}" if req.session_id else f"{req.client}:adhoc")
         outcome_id = f"out-{uuid.uuid4().hex[:12]}"
-        used_knowledge_paths = [p for p in dict.fromkeys(req.used_knowledge_paths) if p]
+        knowledge_root = self.cfg.knowledge_root_path if self.cfg is not None else None
+        used_knowledge_paths: list[str] = []
+        for raw_path in req.used_knowledge_paths:
+            path = normalize_knowledge_doc_path(raw_path, knowledge_root)
+            if path and path not in used_knowledge_paths:
+                used_knowledge_paths.append(path)
         used_skills = [s.strip() for s in dict.fromkeys(req.used_skills) if s and s.strip()]
         rule_attributions = [
             {

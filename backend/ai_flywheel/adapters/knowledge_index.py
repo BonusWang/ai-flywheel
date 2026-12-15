@@ -28,11 +28,22 @@ from ai_flywheel.storage.fs_store import file_sha256
 # D4/Batch-2 (2026-11-23): default search surface = formal_active partitions
 # minus the derived `queries` partition, matching the audit's P-2 spec.
 FTS_PARTITION_IDS = {"entities", "topics", "sources", "comparisons", "synthesis", "projects"}
-EXCLUDED_STATUSES = {"archived", "deprecated", "retired", "snapshot", "placeholder", "process_data"}
+EXCLUDED_STATUSES = {"archived", "deprecated", "retired", "snapshot", "placeholder", "process_data", "superseded"}
 
 # A document, or a freshness-ledger row, in one of these states is out of the default search
 # surface until the document is verified again later than the row says.
 RETIRED_DOC_STATUSES = frozenset({"archived", "superseded"})
+
+
+def _is_private_sensitive_fm(fm: dict[str, Any]) -> bool:
+    """Whether frontmatter marks a page as private-sensitive or credential-bearing."""
+    sensitivity = str(fm.get("sensitivity") or "").strip().lower()
+    if sensitivity == "private_sensitive":
+        return True
+    raw_creds = fm.get("contains_credentials")
+    if raw_creds is True:
+        return True
+    return str(raw_creds or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 class KnowledgeIndexMixin:
@@ -117,10 +128,7 @@ class KnowledgeIndexMixin:
         page_type = str(fm.get("type") or "").strip()
         if page_type == "redirect":
             return None
-        sensitivity = str(fm.get("sensitivity") or "").strip().lower()
-        if sensitivity == "private_sensitive":
-            return None
-        if str(fm.get("contains_credentials")).strip().lower() in {"1", "true", "yes", "on"}:
+        if _is_private_sensitive_fm(fm):
             return None
         return {"frontmatter": fm, "body": body, "page_type": page_type}
 
@@ -179,6 +187,8 @@ class KnowledgeIndexMixin:
                 return None
         else:
             parsed = self._parse_page_lenient(text)
+            if _is_private_sensitive_fm(parsed["frontmatter"]):
+                return None
         fm = parsed["frontmatter"]
         body = parsed["body"]
         page_type = parsed["page_type"]
@@ -319,6 +329,8 @@ class KnowledgeIndexMixin:
         except OSError:
             return False, None
         fm = self._parse_page_lenient(text).get("frontmatter") or {}
+        if _is_private_sensitive_fm(fm):
+            return True, None
         doc_status = str(fm.get("status") or "").strip().lower()
         if doc_status not in RETIRED_DOC_STATUSES:
             return True, None

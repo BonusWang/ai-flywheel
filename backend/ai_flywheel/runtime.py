@@ -46,7 +46,9 @@ class FlywheelRuntime:
         self.fs_store = ImmutableFileStore(cfg.receipts_dir)
         self.policies = PolicyEngine(cfg, self.db)
         self.activation = ActivationEngine(cfg, self.db, self.fs_store, self.policies)
-        self.receipts = ReceiptService(self.db, self.fs_store, self.policies, self.activation)
+        self.receipts = ReceiptService(
+            self.db, self.fs_store, self.policies, self.activation, cfg=cfg
+        )
         self.sessions = SessionAdapter(cfg, self.db, triage_fn=triage_session)
         self.knowledge = KnowledgeSinkAdapter(cfg, self.db)
         self.governance = GovernanceService(

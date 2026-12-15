@@ -3,15 +3,21 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from ai_flywheel.adapters.runners.contracts import is_single_project_rule_projects
 from ai_flywheel.config import FlywheelConfig
+from ai_flywheel.core.markdown_utils import parse_frontmatter
 from ai_flywheel.core.time_utils import shanghai_iso_week_key, shanghai_today_ymd
 from ai_flywheel.models import RuleRecord, RuleStatus
 from ai_flywheel.storage.db import FlywheelDB
+from ai_flywheel.storage.db.asset_repo import classify_skill_health
+from ai_flywheel.storage.db.knowledge_repo import is_episodic_practice_card
 from ai_flywheel.storage.db.rule_repo import (
     is_parked_rule_retire_candidate,
     is_rule_park_candidate,
@@ -20,6 +26,9 @@ from ai_flywheel.storage.db.rule_repo import (
 _ACTIVE_AUDIT_STATUSES = frozenset(
     {RuleStatus.VERIFIED_ACTIVE, RuleStatus.UNVERIFIED_ACTIVE, RuleStatus.NEEDS_REVISION}
 )
+
+#: The high-order rule contract: why it exists, when it applies, when it may retire.
+_RULE_TRIPLE_FIELDS: tuple[str, ...] = ("why", "apply_when", "sunset_condition")
 
 # Patterns identifying rules whose checks can be enforced deterministically by code/tooling.
 _GRADUATE_SIGNAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -61,6 +70,303 @@ AUDIT_ACTION_LABELS: dict[str, str] = {
     "suggest_park": "建议停放",
     "graduate_to_code": "建议毕业进代码",
 }
+
+#: Hard cap on read-only wiki compaction proposals emitted per dream consolidation run.
+MAX_WIKI_COMPACTION_PROPOSALS = 5
+
+_COMPACTION_SESSION_RE = re.compile(
+    r"\b((?:codex|claude-code|claude|antigravity|cursor|opencode|kimi|grok):[A-Za-z0-9][A-Za-z0-9._-]{4,})\b",
+    re.IGNORECASE,
+)
+_COMPACTION_STRIP_RE = re.compile(r"[\s`*_#>\|\-\[\]\(\)\{\},，。；;：:、！？!?'\"“”‘’/\\~+=·•]+")
+_COMPACTION_BOILERPLATE_HEADINGS_RE = re.compile(
+    r"(?m)^##\s*(?:可执行做法|避坑红线|关键事实与边界|证据指针|好流程|错误示范|关键事项|遗留与待办|结论|适用范围|来源|相关页面)[^\n]*$"
+)
+_COMPACTION_EXCLUDED_STATUSES = frozenset({"archived", "deprecated", "retired", "superseded", "placeholder", "snapshot", "redirect"})
+
+
+def _read_frontmatter_only(path: Path) -> tuple[dict[str, Any], bool]:
+    """Read ONLY YAML frontmatter lines without loading sensitive bodies."""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            first = fh.readline()
+            if first.lstrip("\ufeff").strip() != "---":
+                return {}, False
+            fm_lines: list[str] = []
+            for line in fh:
+                if line.strip() == "---":
+                    break
+                fm_lines.append(line)
+                if len(fm_lines) > 400:
+                    break
+        loaded = yaml.safe_load("".join(fm_lines))
+        return (loaded if isinstance(loaded, dict) else {}), True
+    except (OSError, yaml.YAMLError):
+        return {}, False
+
+
+def _fm_is_sensitive(fm: dict[str, Any]) -> bool:
+    if str(fm.get("sensitivity") or "").strip().lower() == "private_sensitive":
+        return True
+    creds = fm.get("contains_credentials")
+    if creds is True:
+        return True
+    return str(creds or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _char_4grams(text: str) -> frozenset[str]:
+    cleaned = _COMPACTION_SESSION_RE.sub(" ", text or "")
+    cleaned = _COMPACTION_BOILERPLATE_HEADINGS_RE.sub("", cleaned)
+    cleaned = re.sub(r"(?m)^>\s*(?:适用触发|一句话结论|背景与结论|分流判定)[：:]\s*", "", cleaned)
+    norm = _COMPACTION_STRIP_RE.sub("", cleaned).lower()
+    if not norm:
+        return frozenset()
+    if len(norm) < 4:
+        return frozenset({norm})
+    return frozenset(norm[i : i + 4] for i in range(len(norm) - 3))
+
+
+def _shingle_jaccard_and_containment(a: frozenset[str], b: frozenset[str]) -> tuple[float, float]:
+    if not a or not b:
+        return 0.0, 0.0
+    inter = len(a & b)
+    if inter == 0:
+        return 0.0, 0.0
+    union = len(a) + len(b) - inter
+    return inter / union, inter / min(len(a), len(b))
+
+
+def _resolve_knowledge_root(knowledge_sink: Any) -> Path | None:
+    if knowledge_sink is None:
+        return None
+    if isinstance(knowledge_sink, Path):
+        return knowledge_sink
+    if isinstance(knowledge_sink, str):
+        return Path(knowledge_sink)
+    root = getattr(knowledge_sink, "root", None)
+    return Path(root) if root is not None else None
+
+
+def restore_misarchived_canonical_cards(
+    db: FlywheelDB,
+    knowledge_sink: Any,
+    *,
+    today_ymd: str | None = None,
+    resync_fts: bool = True,
+) -> dict[str, Any]:
+    """Repair split-brain rows in ``knowledge_card_metrics`` against the live disk Wiki.
+
+    1. Restores ``freshness_state='archived'`` rows whose live disk page is ``status: active``
+       and canonical non-practice (topics, entities, comparisons, synthesis, project
+       architecture/algorithm/database/config/hub/index pages) back to ``fresh``.
+    2. Deletes orphan rows whose relative path no longer exists on disk.
+    3. Deletes any ``private_sensitive`` / ``contains_credentials`` rows from
+       ``knowledge_card_metrics`` (reading frontmatter only, zero body echo).
+    """
+    root = _resolve_knowledge_root(knowledge_sink)
+    if root is None or not root.is_dir():
+        return {
+            "restored": [],
+            "orphan_removed": [],
+            "sensitive_removed": [],
+            "restored_count": 0,
+            "orphan_removed_count": 0,
+            "sensitive_removed_count": 0,
+        }
+    root_resolved = root.resolve()
+    today = today_ymd or shanghai_today_ymd()
+    freshness_map = db.get_knowledge_freshness_map()
+
+    restored: list[str] = []
+    orphan_removed: list[str] = []
+    sensitive_removed: list[str] = []
+
+    for doc_path, info in sorted(freshness_map.items()):
+        norm = str(doc_path or "").replace("\\", "/").lstrip("/")
+        if not norm:
+            orphan_removed.append(doc_path)
+            continue
+        try:
+            target = (root_resolved / norm).resolve()
+        except OSError:
+            orphan_removed.append(doc_path)
+            continue
+        if root_resolved not in target.parents or not target.is_file():
+            orphan_removed.append(doc_path)
+            continue
+
+        fm, _has_fm = _read_frontmatter_only(target)
+        if _fm_is_sensitive(fm):
+            sensitive_removed.append(doc_path)
+            continue
+
+        if str(info.get("freshness_state") or "") == "archived":
+            disk_status = str(fm.get("status") or "").strip().lower()
+            page_type = str(fm.get("type") or "").strip().lower()
+            if disk_status == "active" and not is_episodic_practice_card(norm, page_type):
+                db.update_knowledge_freshness_action(doc_path, "restore", today_ymd=today)
+                restored.append(doc_path)
+
+    to_delete = [*orphan_removed, *sensitive_removed]
+    if to_delete:
+        db.delete_knowledge_card_metrics(to_delete)
+
+    if resync_fts and (restored or to_delete):
+        sync_fn = getattr(knowledge_sink, "sync_fts_index", None)
+        if callable(sync_fn):
+            sync_fn()
+
+    return {
+        "restored": restored,
+        "orphan_removed": orphan_removed,
+        "sensitive_removed": sensitive_removed,
+        "restored_count": len(restored),
+        "orphan_removed_count": len(orphan_removed),
+        "sensitive_removed_count": len(sensitive_removed),
+    }
+
+
+def scan_wiki_compaction_proposals(
+    knowledge_sink: Any,
+    *,
+    max_proposals: int = MAX_WIKI_COMPACTION_PROPOSALS,
+) -> list[dict[str, Any]]:
+    """Strictly read-only scan for Wiki compaction proposals (capped at ``<= 5`` per run).
+
+    Detects:
+      - same-session multi-card clusters (>= 2 active practice cards in one project sharing a session_key);
+      - high-overlap near-duplicate practice card pairs (char 4-gram Jaccard >= 0.35 or dual gate >= 0.22/0.40).
+
+    NEVER modifies any Wiki file and NEVER reads bodies of sensitive or config pages.
+    """
+    cap = max(0, min(int(max_proposals), MAX_WIKI_COMPACTION_PROPOSALS))
+    root = _resolve_knowledge_root(knowledge_sink)
+    if cap == 0 or root is None or not root.is_dir():
+        return []
+    root_resolved = root.resolve()
+
+    cards_by_project: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for md in sorted(root_resolved.rglob("*.md")):
+        if not md.is_file():
+            continue
+        rel = md.relative_to(root_resolved).as_posix()
+        parts = rel.split("/")
+        if any(seg.startswith(".") or seg.startswith("archive-") or seg in {"raw", "raw-原始素材", "项目配置"} for seg in parts):
+            continue
+        if md.name in {"笔记索引.md", "index.md", "index-索引.md"}:
+            continue
+        fm, has_fm = _read_frontmatter_only(md)
+        if _fm_is_sensitive(fm):
+            continue
+        status = str(fm.get("status") or "").strip().lower()
+        if status and status in _COMPACTION_EXCLUDED_STATUSES:
+            continue
+        page_type = str(fm.get("type") or "").strip().lower()
+        if not is_episodic_practice_card(rel, page_type):
+            continue
+        try:
+            text = md.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        parsed_fm, body = parse_frontmatter(text)
+        if has_fm and _fm_is_sensitive(parsed_fm):
+            continue
+        project_key = str(parsed_fm.get("project_id") or "").strip()
+        if not project_key:
+            for marker in ("实战笔记", "practice"):
+                if marker in parts:
+                    idx = parts.index(marker)
+                    if idx > 0:
+                        project_key = parts[idx - 1]
+                        break
+            if not project_key:
+                project_key = parts[0] if len(parts) > 1 else "_default"
+        sources = parsed_fm.get("sources")
+        source_vals = sources if isinstance(sources, list) else ([sources] if sources else [])
+        session_keys: set[str] = set()
+        for src in source_vals:
+            for m in _COMPACTION_SESSION_RE.finditer(str(src)):
+                session_keys.add(m.group(1).lower())
+        for m in _COMPACTION_SESSION_RE.finditer(body):
+            session_keys.add(m.group(1).lower())
+        title = str(parsed_fm.get("title") or md.stem).strip()
+        desc = str(parsed_fm.get("description") or "").strip()
+        cards_by_project[project_key].append(
+            {
+                "path": rel,
+                "title": title,
+                "project": project_key,
+                "sessions": session_keys,
+                "sh4": _char_4grams(f"{title}\n{desc}\n{body}"),
+            }
+        )
+
+    cluster_proposals: list[tuple[int, dict[str, Any]]] = []
+    clustered_pairs: set[tuple[str, str]] = set()
+    for project_key, cards in sorted(cards_by_project.items()):
+        by_session: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for card in cards:
+            for sk in card["sessions"]:
+                by_session[sk].append(card)
+        for sk, group in sorted(by_session.items()):
+            if len(group) < 2:
+                continue
+            paths = sorted({c["path"] for c in group})
+            if len(paths) < 2:
+                continue
+            for i in range(len(paths)):
+                for j in range(i + 1, len(paths)):
+                    clustered_pairs.add((paths[i], paths[j]))
+            cluster_proposals.append(
+                (
+                    len(paths),
+                    {
+                        "kind": "same_session_cluster",
+                        "project": project_key,
+                        "session_key": sk,
+                        "paths": paths,
+                        "card_count": len(paths),
+                        "summary": (
+                            f"项目 `{project_key}` 同会话 `{sk}` 存在 {len(paths)} 篇经验卡，建议人工复核合并为单卡"
+                        ),
+                    },
+                )
+            )
+
+    pair_proposals: list[tuple[float, dict[str, Any]]] = []
+    for project_key, cards in sorted(cards_by_project.items()):
+        n = len(cards)
+        for i in range(n):
+            ca = cards[i]
+            for j in range(i + 1, n):
+                cb = cards[j]
+                pair_key = tuple(sorted((ca["path"], cb["path"])))
+                if pair_key in clustered_pairs:
+                    continue
+                j4, c4 = _shingle_jaccard_and_containment(ca["sh4"], cb["sh4"])
+                if j4 >= 0.35 or (j4 >= 0.22 and c4 >= 0.40):
+                    pair_proposals.append(
+                        (
+                            j4,
+                            {
+                                "kind": "near_duplicate_pair",
+                                "project": project_key,
+                                "paths": [pair_key[0], pair_key[1]],
+                                "jaccard_4gram": round(j4, 4),
+                                "containment_4gram": round(c4, 4),
+                                "summary": (
+                                    f"项目 `{project_key}` 存在高重合经验卡候选"
+                                    f"（4-gram Jaccard={j4:.2f}，containment={c4:.2f}），建议人工收敛："
+                                    f"`{pair_key[0]}` ↔ `{pair_key[1]}`"
+                                ),
+                            },
+                        )
+                    )
+
+    cluster_proposals.sort(key=lambda item: (-item[0], item[1]["project"], item[1]["session_key"]))
+    pair_proposals.sort(key=lambda item: (-item[0], item[1]["project"], item[1]["paths"]))
+    combined = [item[1] for item in cluster_proposals] + [item[1] for item in pair_proposals]
+    return combined[:cap]
 
 
 def _jaccard(a: list[str], b: list[str]) -> float:
@@ -157,6 +463,49 @@ def find_graduate_to_code_candidates(rules: list[RuleRecord]) -> list[dict[str, 
     return candidates
 
 
+def _preview_skill_health_sync(
+    db: FlywheelDB, now: datetime, stale_days: int
+) -> dict[str, list[str]]:
+    """Read-only twin of ``sync_skill_health_states``: what the pass would move, without writing."""
+    cutoff = (now - timedelta(days=stale_days)).isoformat()
+    moved: dict[str, list[str]] = {
+        "marked_stale": [],
+        "marked_external": [],
+        "restored_active": [],
+    }
+    list_key = {"stale": "marked_stale", "external": "marked_external", "active": "restored_active"}
+    for sk in db.list_skill_assets():
+        name = str(sk.get("skill_name") or "")
+        if not name:
+            continue
+        current = str(sk.get("health_state") or "active")
+        target = classify_skill_health(
+            origin=str(sk.get("origin") or "manual"),
+            source_dir=str(sk.get("source_dir") or ""),
+            invoke_count=int(sk.get("invoke_count") or 0),
+            fail_count=int(sk.get("fail_count") or 0),
+            health_state=current,
+            created_at=str(sk.get("created_at") or ""),
+            cutoff_iso=cutoff,
+        )
+        if target != current and target in list_key:
+            moved[list_key[target]].append(name)
+    return {key: sorted(names) for key, names in moved.items()}
+
+
+def _preview_dissents_closeable(db: FlywheelDB) -> list[dict[str, Any]]:
+    """The open rule dissents the close pass would dismiss, without writing."""
+    rules_by_id = {r.rule_id: r for r in db.list_rules()}
+    closable: list[dict[str, Any]] = []
+    for dissent in db.list_dissent_records(status="open", limit=5000):
+        if str(dissent.get("target_type") or "") != "rule":
+            continue
+        rule = rules_by_id.get(str(dissent.get("target_id") or ""))
+        if rule is not None and rule.status == RuleStatus.RETIRED:
+            closable.append(dissent)
+    return closable
+
+
 def _collect_skill_alerts(
     db: FlywheelDB,
     now: datetime,
@@ -199,6 +548,7 @@ def _build_proposals(
     auto_retired_parked_rules: list[dict[str, Any]] | None = None,
     demote_to_card_candidates: list[dict[str, Any]] | None = None,
     graduate_to_code_candidates: list[dict[str, Any]] | None = None,
+    wiki_compaction_proposals: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     proposals: list[str] = []
     if auto_parked_rules:
@@ -223,6 +573,8 @@ def _build_proposals(
         proposals.append(f"经验卡自动退场：已归档 {len(auto_archived_cards)} 篇超期零助益经验卡")
     if expired_cards:
         proposals.append(f"经验卡复核提醒：共 {len(expired_cards)} 篇经验卡已超过有效复核期，建议核实或归档")
+    for comp in (wiki_compaction_proposals or [])[:MAX_WIKI_COMPACTION_PROPOSALS]:
+        proposals.append(f"Wiki 收敛建议：{comp['summary']}")
     if open_dissents:
         proposals.append(f"分歧收敛提醒：当前有 {len(open_dissents)} 条未处理分歧/反例，建议吸收为带条件的规则")
     return proposals
@@ -235,21 +587,28 @@ def preview_dream_consolidation(
     dormant_days: int = 14,
     park_after_days: int | None = None,
     park_retire_days: int | None = None,
-    stale_skill_days: int = 21,
-    stale_observation_days: int = 30,
+    stale_skill_days: int | None = None,
+    stale_observation_days: int | None = None,
     stale_card_grace_days: int = 30,
     now_utc: datetime | None = None,
+    knowledge_sink: Any = None,
 ) -> dict[str, Any]:
     """Read-only preview of Friday Dream Consolidation with zero database writes."""
     park_days = int(cfg.governance.park_after_days if park_after_days is None else park_after_days)
     retire_days = int(cfg.governance.park_retire_days if park_retire_days is None else park_retire_days)
+    skill_days = int(cfg.governance.stale_skill_days if stale_skill_days is None else stale_skill_days)
+    obs_days = int(
+        cfg.governance.stale_observation_days
+        if stale_observation_days is None
+        else stale_observation_days
+    )
     now = now_utc or db.now_datetime()
     today = shanghai_today_ymd(now)
     period_key = _shanghai_iso_week_key(now)
     cutoff_dormant = (now - timedelta(days=dormant_days)).isoformat()
     cutoff_park = (now - timedelta(days=park_days)).isoformat()
     cutoff_retire = (now - timedelta(days=retire_days)).isoformat()
-    cutoff_obs = (now - timedelta(days=stale_observation_days)).isoformat()
+    cutoff_obs = (now - timedelta(days=obs_days)).isoformat()
 
     all_rules = db.list_rules()
     dormant_candidates = [
@@ -317,8 +676,21 @@ def preview_dream_consolidation(
     merge_candidates = find_overlapping_rule_pairs(all_rules, threshold=0.7)
     demote_to_card_candidates = find_demote_to_card_candidates(all_rules)
     graduate_to_code_candidates = find_graduate_to_code_candidates(all_rules)
-    skill_alerts = _collect_skill_alerts(db, now, stale_skill_days=stale_skill_days)
-    open_dissents = db.list_dissent_records(status="open", limit=30)
+    skill_alerts = _collect_skill_alerts(db, now, stale_skill_days=skill_days)
+    skill_health_sync = _preview_skill_health_sync(db, now, skill_days)
+    # The run closes these first, so the convergence hints must not count them.
+    closed_dissents = _preview_dissents_closeable(db)
+    closed_ids = {d["dissent_id"] for d in closed_dissents}
+    open_dissents = [
+        d
+        for d in db.list_dissent_records(status="open", limit=30)
+        if d["dissent_id"] not in closed_ids
+    ]
+    wiki_compaction_proposals = (
+        scan_wiki_compaction_proposals(knowledge_sink, max_proposals=MAX_WIKI_COMPACTION_PROPOSALS)
+        if knowledge_sink is not None
+        else []
+    )
     proposals = _build_proposals(
         merge_candidates,
         skill_alerts,
@@ -329,6 +701,7 @@ def preview_dream_consolidation(
         auto_retired_parked_rules=retire_parked_candidates,
         demote_to_card_candidates=demote_to_card_candidates,
         graduate_to_code_candidates=graduate_to_code_candidates,
+        wiki_compaction_proposals=wiki_compaction_proposals,
     )
 
     return {
@@ -344,7 +717,10 @@ def preview_dream_consolidation(
         "demote_to_card_candidates": demote_to_card_candidates,
         "graduate_to_code_candidates": graduate_to_code_candidates,
         "skill_alerts": skill_alerts,
+        "skill_health_sync": skill_health_sync,
+        "closed_dissents": closed_dissents,
         "open_dissents_count": len(open_dissents),
+        "wiki_compaction_proposals": wiki_compaction_proposals,
         "proposals": proposals,
         "snapshot": None,
     }
@@ -358,10 +734,11 @@ def run_dream_consolidation(
     dormant_days: int = 14,
     park_after_days: int | None = None,
     park_retire_days: int | None = None,
-    stale_skill_days: int = 21,
-    stale_observation_days: int = 30,
+    stale_skill_days: int | None = None,
+    stale_observation_days: int | None = None,
     stale_card_grace_days: int = 30,
     now_utc: datetime | None = None,
+    knowledge_sink: Any = None,
 ) -> dict[str, Any]:
     """Friday Dream Consolidation: tiered subtraction, expiry sweep, dissent convergence hints, and weekly ledger.
 
@@ -372,6 +749,8 @@ def run_dream_consolidation(
         and no recent hit (enters blind-test isolation).
       - Auto-archive stale zero-help knowledge cards older than `stale_card_grace_days`.
       - Auto-archive low-severity single-occurrence observing mistakes older than `stale_observation_days`.
+      - Re-derive Skill health states (`stale` / `external` / `active`) from the usage ledger.
+      - Close the open dissents of already-retired rules.
       - Mark expired knowledge cards (`valid_until < today`) as `needs_recheck`.
       - Persist weekly `flywheel_metrics_snapshots` row.
 
@@ -387,6 +766,12 @@ def run_dream_consolidation(
     """
     park_days = int(cfg.governance.park_after_days if park_after_days is None else park_after_days)
     retire_days = int(cfg.governance.park_retire_days if park_retire_days is None else park_retire_days)
+    skill_days = int(cfg.governance.stale_skill_days if stale_skill_days is None else stale_skill_days)
+    obs_days = int(
+        cfg.governance.stale_observation_days
+        if stale_observation_days is None
+        else stale_observation_days
+    )
     now = now_utc or db.now_datetime()
     today = shanghai_today_ymd(now)
     period_key = _shanghai_iso_week_key(now)
@@ -419,7 +804,13 @@ def run_dream_consolidation(
     expired_cards = db.mark_expired_knowledge_cards(today)
 
     # Tier 1c: Auto-archive stale low-severity single-occurrence observations
-    archived_observations = db.archive_stale_low_severity_observations(days=stale_observation_days)
+    archived_observations = db.archive_stale_low_severity_observations(days=obs_days)
+
+    # Tier 1c2: Re-derive the Skill health column from the usage ledger
+    skill_health_sync = db.sync_skill_health_states(stale_days=skill_days, now_utc=now)
+
+    # Tier 1c3: A retired rule can no longer absorb counter-claims: close them
+    closed_dissents = db.close_dissents_for_retired_rules(actor="dream")
 
     # Tier 2a: Detect overlapping active rules, single-project demotions, and mechanizable graduations
     all_rules = db.list_rules()
@@ -428,9 +819,9 @@ def run_dream_consolidation(
     graduate_to_code_candidates = find_graduate_to_code_candidates(all_rules)
 
     # Tier 2b: Anti-Skill-Theater check (stale unused or repeatedly failing skills)
-    skill_alerts = _collect_skill_alerts(db, now, stale_skill_days=stale_skill_days)
+    skill_alerts = _collect_skill_alerts(db, now, stale_skill_days=skill_days)
 
-    # Tier 2c: Open dissents needing convergence
+    # Tier 2c: Open dissents needing convergence (the retired ones were just closed)
     open_dissents = db.list_dissent_records(status="open", limit=30)
 
     # Tier 1d: Persist weekly growth ledger snapshot
@@ -452,6 +843,13 @@ def run_dream_consolidation(
         }
     )
 
+    # Tier 2d: Read-only Wiki compaction proposals (capped at <= 5, proposal-only, zero Wiki writes)
+    wiki_compaction_proposals = (
+        scan_wiki_compaction_proposals(knowledge_sink, max_proposals=MAX_WIKI_COMPACTION_PROPOSALS)
+        if knowledge_sink is not None
+        else []
+    )
+
     proposals = _build_proposals(
         merge_candidates,
         skill_alerts,
@@ -462,6 +860,7 @@ def run_dream_consolidation(
         auto_retired_parked_rules=auto_retired_parked_rules,
         demote_to_card_candidates=demote_to_card_candidates,
         graduate_to_code_candidates=graduate_to_code_candidates,
+        wiki_compaction_proposals=wiki_compaction_proposals,
     )
 
     db.append_audit_event(
@@ -473,6 +872,8 @@ def run_dream_consolidation(
             f"每周蒸馏完成（{period_key}）：自动休眠 {len(dormant_rules)} 条零命中试运行规则，"
             f"自动停放 {len(auto_parked_rules)} 条、盲测停用 {len(auto_retired_parked_rules)} 条，"
             f"归档 {len(archived_observations)} 条超期低危单次错题，"
+            f"更新 Skill 健康态 {sum(len(v) for v in skill_health_sync.values())} 个，"
+            f"联动结案 {len(closed_dissents)} 条停用规则分歧，"
             f"自动归档 {len(auto_archived_cards)} 篇超期零助益经验卡，"
             f"标记 {len(expired_cards)} 篇过期经验卡，生成 {len(proposals)} 项精简建议"
         ),
@@ -482,6 +883,8 @@ def run_dream_consolidation(
             "auto_parked_rules": [r["rule_id"] for r in auto_parked_rules],
             "auto_retired_parked_rules": [r["rule_id"] for r in auto_retired_parked_rules],
             "archived_observations": [o["obs_id"] for o in archived_observations],
+            "skill_health_sync": skill_health_sync,
+            "closed_dissents": [d["dissent_id"] for d in closed_dissents],
             "auto_archived_cards": [c["doc_path"] for c in auto_archived_cards],
             "expired_cards": [c["doc_path"] for c in expired_cards[:10]],
             "merge_candidates": merge_candidates[:5],
@@ -489,6 +892,7 @@ def run_dream_consolidation(
             "graduate_to_code_candidates": graduate_to_code_candidates[:5],
             "skill_alerts": skill_alerts[:5],
             "open_dissent_count": len(open_dissents),
+            "wiki_compaction_proposals": wiki_compaction_proposals,
             "proposals": proposals,
         },
     )
@@ -506,7 +910,10 @@ def run_dream_consolidation(
         "demote_to_card_candidates": demote_to_card_candidates,
         "graduate_to_code_candidates": graduate_to_code_candidates,
         "skill_alerts": skill_alerts,
+        "skill_health_sync": skill_health_sync,
+        "closed_dissents": closed_dissents,
         "open_dissents_count": len(open_dissents),
+        "wiki_compaction_proposals": wiki_compaction_proposals,
         "proposals": proposals,
         "snapshot": snapshot,
     }
@@ -578,6 +985,7 @@ def audit_rules_report(
     cutoff_park = (now - timedelta(days=park_days)).isoformat()
     cutoff_retire = (now - timedelta(days=retire_days)).isoformat()
     cutoff_dormant = (now - timedelta(days=14)).isoformat()
+    cutoff_trial_hint = (now - timedelta(days=7)).isoformat()
 
     merge_candidates = find_overlapping_rule_pairs(rules, threshold=0.7)
     demote_candidates = find_demote_to_card_candidates(rules)
@@ -597,9 +1005,18 @@ def audit_rules_report(
 
     counts = {key: 0 for key in AUDIT_ACTION_LABELS}
     items: list[dict[str, Any]] = []
+    incomplete_active_count = 0
     for r in rules:
         actions: list[str] = []
         reasons: list[str] = []
+        # The high-order contract only applies to rules that are (or aim to be) in force.
+        missing_fields: list[str] = []
+        if r.status in _ACTIVE_AUDIT_STATUSES:
+            missing_fields = [
+                field for field in _RULE_TRIPLE_FIELDS if not str(getattr(r, field) or "").strip()
+            ]
+            if missing_fields:
+                incomplete_active_count += 1
         if r.rule_id in demote_by_id:
             actions.append("demote_to_card")
             reasons.append(demote_by_id[r.rule_id]["reason"])
@@ -618,6 +1035,14 @@ def audit_rules_report(
         elif is_parked_rule_retire_candidate(r, cutoff_retire):
             actions.append("suggest_park")
             reasons.append(f"停放观察已满 {retire_days} 天无复发，可自动停用")
+        if (
+            r.status == RuleStatus.UNVERIFIED_ACTIVE
+            and int(r.hit_count or 0) == 0
+            and r.created_at
+            and cutoff_dormant <= r.created_at < cutoff_trial_hint
+        ):
+            # A hint only: the action stays whatever the five-bucket contract decided.
+            reasons.append("试运行超过 7 天仍零命中，建议核查触发词或考虑降级/停放")
 
         primary = actions[0] if actions else "keep"
         if not reasons:
@@ -638,6 +1063,7 @@ def audit_rules_report(
                 "why": r.why,
                 "apply_when": r.apply_when,
                 "sunset_condition": r.sunset_condition,
+                "missing_fields": missing_fields,
                 "parked_at": r.parked_at,
             }
         )
@@ -653,6 +1079,7 @@ def audit_rules_report(
         "active_rules": active_count,
         "max_active_rules": max_active,
         "over_cap": active_count > max_active,
+        "incomplete_active_count": incomplete_active_count,
         "counts": counts,
         "items": items,
         "merge_candidates": merge_candidates,

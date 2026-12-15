@@ -234,28 +234,28 @@ def test_dream_auto_archives_stale_zero_help_cards_only(tmp_path: Path) -> None:
     rt = _make_runtime(tmp_path)
     now_utc = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
 
-    # Card A: valid_until is 40 days ago (< cutoff 30 days), helped_count = 0 -> must auto-archive
+    # Card A: episodic lesson card, valid_until is 40 days ago (< cutoff 30 days), helped_count = 0 -> must auto-archive
     rt.db.upsert_knowledge_freshness(
-        doc_path="projects/card-a.md",
+        doc_path="lessons/card-a.md",
         freshness_tier="evolving",
         last_verified_at="2026-01-01",
         valid_until="2026-04-20",
         freshness_state="needs_recheck",
     )
-    # Card B: valid_until is 40 days ago, but helped_count = 2 -> protected from auto-archive
+    # Card B: episodic lesson card, valid_until is 40 days ago, but helped_count = 2 -> protected from auto-archive
     rt.db.upsert_knowledge_freshness(
-        doc_path="projects/card-b.md",
+        doc_path="lessons/card-b.md",
         freshness_tier="evolving",
         last_verified_at="2026-01-01",
         valid_until="2026-04-20",
         freshness_state="needs_recheck",
     )
-    rt.db.record_knowledge_usage(["projects/card-b.md"], "2026-04-01")
-    rt.db.record_knowledge_usage(["projects/card-b.md"], "2026-04-15")
+    rt.db.record_knowledge_usage(["lessons/card-b.md"], "2026-04-01")
+    rt.db.record_knowledge_usage(["lessons/card-b.md"], "2026-04-15")
 
-    # Card C: valid_until is only 10 days ago (> cutoff 30 days), helped_count = 0 -> within grace, not auto-archived
+    # Card C: episodic lesson card, valid_until is only 10 days ago (> cutoff 30 days), helped_count = 0 -> within grace, not auto-archived
     rt.db.upsert_knowledge_freshness(
-        doc_path="projects/card-c.md",
+        doc_path="lessons/card-c.md",
         freshness_tier="evolving",
         last_verified_at="2026-03-01",
         valid_until="2026-05-22",
@@ -264,9 +264,9 @@ def test_dream_auto_archives_stale_zero_help_cards_only(tmp_path: Path) -> None:
 
     # Create dummy files on disk to verify zero byte modification
     kb_dir = Path(rt.cfg.knowledge_sink.root)
-    (kb_dir / "projects").mkdir(parents=True, exist_ok=True)
-    card_a_file = kb_dir / "projects" / "card-a.md"
-    card_b_file = kb_dir / "projects" / "card-b.md"
+    (kb_dir / "lessons").mkdir(parents=True, exist_ok=True)
+    card_a_file = kb_dir / "lessons" / "card-a.md"
+    card_b_file = kb_dir / "lessons" / "card-b.md"
     card_a_bytes = b"# Card A\nImmutable content\n"
     card_b_bytes = b"# Card B\nImmutable content\n"
     card_a_file.write_bytes(card_a_bytes)
@@ -275,33 +275,33 @@ def test_dream_auto_archives_stale_zero_help_cards_only(tmp_path: Path) -> None:
     # 1. Preview: strictly read-only
     preview = preview_dream_consolidation(rt.cfg, rt.db, now_utc=now_utc)
     preview_archived_paths = [c["doc_path"] for c in preview["auto_archived_cards"]]
-    assert "projects/card-a.md" in preview_archived_paths
-    assert "projects/card-b.md" not in preview_archived_paths
-    assert "projects/card-c.md" not in preview_archived_paths
+    assert "lessons/card-a.md" in preview_archived_paths
+    assert "lessons/card-b.md" not in preview_archived_paths
+    assert "lessons/card-c.md" not in preview_archived_paths
 
     preview_expired_paths = [c["doc_path"] for c in preview["expired_cards"]]
-    assert "projects/card-a.md" not in preview_expired_paths
-    assert "projects/card-b.md" in preview_expired_paths
-    assert "projects/card-c.md" in preview_expired_paths
+    assert "lessons/card-a.md" not in preview_expired_paths
+    assert "lessons/card-b.md" in preview_expired_paths
+    assert "lessons/card-c.md" in preview_expired_paths
 
     # Confirm zero database modification during preview
     fmap_pre = rt.db.get_knowledge_freshness_map()
-    assert fmap_pre["projects/card-a.md"]["freshness_state"] == "needs_recheck"
+    assert fmap_pre["lessons/card-a.md"]["freshness_state"] == "needs_recheck"
 
     # 2. Run Dream
     res = run_dream_consolidation(rt.cfg, rt.db, now_utc=now_utc)
     archived_paths = [c["doc_path"] for c in res["auto_archived_cards"]]
-    assert archived_paths == ["projects/card-a.md"]
+    assert archived_paths == ["lessons/card-a.md"]
 
     expired_paths = [c["doc_path"] for c in res["expired_cards"]]
-    assert "projects/card-a.md" not in expired_paths
-    assert "projects/card-b.md" in expired_paths
-    assert "projects/card-c.md" in expired_paths
+    assert "lessons/card-a.md" not in expired_paths
+    assert "lessons/card-b.md" in expired_paths
+    assert "lessons/card-c.md" in expired_paths
 
     fmap_post = rt.db.get_knowledge_freshness_map()
-    assert fmap_post["projects/card-a.md"]["freshness_state"] == "archived"
-    assert fmap_post["projects/card-b.md"]["freshness_state"] == "needs_recheck"
-    assert fmap_post["projects/card-c.md"]["freshness_state"] == "needs_recheck"
+    assert fmap_post["lessons/card-a.md"]["freshness_state"] == "archived"
+    assert fmap_post["lessons/card-b.md"]["freshness_state"] == "needs_recheck"
+    assert fmap_post["lessons/card-c.md"]["freshness_state"] == "needs_recheck"
 
     # Confirm audit event was recorded
     audit_events = rt.db.list_audit_events(entity_type="knowledge_card", limit=10)

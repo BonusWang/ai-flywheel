@@ -1,20 +1,33 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { ListToolbar, PaginationBar, usePagination } from '../ListControls'
 import { DocumentReaderModal } from '../ui/DocumentReaderModal'
-import { formatDateYMD, FRESHNESS_TIER_SHORT } from '../../lib/labels'
-import type { KnowledgeDocSummary, SkillAssetRecord } from '../../types'
+import {
+  formatDateYMD,
+  FRESHNESS_TIER_SHORT,
+  SKILL_HEALTH_LABELS,
+  SKILL_ORIGIN_LABELS,
+} from '../../lib/labels'
+import type { KnowledgeDocSummary, SkillAssetRecord, SkillHealthState } from '../../types'
 
-const SKILL_ORIGIN_LABELS: Record<string, string> = {
-  local_probed: '本地探测',
-  manual: '手动登记',
-  flywheel: '飞轮沉淀',
+export type SkillAssetFilter = 'all' | 'used' | 'untested' | 'failing' | 'stale' | 'external'
+
+/** The health state to show: the ledger's own, or the state its counters imply before the weekly sync. */
+function skillHealthState(sk: SkillAssetRecord): SkillHealthState {
+  if ((sk.fail_count || 0) >= 3) return 'failing'
+  const known = sk.health_state
+  if (known === 'active' || known === 'failing' || known === 'stale' || known === 'external' || known === 'untested') {
+    return known
+  }
+  if ((sk.origin || '') === 'observed' && !(sk.source_dir || '').trim()) return 'external'
+  if ((sk.origin || '').startsWith('flywheel') && (sk.invoke_count || 0) === 0) return 'stale'
+  return 'active'
 }
 
 export const AssetsFreshnessTab: React.FC<{
   skills: SkillAssetRecord[]
   knowledgeDocs: KnowledgeDocSummary[]
   initialDocFilter?: 'all' | 'expired' | 'fresh' | 'archived'
-  initialSkillFilter?: 'all' | 'used' | 'untested' | 'failing'
+  initialSkillFilter?: SkillAssetFilter
   intentNonce?: number
   onChanged?: () => void
 }> = ({
@@ -26,9 +39,7 @@ export const AssetsFreshnessTab: React.FC<{
   onChanged,
 }) => {
   const [skillQuery, setSkillQuery] = useState('')
-  const [skillFilter, setSkillFilter] = useState<'all' | 'used' | 'untested' | 'failing'>(
-    initialSkillFilter || 'all'
-  )
+  const [skillFilter, setSkillFilter] = useState<SkillAssetFilter>(initialSkillFilter || 'all')
   const [docQuery, setDocQuery] = useState('')
   const [docFilter, setDocFilter] = useState<'all' | 'expired' | 'fresh' | 'archived'>(
     initialDocFilter || 'all'
@@ -45,11 +56,13 @@ export const AssetsFreshnessTab: React.FC<{
     const q = skillQuery.trim().toLowerCase()
     return skills
       .filter((sk) => {
-        const isFailing = (sk.fail_count || 0) >= 3 || sk.health_state === 'failing'
+        const health = skillHealthState(sk)
         const inv = sk.invoke_count || 0
         if (skillFilter === 'used') return inv > 0
         if (skillFilter === 'untested') return inv === 0
-        if (skillFilter === 'failing') return isFailing
+        if (skillFilter === 'failing') return health === 'failing'
+        if (skillFilter === 'stale') return health === 'stale'
+        if (skillFilter === 'external') return health === 'external'
         return true
       })
       .filter((sk) =>
@@ -105,7 +118,7 @@ export const AssetsFreshnessTab: React.FC<{
             <div>
               <h2 className="text-[15px] font-bold text-ink">Skill 使用效果</h2>
               <p className="text-[12px] text-ink-4 mt-0.5">
-                汇总本地 Skill 与任务实测次数，自动识别长期零调用或连续失败的技能。
+                汇总本地 Skill 与任务实测次数，自动识别闲置零调用、外部观测与连续失败的技能。
               </p>
             </div>
             <span className="chip num">{skills.length} 个</span>
@@ -130,7 +143,7 @@ export const AssetsFreshnessTab: React.FC<{
                 aria-label="Skill 状态筛选"
                 value={skillFilter}
                 onChange={(e) => {
-                  setSkillFilter(e.target.value as 'all' | 'used' | 'untested' | 'failing')
+                  setSkillFilter(e.target.value as SkillAssetFilter)
                   skillPager.resetPage()
                 }}
                 className="field-input h-8 px-2 text-[12px]"
@@ -139,6 +152,8 @@ export const AssetsFreshnessTab: React.FC<{
                 <option value="used">已实测调用</option>
                 <option value="untested">待实测</option>
                 <option value="failing">异常需检修</option>
+                <option value="stale">闲置零调用</option>
+                <option value="external">外部观测</option>
               </select>
             </ListToolbar>
           )}
@@ -152,9 +167,7 @@ export const AssetsFreshnessTab: React.FC<{
           ) : (
             <div className="divide-y divide-line-soft">
               {skillPager.pageItems.map((sk) => {
-                const isFailing = (sk.fail_count || 0) >= 3 || sk.health_state === 'failing'
-                const isUnusedFlywheel =
-                  (sk.origin || '').startsWith('flywheel') && (sk.invoke_count || 0) === 0
+                const health = skillHealthState(sk)
                 return (
                   <div key={sk.skill_name} className="py-2.5 space-y-1">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -165,14 +178,24 @@ export const AssetsFreshnessTab: React.FC<{
                         <span className="chip text-[10.5px]">
                           {SKILL_ORIGIN_LABELS[sk.origin || 'manual'] || sk.origin || '手动登记'}
                         </span>
-                        {isFailing && (
+                        {health === 'failing' && (
                           <span className="px-1.5 py-0.5 rounded bg-hot-soft text-hot text-[10.5px] font-semibold">
-                            需检修
+                            {SKILL_HEALTH_LABELS.failing}
                           </span>
                         )}
-                        {!isFailing && isUnusedFlywheel && (
+                        {health === 'stale' && (
                           <span className="px-1.5 py-0.5 rounded bg-amber-soft text-amber-ink text-[10.5px] font-semibold">
-                            零调用
+                            {SKILL_HEALTH_LABELS.stale}
+                          </span>
+                        )}
+                        {health === 'external' && (
+                          <span className="px-1.5 py-0.5 rounded bg-bg-sunk text-ink-3 text-[10.5px] font-medium border border-line-soft">
+                            {SKILL_HEALTH_LABELS.external}
+                          </span>
+                        )}
+                        {health === 'untested' && (
+                          <span className="px-1.5 py-0.5 rounded bg-bg-sunk text-ink-4 text-[10.5px] font-medium border border-line-soft">
+                            {SKILL_HEALTH_LABELS.untested}
                           </span>
                         )}
                       </div>

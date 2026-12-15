@@ -30,7 +30,7 @@ export interface RouteIntent {
   rulesTab?: 'rules' | 'clues' | 'assets' | 'outcomes' | 'guidelines'
   cluesSub?: 'action' | 'observations' | 'dissents' | 'retros'
   assetsDocFilter?: 'all' | 'expired' | 'fresh'
-  assetsSkillFilter?: 'all' | 'used' | 'untested' | 'failing'
+  assetsSkillFilter?: 'all' | 'used' | 'untested' | 'failing' | 'stale' | 'external'
   settingsTab?: 'connect' | 'storage' | 'test'
   /** Increments on each explicit navigation so deep-link effects always fire cleanly. */
   nonce?: number
@@ -88,7 +88,14 @@ function parseLocation(pathname: string, search: string): {
     const doc = params.get('doc')
     if (doc === 'all' || doc === 'expired' || doc === 'fresh') intent.assetsDocFilter = doc
     const skill = params.get('skill')
-    if (skill === 'all' || skill === 'used' || skill === 'untested' || skill === 'failing') {
+    if (
+      skill === 'all' ||
+      skill === 'used' ||
+      skill === 'untested' ||
+      skill === 'failing' ||
+      skill === 'stale' ||
+      skill === 'external'
+    ) {
       intent.assetsSkillFilter = skill
     }
     return { page: 'rules', intent }

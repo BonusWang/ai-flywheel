@@ -17,6 +17,7 @@ __all__ = [
     "BRIEF_REDACTED",
     "BRIEF_TRUNCATED",
     "CJK_CREDENTIAL_ASSIGNMENT",
+    "URI_CREDENTIAL_PATTERN",
     "FRESHNESS_DAYS",
     "MAX_BRIEF_DEPTH",
     "MAX_BRIEF_ITEMS",
@@ -90,6 +91,15 @@ CJK_CREDENTIAL_ASSIGNMENT = SecretPattern(
     re.compile(r"((?:密码|口令|私钥|密钥|令牌)\s*[=:：]\s*['\"“]?)([^\s'\"“”<>{},，;；|$一-鿿]{4,})"),
     credential=False,
 )
+# Database / broker connection URI with an inline password (`scheme://user:password@host`),
+# enforced under strict mode so DSNs with plaintext credentials cannot enter domain pages.
+URI_CREDENTIAL_PATTERN = SecretPattern(
+    "Connection URI Credential",
+    re.compile(
+        r"(?i)((?:mysql|mariadb|postgres(?:ql)?|redis|rediss|mongodb(?:\+srv)?|amqp|amqps|jdbc:[a-z0-9]+)://[A-Za-z0-9_.-]*:)([^\s'\"/@<>]{4,})(?=@[A-Za-z0-9_.-])"
+    ),
+    credential=False,
+)
 # A value that says of itself that it is not the credential: masked, redacted, a run of stars,
 # or a plain yes/no. A value that is a phrase in Chinese is not a credential either.
 _NOT_A_SECRET_RE = re.compile(r"(?i)redact|masked|\*{3,}|x{4,}|^(?:true|false|null|none|n/a|na|no|yes)[.!]?$")
@@ -140,7 +150,7 @@ def find_secret_shape(text: str, *, strict: bool = False) -> str | None:
     token or a key has no business being there in any spelling.
     """
     scanned = text or ""
-    for secret in (*SECRET_PATTERNS, CJK_CREDENTIAL_ASSIGNMENT) if strict else SECRET_PATTERNS:
+    for secret in (*SECRET_PATTERNS, CJK_CREDENTIAL_ASSIGNMENT, URI_CREDENTIAL_PATTERN) if strict else SECRET_PATTERNS:
         if not strict and not secret.credential:
             continue
         # Every match is read: a line that only mentions a credential must not hide the one

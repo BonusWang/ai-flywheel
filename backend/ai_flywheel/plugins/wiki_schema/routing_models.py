@@ -60,6 +60,9 @@ UNROUTED_REASON_TEXT = {
     "incident_card_invalid": "按标准章节框架整理的事故卡未通过挂载 Wiki 的写前门禁",
     "incident_target_exists": "事故卡只支持新建，目标页面已存在",
     "incident_duplicate_session": "事故目录已有同一来源会话的活跃事故卡，不再新建重复事故卡",
+    # Practice-card ingress near-duplicate & same-session guard (Proto C).
+    "practice_duplicate_session": "同项目已有同一来源会话的近重复经验卡，不再新建重复经验卡",
+    "practice_near_duplicate": "同项目已有高度重合的存量经验卡，建议更新既有卡而非新建重复卡",
 }
 # Short label of every reason code, for node and audit summaries.
 UNROUTED_REASON_LABEL = {
@@ -89,6 +92,8 @@ UNROUTED_REASON_LABEL = {
     "incident_card_invalid": "事故卡未过门禁",
     "incident_target_exists": "事故卡目标已存在",
     "incident_duplicate_session": "同会话事故卡已存在",
+    "practice_duplicate_session": "同会话重复经验卡",
+    "practice_near_duplicate": "存量近重复经验卡",
 }
 # How many existing page names per domain a candidate project carries into the planning prompt.
 DOMAIN_INVENTORY_LIMIT = 100
@@ -410,7 +415,7 @@ class RouteDecision:
     reason_code: str = ""  # key into UNROUTED_REASON_TEXT; empty when routed
     reason: str = ""  # the planner's own one-line reason, kept verbatim
     declared: dict[str, str] = field(default_factory=dict)
-    evidence: dict[str, list[str]] = field(default_factory=dict)
+    evidence: dict[str, Any] = field(default_factory=dict)
     detail: str = ""
     # The gate could not read the contract, so it says nothing about the document: leave it untouched
     # and let the write gate report the unreadable schema instead of unrouting everything quietly.
@@ -446,7 +451,10 @@ class RouteDecision:
             "reason_code": self.reason_code,
             "reason": self.reason,
             "declared": dict(self.declared),
-            "evidence": {key: list(value) for key, value in self.evidence.items()},
+            "evidence": {
+                key: (dict(value) if isinstance(value, dict) else list(value))
+                for key, value in self.evidence.items()
+            },
             "detail": self.detail,
         }
         if self.domain:
@@ -482,3 +490,7 @@ class RouteContext:
     #: directory. Only the incident ledger needs it: a card is numbered after the pages
     #: already there and is never a second card of the same session.
     list_documents: Callable[[str], list[str] | None] | None = None
+    #: Read-only scan of active practice-card fingerprints for one project directory.
+    list_practice_cards: Callable[[str], list[dict[str, Any]]] | None = None
+    #: Optional FTS5 BM25 Top-K shortlist callback ``(terms, project_prefix=..., exclude_path=..., limit=...)``.
+    search_practice_fts: Callable[..., dict[str, tuple[int, float]]] | None = None

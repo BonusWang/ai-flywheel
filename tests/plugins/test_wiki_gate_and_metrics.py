@@ -2073,8 +2073,76 @@ def test_p04_batch_postflight_runs_once_for_multiple_docs(
 
     note1_rel = f"{PROJECTS}/{ALPHA_DIR}/实战笔记/2026-11-26-合批验一.md"
     note2_rel = f"{PROJECTS}/{ALPHA_DIR}/实战笔记/2026-11-26-合批验二.md"
-    note1_md = _practice_note(note1_rel, "合批验一", "验证多文档合批 D2 后置验收第一篇").replace("project_id: demo", "project_id: alpha-orders").replace("demo-2026-11-23-cache", "alpha-2026-11-26-1")
-    note2_md = _practice_note(note2_rel, "合批验二", "验证多文档合批 D2 后置验收第二篇").replace("project_id: demo", "project_id: alpha-orders").replace("demo-2026-11-23-cache", "alpha-2026-11-26-2")
+    note1_md = textwrap.dedent(
+        """\
+        ---
+        title: 合批验一
+        description: 症状：消费滞后；组件：KafkaConsumer；环境：STG
+        type: project-practice-note
+        project_id: alpha-orders
+        record_id: alpha-2026-11-26-1
+        event_date: 2026-11-26
+        load_policy: on_demand
+        default_load: false
+        created: 2026-11-26
+        updated: 2026-11-26
+        status: active
+        tags: [kafka, rebalance]
+        ---
+
+        # 合批验一
+
+        > 一句话结论：消费组频繁再平衡时应先调大心跳会话超时并缩减单次拉取批量。
+
+        ## 可执行做法
+
+        1. 检查消费组心跳参数与单批处理耗时。
+        2. 缩减单轮拉取条数并固定静态成员编号避免抖动。
+
+        ## 关键事实与边界
+
+        仅针对异步事件消费链路。
+
+        ## 证据指针
+
+        - `src/consumer/rebalance.py`
+        """
+    )
+    note2_md = textwrap.dedent(
+        """\
+        ---
+        title: 合批验二
+        description: 症状：慢查询抖动；组件：PostgresPlanner；环境：STG
+        type: project-practice-note
+        project_id: alpha-orders
+        record_id: alpha-2026-11-26-2
+        event_date: 2026-11-26
+        load_policy: on_demand
+        default_load: false
+        created: 2026-11-26
+        updated: 2026-11-26
+        status: active
+        tags: [postgres, index]
+        ---
+
+        # 合批验二
+
+        > 一句话结论：复合索引最左前缀缺失会导致顺序扫描放大并拖慢账务对账查询。
+
+        ## 可执行做法
+
+        1. 用执行计划核对过滤条件与索引列顺序。
+        2. 补齐组合索引前缀列并回收过期统计直方图。
+
+        ## 关键事实与边界
+
+        适用于大表时间范围分页场景。
+
+        ## 证据指针
+
+        - `src/ledger/query_plan.sql`
+        """
+    )
 
     reg1 = rt.knowledge.wiki_gate.plan_practice_index_registration(note1_rel, note1_md)
     reg2 = rt.knowledge.wiki_gate.plan_practice_index_registration(note2_rel, note2_md)
@@ -2220,8 +2288,76 @@ def test_p04_batch_postflight_failure_rolls_back_all_docs_and_shared_index_in_re
 
     note1_rel = f"{PROJECTS}/{ALPHA_DIR}/实战笔记/2026-11-26-回滚甲.md"
     note2_rel = f"{PROJECTS}/{ALPHA_DIR}/实战笔记/2026-11-26-回滚乙.md"
-    note1_md = _practice_note(note1_rel, "回滚甲", "合批回滚演练第一篇").replace("project_id: demo", "project_id: alpha-orders").replace("demo-2026-11-23-cache", "alpha-2026-11-26-r1")
-    note2_md = _practice_note(note2_rel, "回滚乙", "合批回滚演练第二篇").replace("project_id: demo", "project_id: alpha-orders").replace("demo-2026-11-23-cache", "alpha-2026-11-26-r2")
+    note1_md = textwrap.dedent(
+        """\
+        ---
+        title: 回滚甲
+        description: 症状：连接池耗尽；组件：GrpcChannel；环境：STG
+        type: project-practice-note
+        project_id: alpha-orders
+        record_id: alpha-2026-11-26-r1
+        event_date: 2026-11-26
+        load_policy: on_demand
+        default_load: false
+        created: 2026-11-26
+        updated: 2026-11-26
+        status: active
+        tags: [grpc, channel]
+        ---
+
+        # 回滚甲
+
+        > 一句话结论：长连接通道未复用会在高峰期迅速打满文件句柄配额。
+
+        ## 可执行做法
+
+        1. 复用单例通道并启用保活探测。
+        2. 合批回滚演练第一篇。
+
+        ## 关键事实与边界
+
+        仅影响跨服务同步远程调用。
+
+        ## 证据指针
+
+        - `src/rpc/channel_factory.py`
+        """
+    )
+    note2_md = textwrap.dedent(
+        """\
+        ---
+        title: 回滚乙
+        description: 症状：磁盘满载；组件：LogRotator；环境：STG
+        type: project-practice-note
+        project_id: alpha-orders
+        record_id: alpha-2026-11-26-r2
+        event_date: 2026-11-26
+        load_policy: on_demand
+        default_load: false
+        created: 2026-11-26
+        updated: 2026-11-26
+        status: active
+        tags: [logging, rotation]
+        ---
+
+        # 回滚乙
+
+        > 一句话结论：开启按小时压缩切分并保留七天上限即可阻断日志磁盘打满。
+
+        ## 可执行做法
+
+        1. 配置滚动压缩策略并验证句柄重开信号。
+        2. 合批回滚演练第二篇。
+
+        ## 关键事实与边界
+
+        适用于容器宿主机挂载卷。
+
+        ## 证据指针
+
+        - `deploy/logging/rotator.conf`
+        """
+    )
     reg1 = rt.knowledge.wiki_gate.plan_practice_index_registration(note1_rel, note1_md)
     reg2 = rt.knowledge.wiki_gate.plan_practice_index_registration(note2_rel, note2_md)
     reg_existing = rt.knowledge.wiki_gate.plan_practice_index_registration(existing_rel, existing_after)

@@ -28,7 +28,7 @@ from typing import Any
 import yaml
 
 from ai_flywheel.plugins.wiki_schema.schema import split_frontmatter
-from ai_flywheel.plugins.wiki_schema.validator import _section_name
+from ai_flywheel.plugins.wiki_schema.validator import _CONDITION_RE, _section_name
 from ai_flywheel.core.markdown_utils import trim_blank_lines
 
 # The line the Wiki's templates prescribe for a section that has no content yet.
@@ -41,6 +41,7 @@ _PAGE_FIELD_ORDER = (
     "type",
     "project_id",
     "knowledge_kind",
+    "service_id",
     "status",
     "load_policy",
     "default_load",
@@ -497,11 +498,36 @@ def merge_domain_increment(
             result.problems.append(f"小节「{section.name}」不在目标页中，也不是页面模板声明的小节")
             break
         tables = _tables(body, mask, target.start + 1, target.end) if target is not None else []
-        table = tables[-1] if tables else None
-        # Read per section, and for rows per table: what another section holds is not a duplicate here.
-        held = _scope(body, mask, target, table)
-        head: list[str] = []  # header and separator when the merge starts the section's table
-        rows: list[str] = []
+        default_table = tables[-1] if tables else None
+
+        def resolve_table(chunk_header: list[str] | None, sample_row: str = "") -> _Table | None:
+            if not tables:
+                return None
+            if chunk_header is not None:
+                wanted_key = _row_key(chunk_header)
+                matches = [candidate for candidate in tables if _row_key(candidate.header) == wanted_key]
+                if matches:
+                    # Match by exact header; when multiple tables share an identical header
+                    # (e.g. request and response tables), preserve the last-table convention.
+                    return matches[-1]
+            elif len(tables) > 1 and sample_row:
+                ncols = len(_cells(sample_row))
+                by_width = [candidate for candidate in tables if len(candidate.header) == ncols]
+                if len(by_width) == 1:
+                    return by_width[0]
+            return default_table
+
+        # Read per section, and for rows per table: what another section or sibling table holds
+        # is not a duplicate here.
+        table_held: dict[int, set[str]] = {
+            id(tbl): {_row_key(_cells(body[idx])) for idx in range(tbl.start, tbl.end)}
+            for tbl in tables
+        }
+        held = _scope(body, mask, target, default_table)
+        head: list[str] = []  # header and separator when the merge starts a new table
+        new_table_rows: list[str] = []
+        rows_by_table_end: dict[int, list[str]] = {}
+        matched_table_by_end: dict[int, _Table] = {}
         blocks: list[list[str]] = []
         for chunk in section.chunks:
             if not chunk.lines:
@@ -511,19 +537,46 @@ def merge_domain_increment(
                 if block:
                     blocks.append(block)
                 continue
-            fresh = fresh_rows(chunk, table, section.name, held.rows)
+            matched_table = resolve_table(chunk.header, chunk.lines[0] if chunk.lines else "")
+            row_scope = table_held[id(matched_table)] if matched_table is not None else held.rows
+            fresh = fresh_rows(chunk, matched_table, section.name, row_scope)
             if result.problems:
                 break
-            if table is None and fresh and not head and section.name in started_tables:
-                head = [_render_row(started_tables[section.name]), "|" + "---|" * len(started_tables[section.name])]
-            rows.extend(fresh)
+            if matched_table is None:
+                if fresh and not head and section.name in started_tables:
+                    head = [_render_row(started_tables[section.name]), "|" + "---|" * len(started_tables[section.name])]
+                new_table_rows.extend(fresh)
+            elif fresh:
+                rows_by_table_end.setdefault(matched_table.end, []).extend(fresh)
+                matched_table_by_end[matched_table.end] = matched_table
+
+        rows = [row for grp in rows_by_table_end.values() for row in grp] + new_table_rows
         if result.problems or not (rows or blocks):
             continue
 
         # What the section gains, in the order it will show it: the table, then the text.
         text = [line for position, block in enumerate(blocks) for line in ([""] if position else []) + block]
+        # On multi-table sections, keep each matched table's header in `added_text` so the
+        # P03 -> approval -> P04 round-trip preserves exact table identity even when two tables
+        # share the same column count.
+        if len(tables) > 1 and rows_by_table_end:
+            preview_rows: list[str] = []
+            for tbl_end, tbl_rows in rows_by_table_end.items():
+                tbl_obj = matched_table_by_end[tbl_end]
+                if preview_rows:
+                    preview_rows.append("")
+                preview_rows.append(_render_row(tbl_obj.header))
+                preview_rows.append("|" + "---|" * len(tbl_obj.header))
+                preview_rows.extend(tbl_rows)
+            if head or new_table_rows:
+                if preview_rows:
+                    preview_rows.append("")
+                preview_rows.extend(head + new_table_rows)
+        else:
+            preview_rows = head + rows
+        preview_inner = preview_rows + ([""] + text if text and preview_rows else text)
         inner = head + rows + ([""] + text if text and (head or rows) else text)
-        preview.append((section.name, inner))
+        preview.append((section.name, preview_inner))
         result.added += len([line for line in inner if line.strip()])
         if target is None:
             following = next(
@@ -545,11 +598,18 @@ def merge_domain_increment(
         if placeholder >= 0:
             replacements[placeholder] = inner
             result.placeholders.append(target.name)
-        elif table is not None:
-            if table.end == end:  # the table is the section's last content: text follows the new rows
-                inserts.setdefault(table.end, []).extend(inner)
+        elif rows_by_table_end:
+            if len(tables) == 1 and default_table is not None and default_table.end == end:
+                inserts.setdefault(default_table.end, []).extend(inner)
             else:
-                inserts.setdefault(table.end, []).extend(rows)
+                for tbl_end, tbl_rows in rows_by_table_end.items():
+                    inserts.setdefault(tbl_end, []).extend(tbl_rows)
+                if text:
+                    inserts.setdefault(end, []).extend(([""] if _needs_blank(body, end, blocks) else []) + text)
+        elif default_table is not None and not head and not new_table_rows:
+            if default_table.end == end:
+                inserts.setdefault(default_table.end, []).extend(inner)
+            else:
                 inserts.setdefault(end, []).extend(([""] if _needs_blank(body, end, blocks) else []) + text)
         elif end > target.start + 1:  # the section has content of its own
             lead = [] if not head and not rows and not _needs_blank(body, end, blocks) else [""]
@@ -615,6 +675,26 @@ def _draft_frontmatter(content: str) -> tuple[dict[str, Any], str, str]:
     return loaded, body, ""
 
 
+def _conditional_field_required(
+    conditional_required_fields: dict[str, Any] | None,
+    field_name: str,
+    values: dict[str, Any],
+) -> bool:
+    """Whether ``conditional_required_fields`` marks ``field_name`` required for ``values``."""
+    if not isinstance(conditional_required_fields, dict):
+        return False
+    rule = conditional_required_fields.get(field_name)
+    if not isinstance(rule, dict):
+        return False
+    condition = str(rule.get("required_when") or "")
+    match = _CONDITION_RE.match(condition)
+    if not match:
+        return False
+    other, operator, expected = match.groups()
+    actual = str(values.get(other, "")).strip()
+    return (actual == expected) if operator == "==" else (actual != expected)
+
+
 def build_domain_page(
     *,
     title: str,
@@ -625,6 +705,9 @@ def build_domain_page(
     template: dict[str, Any],
     today: str,
     source_sessions: list[str] | None = None,
+    service_id: str = "",
+    page_stem: str = "",
+    conditional_required_fields: dict[str, Any] | None = None,
 ) -> tuple[str, list[str]]:
     """Assemble a new domain page from the planner's draft and the domain's page template.
 
@@ -632,7 +715,8 @@ def build_domain_page(
     supplies the shape: the page type, the knowledge kind, the load policy and the body
     sections in their declared order; a section the draft leaves out gets the template's
     placeholder, never an invented fact. Fields the engine can know are set by the engine
-    (project, dates, provenance); a draft's own values for them are not used.
+    (project, dates, provenance, and conditional ``service_id``); a draft's own values for
+    them are not used.
 
     Returns ``(page, problems)``; with problems the page is empty.
     """
@@ -676,8 +760,21 @@ def build_domain_page(
         "created": today,
         "updated": today,
     }
-    if template.get("knowledge_kind") or draft.get("knowledge_kind"):
-        engine_set["knowledge_kind"] = template.get("knowledge_kind") or draft.get("knowledge_kind")
+    knowledge_kind = str(template.get("knowledge_kind") or draft.get("knowledge_kind") or "").strip()
+    if knowledge_kind:
+        engine_set["knowledge_kind"] = knowledge_kind
+    needs_service_id = knowledge_kind.lower() == "service-card" or _conditional_field_required(
+        conditional_required_fields,
+        "service_id",
+        {**draft, **engine_set},
+    )
+    resolved_service_id = str(service_id or draft.get("service_id") or (page_stem if needs_service_id else "") or "").strip()
+    if needs_service_id:
+        if not resolved_service_id:
+            return "", ["service-card 缺少合法 service_id"]
+        engine_set["service_id"] = resolved_service_id
+    elif resolved_service_id:
+        engine_set["service_id"] = resolved_service_id
     if load_policy:
         engine_set["load_policy"] = load_policy
         engine_set["default_load"] = load_policy == "always"

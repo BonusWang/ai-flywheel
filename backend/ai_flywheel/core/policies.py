@@ -1407,28 +1407,56 @@ class PolicyEngine:
 
     # ---------------- what the policies say ----------------
 
+    @staticmethod
+    def _keyword_matches(token: str, lower_task: str) -> bool:
+        if not token:
+            return False
+        if re.fullmatch(r"[a-z0-9_-]+", token):
+            return re.search(rf"(?<![a-z0-9_]){re.escape(token)}(?![a-z0-9_])", lower_task) is not None
+        return token in lower_task
+
     def determine_anti_laziness_mode(self, task: str, requested_mode: str | None = None) -> str:
-        """Pick the injection mode: execution only when asked for or triggered by a keyword.
+        """Pick the injection mode across fast / baseline / execution / deep.
 
         The mode never depends on how long the task text is: a one-line "fix the
         deploy" is an execution task and a three-paragraph question is not.
+        When ``fast`` / ``deep`` tiers are absent or disabled (bundled default),
+        this stays strictly two-tier (``baseline`` / ``execution``).
         """
-        if requested_mode in {"baseline", "execution"}:
+        if requested_mode in {"fast", "baseline", "execution", "deep"}:
             return requested_mode
         policy = self.get_policy("anti_laziness") or {}
-        exec_cfg = policy.get("execution")
-        keywords = exec_cfg.get("trigger_keywords", []) if isinstance(exec_cfg, dict) else []
-        if not isinstance(keywords, list):
-            return "baseline"
         lower_task = task.lower()
-        for kw in keywords:
-            token = str(kw).strip().lower()
-            if token and token in lower_task:
-                return "execution"
+
+        deep_cfg = policy.get("deep")
+        if isinstance(deep_cfg, dict) and deep_cfg.get("enabled", False):
+            deep_keywords = deep_cfg.get("trigger_keywords", [])
+            if isinstance(deep_keywords, list):
+                for kw in deep_keywords:
+                    if self._keyword_matches(str(kw).strip().lower(), lower_task):
+                        return "deep"
+
+        exec_cfg = policy.get("execution")
+        if isinstance(exec_cfg, dict) and exec_cfg.get("enabled", True):
+            keywords = exec_cfg.get("trigger_keywords", [])
+            if isinstance(keywords, list):
+                for kw in keywords:
+                    if self._keyword_matches(str(kw).strip().lower(), lower_task):
+                        return "execution"
+
+        fast_cfg = policy.get("fast")
+        if isinstance(fast_cfg, dict) and fast_cfg.get("enabled", False):
+            return "fast"
         return "baseline"
 
-    def render_anti_laziness_card(self, mode: str, *, include_baseline: bool = True) -> str:
-        cache_key = ("anti_laziness", mode, bool(include_baseline))
+    def render_anti_laziness_card(
+        self,
+        mode: str,
+        *,
+        include_baseline: bool = True,
+        include_execution: bool = True,
+    ) -> str:
+        cache_key = ("anti_laziness", mode, bool(include_baseline), bool(include_execution))
         sig = self._policy_render_signature()
         with self._cache_lock:
             cached = self._rendered_card_cache.get(cache_key)
@@ -1439,32 +1467,59 @@ class PolicyEngine:
             rendered = ""
         else:
             lines: list[str] = []
-            if include_baseline:
-                baseline = policy.get("baseline", {})
-                if isinstance(baseline, dict) and baseline.get("enabled", True):
-                    tag = baseline.get("tag", "[反偷懒·基线]")
-                    rules = "；".join(_string_list(baseline.get("rules")))
+            if mode == "fast":
+                fast = policy.get("fast", {})
+                if isinstance(fast, dict) and fast.get("enabled", False):
+                    tag = fast.get("tag", "[反偷懒·轻量]")
+                    rules = "；".join(_string_list(fast.get("rules")))
                     if rules:
                         lines.append(f"{tag} {rules}")
-            if mode == "execution":
-                execution = policy.get("execution", {})
-                if isinstance(execution, dict) and execution.get("enabled", True):
-                    tag = execution.get("tag", "[反偷懒·执行]")
-                    rules = "；".join(_string_list(execution.get("rules")))
-                    if rules:
-                        lines.append(f"{tag} {rules}")
+                elif include_baseline:
+                    baseline = policy.get("baseline", {})
+                    if isinstance(baseline, dict) and baseline.get("enabled", True):
+                        tag = baseline.get("tag", "[反偷懒·基线]")
+                        rules = "；".join(_string_list(baseline.get("rules")))
+                        if rules:
+                            lines.append(f"{tag} {rules}")
+            else:
+                if include_baseline:
+                    baseline = policy.get("baseline", {})
+                    if isinstance(baseline, dict) and baseline.get("enabled", True):
+                        tag = baseline.get("tag", "[反偷懒·基线]")
+                        rules = "；".join(_string_list(baseline.get("rules")))
+                        if rules:
+                            lines.append(f"{tag} {rules}")
+                if mode in {"execution", "deep"} and include_execution:
+                    execution = policy.get("execution", {})
+                    if isinstance(execution, dict) and execution.get("enabled", True):
+                        tag = execution.get("tag", "[反偷懒·执行]")
+                        rules = "；".join(_string_list(execution.get("rules")))
+                        if rules:
+                            lines.append(f"{tag} {rules}")
+                if mode == "deep":
+                    deep = policy.get("deep", {})
+                    if isinstance(deep, dict) and deep.get("enabled", False):
+                        tag = deep.get("tag", "[反偷懒·深审]")
+                        rules = "；".join(_string_list(deep.get("rules")))
+                        if rules:
+                            lines.append(f"{tag} {rules}")
             rendered = "\n".join(lines)
         with self._cache_lock:
             self._rendered_card_cache[cache_key] = (sig, rendered)
         return rendered
 
-    def render_user_preferences_card(self) -> str:
+    def render_user_preferences_card(self, mode: str | None = None) -> str:
         """The three-dimension collaboration card: address, expression, thinking, red lines.
+
+        In ``fast`` mode only address and expression style are emitted to keep
+        lightweight turns compact; ``None`` / ``baseline`` / ``execution`` / ``deep``
+        emit the full card.
 
         Every list is read defensively: a malformed value stored by an older build reads
         as an empty section instead of being joined character by character.
         """
-        cache_key = ("user_preferences",)
+        tier = "fast" if mode == "fast" else "full"
+        cache_key = ("user_preferences", tier)
         sig = self._policy_render_signature()
         with self._cache_lock:
             cached = self._rendered_card_cache.get(cache_key)
@@ -1481,18 +1536,19 @@ class PolicyEngine:
             styles = _string_list(prefs.get("expression_style"))
             if styles:
                 parts.append("[表达偏好] " + "；".join(styles))
-            thinking = prefs.get("thinking_framework")
-            thinking_lines = (
-                [_render_thinking_entry(entry) for entry in thinking]
-                if isinstance(thinking, list)
-                else []
-            )
-            thinking_lines = [line for line in thinking_lines if line]
-            if thinking_lines:
-                parts.append("[思考判断] " + "；".join(thinking_lines))
-            redlines = _string_list(prefs.get("non_negotiables"))
-            if redlines:
-                parts.append("[协作红线] " + "；".join(redlines))
+            if tier == "full":
+                thinking = prefs.get("thinking_framework")
+                thinking_lines = (
+                    [_render_thinking_entry(entry) for entry in thinking]
+                    if isinstance(thinking, list)
+                    else []
+                )
+                thinking_lines = [line for line in thinking_lines if line]
+                if thinking_lines:
+                    parts.append("[思考判断] " + "；".join(thinking_lines))
+                redlines = _string_list(prefs.get("non_negotiables"))
+                if redlines:
+                    parts.append("[协作红线] " + "；".join(redlines))
             rendered = "\n".join(parts)
         with self._cache_lock:
             self._rendered_card_cache[cache_key] = (sig, rendered)

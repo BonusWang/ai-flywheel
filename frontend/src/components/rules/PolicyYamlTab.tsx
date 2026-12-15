@@ -65,10 +65,12 @@ const mappingOf = (text: string): YamlMapping | null => {
 export const PolicyYamlTab: React.FC<{
   policies: PolicySet | null
   error: string | null
+  /** How many policies carry a local override file; shown next to the source chip. */
+  overrideCount?: number
   onRetry: () => void
   /** One policy as the server holds it now, after a save or a reset. */
   onPolicySaved: (policy: PolicyItem) => void
-}> = ({ policies, error, onRetry, onPolicySaved }) => {
+}> = ({ policies, error, overrideCount = 0, onRetry, onPolicySaved }) => {
   const toast = useToast()
   const editorRef = useRef<YamlEditorHandle | null>(null)
   const [policyId, setPolicyId] = useState<PolicyId>('anti_laziness')
@@ -245,6 +247,11 @@ export const PolicyYamlTab: React.FC<{
           ) : null}
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-2">
+          {overrideCount > 0 && (
+            <span className="chip shrink-0 border-accent/40 text-accent-ink">
+              本机覆盖 {overrideCount} 个策略
+            </span>
+          )}
           {hasFile ? (
             <ConfirmButton
               label="恢复默认"

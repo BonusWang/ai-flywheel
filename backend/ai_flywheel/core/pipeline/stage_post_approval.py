@@ -33,7 +33,11 @@ from ai_flywheel.core.pipeline.helpers import (
     link_rule_to_observation,
     route_knowledge_doc,
 )
-from ai_flywheel.core.pipeline.stage_pre_approval import StageTracker, _facade_module
+from ai_flywheel.core.pipeline.stage_pre_approval import (
+    StageTracker,
+    _accepts_keyword_argument,
+    _facade_module,
+)
 from ai_flywheel.core.queue_service import (
     DISTILL_MODE_GOVERNANCE_ONLY,
     DISTILL_MODE_SKIPPED,
@@ -1491,7 +1495,11 @@ class PostApprovalStagesMixin:
         settled_retros = self.db.resolve_retros_for_sessions(settled_sessions, run.run_id)
         dream_report: dict[str, Any] | None = None
         if run.phase in {"both", "weekly"}:
-            dream_report = _facade_module().run_dream_consolidation(self.cfg, self.db, run_id=run.run_id)
+            dream_fn = _facade_module().run_dream_consolidation
+            dream_kwargs: dict[str, Any] = {"run_id": run.run_id}
+            if _accepts_keyword_argument(dream_fn, "knowledge_sink"):
+                dream_kwargs["knowledge_sink"] = self.knowledge
+            dream_report = dream_fn(self.cfg, self.db, **dream_kwargs)
         core_card_info = _facade_module().rebuild_core_card(self.cfg, self.db)
         dream_note = ""
         if dream_report:

@@ -469,7 +469,7 @@ class RuleRepoMixin:
             )
             return int(cur.rowcount)
 
-    def archive_stale_low_severity_observations(self, *, days: int = 30) -> list[dict[str, Any]]:
+    def archive_stale_low_severity_observations(self, *, days: int = 14) -> list[dict[str, Any]]:
         """Auto-archive low-severity single-occurrence observing mistakes older than `days`.
 
         High-risk `red_silent` observations and recurring mistakes (`occurrence_count >= 2`)
@@ -711,6 +711,69 @@ class RuleRepoMixin:
                 (status, now, *ids),
             )
             return int(cur.rowcount)
+
+    def close_dissents_for_retired_rules(
+        self, *, actor: str = "dream", rule_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Dismiss the open dissents attached to retired rules.
+
+        A retired rule is out of service: an open counter-claim against it can no
+        longer converge into that rule, so it is closed as ``dismissed`` and the
+        closure is audited. ``rule_id`` narrows the pass to one rule (the manual
+        transition path); without it every retired rule's open dissents are closed
+        (the weekly dream). Returns the rows that were closed.
+        """
+        clauses = ["d.target_type = 'rule'", "d.status = 'open'", "r.status = ?"]
+        params: list[Any] = [RuleStatus.RETIRED.value]
+        if rule_id:
+            clauses.append("d.target_id = ?")
+            params.append(rule_id)
+        now = self._now_iso()
+        closed: list[dict[str, Any]] = []
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT d.* FROM dissent_records d
+                JOIN rules r ON r.rule_id = d.target_id
+                WHERE {' AND '.join(clauses)}
+                ORDER BY d.created_at ASC, d.dissent_id ASC
+                """,
+                tuple(params),
+            ).fetchall()
+            for row in rows:
+                conn.execute(
+                    """
+                    UPDATE dissent_records
+                    SET status = 'dismissed', version = version + 1, updated_at = ?
+                    WHERE dissent_id = ?
+                    """,
+                    (now, row["dissent_id"]),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO audit_events (entity_type, entity_id, event_type, actor, summary, payload_json, created_at)
+                    VALUES ('dissent_record', ?, 'dissent_auto_dismissed_rule_retired', ?, ?, ?, ?)
+                    """,
+                    (
+                        row["dissent_id"],
+                        actor,
+                        f"关联规则 {row['target_id']} 已停用，分歧自动结案",
+                        json.dumps(
+                            {
+                                "rule_id": row["target_id"],
+                                "counter_claim": row["counter_claim"],
+                                "condition_scope": row["condition_scope"],
+                            },
+                            ensure_ascii=False,
+                        ),
+                        now,
+                    ),
+                )
+                item = dict(row)
+                item["status"] = "dismissed"
+                item["updated_at"] = now
+                closed.append(item)
+        return closed
 
     # ---------------- v3 Rule Auto-Dormancy, Parked Blind-Test Pruning & Growth Metrics ----------------
     def mark_dormant_stale_rules(

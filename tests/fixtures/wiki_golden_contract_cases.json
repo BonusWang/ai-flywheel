@@ -1,0 +1,544 @@
+{
+  "fixture_version": "1.0.0",
+  "description": "Public, zero-coupling golden contract fixture matrix (TC01-TC12) for Wiki schema validation, lifecycle exclusion, and scope parity.",
+  "base_schema": {
+    "title": "Demo Wiki Schema",
+    "description": "Generic contract-governed Wiki schema for golden parity tests",
+    "type": "protocol",
+    "created": "2026-07-17",
+    "updated": "2026-12-15",
+    "status": "active",
+    "authority": "wiki-schema-canonical",
+    "load_policy": "always",
+    "core_contract": {
+      "version": "2.1",
+      "core_files": [
+        ".wiki-schema.md",
+        "AGENTS.md",
+        "index-索引.md",
+        "log-日志.md"
+      ],
+      "required_fields": [
+        "title",
+        "description",
+        "type",
+        "created",
+        "updated"
+      ],
+      "type_required_fields": {
+        "protocol": ["status", "authority", "load_policy"],
+        "index": ["status", "authority", "load_policy", "generated_by"]
+      }
+    },
+    "partition_contract": {
+      "version": "1.0",
+      "protected_core_set": {
+        "ref": "core_contract.core_files",
+        "policy": "explicit_write_set_only"
+      },
+      "families": {
+        "knowledge": ["entities", "topics", "comparisons", "synthesis"],
+        "evidence": ["sources", "raw"],
+        "project": ["projects"],
+        "derived": ["queries"]
+      },
+      "partitions": {
+        "entities": {
+          "root": "wiki-知识库/entities-实体",
+          "purpose": "reusable_concepts_and_tools"
+        },
+        "topics": {
+          "root": "wiki-知识库/topics-主题",
+          "purpose": "cross_project_synthesis"
+        },
+        "sources": {
+          "root": "wiki-知识库/sources-素材摘要",
+          "purpose": "one_source_one_summary"
+        },
+        "comparisons": {
+          "root": "wiki-知识库/comparisons-对比分析",
+          "purpose": "multi_object_comparison"
+        },
+        "synthesis": {
+          "root": "wiki-知识库/synthesis-综合分析",
+          "purpose": "deep_multi_source_synthesis",
+          "allowed_subdirectories": ["sessions-对话结晶", "ai-incidents-AI助手生产事故"]
+        },
+        "projects": {
+          "root": "wiki-知识库/projects-项目",
+          "purpose": "project_navigation_and_practice",
+          "allowed_subdirectories": ["业务算法", "系统架构", "数据库结构", "需求交付", "项目配置"]
+        },
+        "raw": {
+          "root": "raw-原始素材",
+          "purpose": "immutable_source_material"
+        },
+        "queries": {
+          "root": "wiki-知识库/queries-查询结果",
+          "purpose": "derived_query_results",
+          "optional": true
+        }
+      }
+    },
+    "content_contract": {
+      "schema_id": "wiki-content-contract",
+      "version": "1.5.0",
+      "compatibility": {
+        "core_contract_versions": ["2.0", "2.1"],
+        "partition_contract_versions": ["1.0"],
+        "consumer_policy": "fail_closed_on_unsupported_version"
+      },
+      "status_semantics": {
+        "active": {
+          "meaning": "current_canonical_knowledge",
+          "active_index": true,
+          "default_search": true
+        },
+        "superseded": {
+          "meaning": "replaced_by_newer_canonical_page",
+          "active_index": false,
+          "default_search": false
+        },
+        "retired": {
+          "meaning": "historical_identity_retired_from_active_use",
+          "active_index": false,
+          "default_search": false
+        },
+        "archived": {
+          "meaning": "preserved_historical_snapshot",
+          "active_index": false,
+          "default_search": false
+        },
+        "deprecated": {
+          "meaning": "retained_but_not_for_new_use",
+          "active_index": false,
+          "default_search": false
+        },
+        "redirect": {
+          "meaning": "forwarding_pointer",
+          "active_index": false,
+          "default_search": false
+        },
+        "snapshot": {
+          "meaning": "point_in_time_view",
+          "active_index": false,
+          "default_search": "on_demand"
+        },
+        "placeholder": {
+          "meaning": "controlled_missing_state",
+          "active_index": false,
+          "default_search": false
+        }
+      },
+      "scope_profiles": {
+        "core": {
+          "include_ref": "core_contract.core_files",
+          "count_mode": "explicit_file_set",
+          "searchable": true
+        },
+        "formal_active": {
+          "partition_ids": ["entities", "topics", "sources", "comparisons", "synthesis", "projects", "queries"],
+          "count_mode": "partition_declared_mode",
+          "recursive": true,
+          "exclude_status": ["archived", "deprecated", "retired", "placeholder", "superseded"],
+          "exclude_types": ["redirect"],
+          "exclude_path_segment_prefixes": ["archive-"],
+          "missing_status_policy": "active_legacy_only",
+          "searchable": true
+        },
+        "full_active": {
+          "roots": ["wiki-知识库"],
+          "count_mode": "recursive_markdown",
+          "recursive": true,
+          "exclude_status": ["archived", "deprecated", "retired", "placeholder", "superseded"],
+          "exclude_types": ["redirect"],
+          "exclude_path_segment_prefixes": ["archive-"],
+          "missing_status_policy": "active_legacy_only",
+          "searchable": true
+        },
+        "raw": {
+          "partition_ids": ["raw"],
+          "count_mode": "recursive_markdown",
+          "recursive": true,
+          "exclude_path_segment_prefixes": ["archive-"],
+          "searchable": "explicit_task_only",
+          "default_load": false
+        }
+      },
+      "partitions": {
+        "entities": {
+          "root_ref": "partition_contract.partitions.entities.root",
+          "order": 10,
+          "label": "实体",
+          "count_mode": "recursive_markdown",
+          "allowed_page_types": ["entity", "concept"]
+        },
+        "topics": {
+          "root_ref": "partition_contract.partitions.topics.root",
+          "order": 20,
+          "label": "主题",
+          "count_mode": "recursive_markdown",
+          "allowed_page_types": ["topic"]
+        },
+        "sources": {
+          "root_ref": "partition_contract.partitions.sources.root",
+          "order": 30,
+          "label": "素材摘要",
+          "count_mode": "recursive_markdown",
+          "allowed_page_types": ["source"]
+        },
+        "comparisons": {
+          "root_ref": "partition_contract.partitions.comparisons.root",
+          "order": 40,
+          "label": "对比分析",
+          "count_mode": "recursive_markdown",
+          "allowed_page_types": ["comparison"]
+        },
+        "synthesis": {
+          "root_ref": "partition_contract.partitions.synthesis.root",
+          "order": 50,
+          "label": "综合分析",
+          "count_mode": "recursive_markdown",
+          "allowed_page_types": ["synthesis", "incident", "session-crystallization"]
+        },
+        "projects": {
+          "root_ref": "partition_contract.partitions.projects.root",
+          "order": 60,
+          "label": "项目",
+          "count_mode": "recursive_markdown",
+          "allowed_page_types": [
+            "project-hub",
+            "project-practice-index",
+            "project-practice-note",
+            "project-practice-lite",
+            "project-config",
+            "project-algorithm",
+            "project-architecture"
+          ]
+        },
+        "queries": {
+          "root_ref": "partition_contract.partitions.queries.root",
+          "order": 70,
+          "label": "查询结果",
+          "count_mode": "recursive_markdown",
+          "allowed_page_types": ["query-result"]
+        },
+        "raw": {
+          "root_ref": "partition_contract.partitions.raw.root",
+          "order": 80,
+          "label": "原始素材",
+          "count_mode": "recursive_markdown",
+          "allowed_page_types": ["raw-source"]
+        }
+      },
+      "page_types": {
+        "entity": {
+          "partition": "entities",
+          "required_fields": ["title", "description", "type", "tags", "sources", "confidence", "created", "updated", "status"],
+          "allowed_status": ["active", "deprecated", "archived", "retired", "placeholder", "superseded"],
+          "indexable_status": ["active"]
+        },
+        "topic": {
+          "partition": "topics",
+          "required_fields": ["title", "description", "type", "tags", "sources", "confidence", "created", "updated", "status"],
+          "allowed_status": ["active", "deprecated", "archived", "superseded"],
+          "indexable_status": ["active"]
+        },
+        "source": {
+          "partition": "sources",
+          "required_fields": ["title", "description", "type", "tags", "sources", "confidence", "created", "updated", "status"],
+          "allowed_status": ["active", "deprecated", "archived"],
+          "indexable_status": ["active"]
+        },
+        "project-practice-note": {
+          "partition": "projects",
+          "required_fields": ["title", "description", "type", "project_id", "record_id", "event_date", "load_policy", "default_load", "created", "updated", "status"],
+          "path_pattern": "^[^/]+/实战笔记/[^/]+\\.md$",
+          "allowed_status": ["active", "deprecated", "archived", "superseded"],
+          "indexable_status": ["active"]
+        },
+        "project-practice-lite": {
+          "partition": "projects",
+          "required_fields": ["title", "description", "type", "project_id", "record_id", "event_date", "load_policy", "default_load", "created", "updated", "status"],
+          "path_pattern": "^[^/]+/实战笔记/[^/]+\\.md$",
+          "allowed_status": ["active", "deprecated", "archived", "superseded"],
+          "indexable_status": ["active"]
+        },
+        "project-config": {
+          "partition": "projects",
+          "required_fields": ["title", "description", "type", "project_id", "sensitivity", "contains_credentials", "load_policy", "default_load", "created", "updated", "status"],
+          "path_pattern": "^[^/]+/项目配置/[^/]+\\.md$",
+          "allowed_status": ["active", "deprecated", "archived"],
+          "indexable_status": ["active"]
+        },
+        "project-algorithm": {
+          "partition": "projects",
+          "required_fields": ["title", "description", "type", "project_id", "knowledge_kind", "created", "updated", "status"],
+          "knowledge_kind_values": ["algorithm", "caliber", "ddl"],
+          "path_pattern": "^[^/]+/(业务算法|数据库结构)/[^/]+\\.md$",
+          "allowed_status": ["active", "deprecated", "archived"],
+          "indexable_status": ["active"]
+        },
+        "project-architecture": {
+          "partition": "projects",
+          "required_fields": ["title", "description", "type", "project_id", "knowledge_kind", "created", "updated", "status"],
+          "knowledge_kind_values": ["architecture", "service-card"],
+          "conditional_required_fields": {
+            "service_id": {
+              "required_when": "knowledge_kind == service-card",
+              "reason": "A service-card page must declare a unique service_id."
+            }
+          },
+          "path_pattern": "^[^/]+/系统架构/[^/]+\\.md$",
+          "allowed_status": ["active", "deprecated", "archived"],
+          "indexable_status": ["active"]
+        }
+      },
+      "project_template_contract": {
+        "version": "1.5",
+        "scope": "projects_partition",
+        "templates": [
+          {
+            "id": "T1",
+            "name": "业务算法",
+            "page_type": "project-algorithm",
+            "knowledge_kind": "algorithm",
+            "load_policy": "index_then_on_demand",
+            "body_sections": ["来源一句话", "核心算法", "关键判断条件表", "验证结果"]
+          },
+          {
+            "id": "T3",
+            "name": "系统架构",
+            "page_type": "project-architecture",
+            "knowledge_kind": "architecture",
+            "load_policy": "index_then_on_demand",
+            "body_sections": ["适用场景与状态", "服务矩阵表", "交互链路", "已知坑"]
+          },
+          {
+            "id": "T4",
+            "name": "服务卡",
+            "page_type": "project-architecture",
+            "knowledge_kind": "service-card",
+            "load_policy": "on_demand",
+            "body_sections": ["职责一句话", "部署与分支基线表", "数据库与配置表", "本地启动要点表", "服务特有要点", "变更记录表"]
+          },
+          {
+            "id": "T6",
+            "name": "项目配置",
+            "page_type": "project-config",
+            "load_policy": "explicit_or_task_required",
+            "body_sections": ["用途一行", "配置矩阵表", "使用规则", "变更记录表"]
+          },
+          {
+            "id": "T7",
+            "name": "表结构",
+            "page_type": "project-algorithm",
+            "knowledge_kind": "ddl",
+            "load_policy": "index_then_on_demand",
+            "body_sections": ["用途一行", "字段语义表", "枚举值", "关联键", "坑与边界"]
+          }
+        ]
+      },
+      "deposit_routing": {
+        "version": "1.1",
+        "scope": "session_deposit_write_set",
+        "rule": "Incremental domain deposit by verified session facts.",
+        "domains": [
+          {
+            "domain": "数据库结构",
+            "trigger": "Verified table schema fields, enums, join keys, or pitfalls",
+            "target": "{project}/数据库结构/",
+            "template": "T7"
+          },
+          {
+            "domain": "系统架构",
+            "trigger": "Verified architecture topology or service card details",
+            "target": "{project}/系统架构/",
+            "template": ["T3", "T4"]
+          },
+          {
+            "domain": "业务算法",
+            "trigger": "Verified business algorithm or metric caliber",
+            "target": "{project}/业务算法/",
+            "template": "T1"
+          },
+          {
+            "domain": "项目配置",
+            "trigger": "Verified project configuration facts (zero credentials)",
+            "target": "{project}/项目配置/",
+            "template": "T6"
+          }
+        ]
+      },
+      "legacy_type_aliases": {
+        "source_summary": "source",
+        "video-summary": "source"
+      }
+    }
+  },
+  "cases": [
+    {
+      "case_id": "TC01_service_card_missing_service_id",
+      "title": "T4 service-card missing conditional service_id",
+      "category": "conditional_required_fields",
+      "kind": "page",
+      "relative_path": "wiki-知识库/projects-项目/DemoProj/系统架构/order-dispatch-ms.md",
+      "content": "---\ntitle: order-dispatch-ms 服务卡\ndescription: 订单派发服务职责与依赖\ntype: project-architecture\nproject_id: demo\nknowledge_kind: service-card\nload_policy: on_demand\ndefault_load: false\ncreated: 2026-12-15\nupdated: 2026-12-15\nstatus: active\n---\n\n# order-dispatch-ms 服务卡\n\n## 职责一句话\n\n负责订单路由与派发调度。\n",
+      "write_bom": false,
+      "schema_mutation": null,
+      "expected_verdict": "REJECT",
+      "expected_codes": ["CONDITIONAL_FIELD_REQUIRED"]
+    },
+    {
+      "case_id": "TC02_status_superseded",
+      "title": "Page with status: superseded declared in schema (accepted by validator, excluded from active & FTS)",
+      "category": "status_semantics",
+      "kind": "page",
+      "relative_path": "wiki-知识库/projects-项目/DemoProj/实战笔记/2026-12-15-superseded-demo.md",
+      "content": "---\ntitle: 旧版排查记录\ndescription: 症状：超时；组件：demo-worker；环境：STG\ntype: project-practice-note\nproject_id: demo\nrecord_id: demo-20261215-superseded\nevent_date: 2026-12-15\nload_policy: on_demand\ndefault_load: false\ncreated: 2026-12-15\nupdated: 2026-12-15\nstatus: superseded\n---\n\n# 旧版排查记录\n\n> 一句话结论：已由新版实战卡替代。\n\n## 可执行做法\n\n1. 参见替代卡。\n\n## 关键事实与边界\n\n仅作历史留痕。\n\n## 证据指针\n\n- `src/worker/retry.py`\n",
+      "write_bom": false,
+      "schema_mutation": null,
+      "expected_verdict": "ACCEPT",
+      "expected_codes": [],
+      "expected_fts_indexed": false,
+      "expected_in_formal_active": false,
+      "expected_in_full_active": false
+    },
+    {
+      "case_id": "TC03_scheduler_prod_sensitive_config",
+      "title": "Sensitive config page with wrong load_policy and default_load: true",
+      "category": "sensitive_config_guard",
+      "kind": "page",
+      "relative_path": "wiki-知识库/projects-项目/DemoProj/项目配置/scheduler-prod.md",
+      "content": "---\ntitle: Demo 调度生产配置\ndescription: 生产调度入口占位（无凭据）\ntype: project-config\nproject_id: demo\nsensitivity: private_sensitive\ncontains_credentials: true\naccess_scope: local_personal_vault\nload_policy: on_demand\ndefault_load: true\ncreated: 2026-12-15\nupdated: 2026-12-15\nstatus: active\n---\n\n# Demo 调度生产配置\n\n## 用途一行\n\n仅测试敏感页策略校验，不含任何凭据。\n",
+      "write_bom": false,
+      "schema_mutation": null,
+      "expected_verdict": "REJECT",
+      "expected_codes": ["CREDENTIAL_DEFAULT_LOAD", "CREDENTIAL_LOAD_POLICY", "DOMAIN_LOAD_POLICY"],
+      "expected_fts_indexed": false
+    },
+    {
+      "case_id": "TC04_deposit_routing_broken_template",
+      "title": "Schema adds deposit_routing domain referencing undefined template T99",
+      "category": "deposit_routing_schema",
+      "kind": "schema_only",
+      "relative_path": "",
+      "content": "",
+      "write_bom": false,
+      "schema_mutation": {
+        "op": "append_deposit_domain",
+        "domain": {
+          "domain": "运维手册",
+          "trigger": "运维应急操作",
+          "target": "{project}/运维手册/",
+          "template": "T99"
+        }
+      },
+      "expected_verdict": "REJECT",
+      "expected_codes": ["SCHEMA_LOAD_ERROR"]
+    },
+    {
+      "case_id": "TC05_deposit_routing_domain_wrong_policy",
+      "title": "Valid deposit_routing domain where page violates template load_policy",
+      "category": "deposit_routing_enforcement",
+      "kind": "page",
+      "relative_path": "wiki-知识库/projects-项目/DemoProj/系统架构/demo-arch.md",
+      "content": "---\ntitle: Demo 架构\ndescription: 架构拓扑说明\ntype: project-architecture\nproject_id: demo\nknowledge_kind: architecture\nload_policy: always\ndefault_load: true\ncreated: 2026-12-15\nupdated: 2026-12-15\nstatus: active\n---\n\n# Demo 架构\n\n## 适用场景与状态\n\n测试域模板 load_policy 约束。\n",
+      "write_bom": false,
+      "schema_mutation": null,
+      "expected_verdict": "REJECT",
+      "expected_codes": ["DOMAIN_LOAD_POLICY"]
+    },
+    {
+      "case_id": "TC06_practice_note_v5_valid",
+      "title": "Valid T5 v5 project-practice-note (positive control)",
+      "category": "practice_note_v5",
+      "kind": "page",
+      "relative_path": "wiki-知识库/projects-项目/DemoProj/实战笔记/2026-12-15-valid-v5.md",
+      "content": "---\ntitle: 合法 T5 v5 实战卡\ndescription: 症状：连接重置；组件：demo-worker；环境：STG\ntype: project-practice-note\nproject_id: demo\nrecord_id: demo-20261215-valid\nevent_date: 2026-12-15\nload_policy: on_demand\ndefault_load: false\ntags: [demo]\ncreated: 2026-12-15\nupdated: 2026-12-15\nstatus: active\n---\n\n# 合法 T5 v5 实战卡\n\n> 适用触发：排查 demo-worker 连接重置时\n> 一句话结论：短连接池需开启 keepalive 与单批次重试。\n\n## 可执行做法\n\n1. 核查连接池配置。\n\n## 避坑红线\n\n1. 不得盲目扩大事务批大小。\n\n## 关键事实与边界\n\n仅限 STG 压测验证。\n\n## 证据指针\n\n- `src/worker/pool.py`\n",
+      "write_bom": false,
+      "schema_mutation": null,
+      "expected_verdict": "ACCEPT",
+      "expected_codes": [],
+      "expected_fts_indexed": true
+    },
+    {
+      "case_id": "TC07_practice_note_v5_superset_and_long_desc",
+      "title": "T5 v5 practice-note violating 18-field whitelist, description<=120, and v5 skeleton",
+      "category": "practice_note_v5",
+      "kind": "page",
+      "relative_path": "wiki-知识库/projects-项目/DemoProj/实战笔记/2026-12-15-bad-v5.md",
+      "content": "---\ntitle: 违规 T5 v5 实战卡\ndescription: 症状：超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本超长描述文本\ntype: project-practice-note\nproject_id: demo\nrecord_id: demo-20261215-bad\nevent_date: 2026-12-15\nload_policy: on_demand\ndefault_load: false\nnote_layer: distilled\ncreated: 2026-12-15\nupdated: 2026-12-15\nstatus: active\n---\n\n# 违规 T5 v5 实战卡\n\n## 随便写的小节\n\n没有顶部一句话结论，也没有四段式骨架。\n",
+      "write_bom": false,
+      "schema_mutation": null,
+      "expected_verdict": "REJECT",
+      "expected_codes": ["DESCRIPTION_TOO_LONG", "FIELD_SUPERSET", "T5_SECTIONS"]
+    },
+    {
+      "case_id": "TC08_practice_note_legacy_double_layer",
+      "title": "New practice card placed in abolished double-layer directory",
+      "category": "practice_note_v5",
+      "kind": "page",
+      "relative_path": "wiki-知识库/projects-项目/DemoProj/实战笔记/提炼/2026-12-15-double.md",
+      "content": "---\ntitle: 双层目录卡\ndescription: 症状：旧目录；组件：demo-worker；环境：STG\ntype: project-practice-note\nproject_id: demo\nrecord_id: demo-20261215-double\nevent_date: 2026-12-15\nload_policy: on_demand\ndefault_load: false\ncreated: 2026-12-15\nupdated: 2026-12-15\nstatus: active\n---\n\n# 双层目录卡\n\n> 一句话结论：旧双层路径对新页应被阻断。\n\n## 可执行做法\n\n1. 放单层目录。\n\n## 关键事实与边界\n\n新页禁止双层。\n\n## 证据指针\n\n- `docs/notes/single-layer.md`\n",
+      "write_bom": false,
+      "schema_mutation": null,
+      "expected_verdict": "REJECT",
+      "expected_codes": ["LEGACY_DOUBLE_LAYER"]
+    },
+    {
+      "case_id": "TC09_legacy_type_alias_source_summary",
+      "title": "New source page using legacy type alias source_summary",
+      "category": "legacy_type_aliases",
+      "kind": "page",
+      "relative_path": "wiki-知识库/sources-素材摘要/2026-12-15-alias-test.md",
+      "content": "---\ntitle: 别名类型测试\ndescription: 使用旧类型别名 source_summary\ntype: source_summary\ntags: [test]\nsources: [\"raw-原始素材/notes-笔记/test.md\"]\nconfidence: STATED\ncreated: 2026-12-15\nupdated: 2026-12-15\nstatus: active\n---\n\n# 别名类型测试\n\n正文内容。\n",
+      "write_bom": false,
+      "schema_mutation": null,
+      "expected_verdict": "REJECT",
+      "expected_codes": ["LEGACY_TYPE_ALIAS"]
+    },
+    {
+      "case_id": "TC10_utf8_bom_and_future_date",
+      "title": "Entity page with UTF-8 BOM and future created date 2099-01-01",
+      "category": "encoding_and_dates",
+      "kind": "page",
+      "relative_path": "wiki-知识库/entities-实体/FutureBomEntity.md",
+      "content": "---\ntitle: FutureBomEntity\ndescription: 带 BOM 且含未来日期的实体页\ntype: entity\ntags: [test]\nsources: [\"test\"]\nconfidence: STATED\ncreated: 2099-01-01\nupdated: 2026-12-15\nstatus: active\n---\n\n# FutureBomEntity\n\n正文内容。\n",
+      "write_bom": true,
+      "schema_mutation": null,
+      "expected_verdict": "REJECT",
+      "expected_codes": ["BOM_PRESENT", "DATE_IN_FUTURE"]
+    },
+    {
+      "case_id": "TC11_schema_unsupported_major_v2",
+      "title": "Schema declaring unsupported content_contract version 2.0.0 (fail-closed)",
+      "category": "schema_version_fail_closed",
+      "kind": "schema_only",
+      "relative_path": "",
+      "content": "",
+      "write_bom": false,
+      "schema_mutation": {
+        "op": "set_content_contract_version",
+        "version": "2.0.0"
+      },
+      "expected_verdict": "REJECT",
+      "expected_codes": ["SCHEMA_LOAD_ERROR"]
+    },
+    {
+      "case_id": "TC12_status_placeholder_scope_exclude",
+      "title": "Entity page with status: placeholder excluded consistently from formal_active, full_active, and FTS5",
+      "category": "scope_profiles",
+      "kind": "scope_membership",
+      "relative_path": "wiki-知识库/entities-实体/PlaceholderStub.md",
+      "content": "---\ntitle: PlaceholderStub\ndescription: 受控缺失占位页\ntype: entity\ntags: [test]\nsources: [\"test\"]\nconfidence: STATED\ncreated: 2026-12-15\nupdated: 2026-12-15\nstatus: placeholder\n---\n\n# PlaceholderStub\n\n受控占位页。\n",
+      "write_bom": false,
+      "schema_mutation": null,
+      "expected_verdict": "CONSISTENT_EXCLUDE",
+      "expected_codes": [],
+      "expected_fts_indexed": false,
+      "expected_in_formal_active": false,
+      "expected_in_full_active": false
+    }
+  ]
+}

@@ -223,6 +223,12 @@ governance:
   park_retire_days: 14
   # Block P03 global `flywheel_rule` creation when `projects` names only a single non-`generic` project.
   block_single_project_rules: true
+  # Weekly dream: archive a low-severity single-occurrence mistake observation once it has gone
+  # this many days without recurring (default 14).
+  stale_observation_days: 14
+  # Weekly dream: mark a flywheel-created / flywheel-updated Skill as `stale` once it is this many
+  # days old and has never been invoked (default 21).
+  stale_skill_days: 21
 
 # Background AI execution runner for P02/P03/P04
 runner:

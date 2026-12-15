@@ -352,7 +352,9 @@ export const RulesRetroPage: React.FC<Props> = ({
             {
               key: 'guidelines',
               label: '执行规矩',
-              count: policies ? overridden : undefined,
+              // Every policy in force, not only the locally overridden ones: with no
+              // local override the old count read 0 and made an intact tab look empty.
+              count: policies ? Object.keys(policies).length : undefined,
             },
           ]}
           active={tab}
@@ -431,6 +433,15 @@ export const RulesRetroPage: React.FC<Props> = ({
                     <span className="num font-semibold text-ink">{audit.counts[action]}</span>
                   </span>
                 ))}
+              {audit && audit.incomplete_active_count > 0 && (
+                <span
+                  className="chip border-amber/40 text-amber-ink"
+                  title="why / apply_when / sunset_condition 三件套没有填全的生效或待改规则"
+                >
+                  缺三件套
+                  <span className="num font-semibold text-ink">{audit.incomplete_active_count}</span>
+                </span>
+              )}
               {auditDetailCount > 0 && (
                 <button
                   type="button"
@@ -536,6 +547,7 @@ export const RulesRetroPage: React.FC<Props> = ({
           <PolicyYamlTab
             policies={policies}
             error={policiesError}
+            overrideCount={overridden}
             onRetry={loadAll}
             onPolicySaved={(policy: PolicyItem) =>
               setPolicies((prev) =>

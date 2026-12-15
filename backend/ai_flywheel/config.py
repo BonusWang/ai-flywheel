@@ -386,6 +386,12 @@ class GovernanceConfig(BaseModel):
     park_after_days: int = Field(default=60, ge=1, le=3650)
     park_retire_days: int = Field(default=14, ge=1, le=3650)
     block_single_project_rules: bool = True
+    # Weekly dream: a low-severity single-occurrence observation gone this long
+    # without recurrence is archived automatically.
+    stale_observation_days: int = Field(default=14, ge=1, le=365)
+    # Weekly dream: a flywheel-created/updated Skill with zero invocations older
+    # than this is marked `stale` in the usage ledger.
+    stale_skill_days: int = Field(default=21, ge=1, le=365)
 
 
 class FlywheelConfig(BaseModel):

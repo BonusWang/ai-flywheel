@@ -34,8 +34,10 @@ from ai_flywheel.adapters.runners.prompts import (
 )
 from ai_flywheel.adapters.runners.normalizers import normalize_rule_evaluations
 from ai_flywheel.plugins.wiki_schema import (
+    PRACTICE_CARD_TYPES,
     ROUTE_DECLARED,
     ROUTE_EVIDENCE,
+    build_practice_fingerprint,
 )
 from ai_flywheel.core.activation import rule_content_version
 from ai_flywheel.core.pipeline.constants import (
@@ -861,6 +863,7 @@ class PreApprovalStagesMixin:
             used_norm_paths: set[str] = set()
             reserved_incident_names: set[str] = set()
             reserved_incident_sessions: set[str] = set()
+            reserved_practice_cards: list[dict[str, Any]] = []
             sess_by_key = {s.session_key: s for s, _ in admitted}
             routed_writes: list[PlannedWrite] = []
             deposit = routing_candidates.deposit_routing if routing_candidates is not None else None
@@ -891,6 +894,7 @@ class PreApprovalStagesMixin:
                     routing_candidates,
                     reserved_incident_names=reserved_incident_names,
                     reserved_incident_sessions=reserved_incident_sessions,
+                    reserved_practice_cards=reserved_practice_cards,
                 )
                 adapted = (
                     self.knowledge.wiki_gate.normalize_planned_document(
@@ -965,6 +969,20 @@ class PreApprovalStagesMixin:
                     continue
                 knowledge_write_paths.update(candidate_paths)
                 used_norm_paths.add(new_rel)
+                if decision.page_type in PRACTICE_CARD_TYPES and not decision.domain and w.action == "create":
+                    reserved_practice_cards.append(
+                        {
+                            **build_practice_fingerprint(
+                                path=new_rel,
+                                title=w.title,
+                                summary=w.summary,
+                                content=new_md,
+                                source_sessions=list(w.source_session_keys),
+                                scope="intra_batch",
+                            ),
+                            "project_dir": decision.project_dir or "",
+                        }
+                    )
                 w.relative_path = new_rel
                 w.content_preview = new_md
                 w.side_effects = side_effects

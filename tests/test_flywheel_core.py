@@ -322,7 +322,7 @@ async def test_mcp_tools_and_fastapi_endpoints(isolated_runtime: FlywheelRuntime
         assert conn_resp.status_code == 200
         conn_json = conn_resp.json()
         client_ids = [c["id"] for c in conn_json["guides"]["clients"]]
-        assert client_ids == ["codex", "claude-code", "claude"]
+        assert client_ids == ["codex", "claude-code", "antigravity", "claude"]
         assert len(conn_json["mcp_tools"]) == 7
         assert conn_json["config"]["runner"]["api"]["api_key"] == ""
 

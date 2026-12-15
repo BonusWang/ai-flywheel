@@ -132,7 +132,7 @@ def build_automations_router(rt: FlywheelRuntime) -> APIRouter:
     @router.get("/api/site/dream")
     def site_dream_status() -> dict[str, Any]:
         recent_events = rt.db.list_audit_events(entity_type="dream_consolidation", limit=5)
-        preview = preview_dream_consolidation(rt.cfg, rt.db)
+        preview = preview_dream_consolidation(rt.cfg, rt.db, knowledge_sink=rt.knowledge)
         return {
             "latest_event": recent_events[0] if recent_events else None,
             "recent_events": recent_events,
@@ -143,9 +143,11 @@ def build_automations_router(rt: FlywheelRuntime) -> APIRouter:
     def site_dream_run(body: DreamRunBody | None = None) -> dict[str, Any]:
         dry_run = bool(body.dry_run) if body is not None else False
         if dry_run:
-            result = preview_dream_consolidation(rt.cfg, rt.db)
+            result = preview_dream_consolidation(rt.cfg, rt.db, knowledge_sink=rt.knowledge)
         else:
-            result = run_dream_consolidation(rt.cfg, rt.db, run_id="manual-portal")
+            result = run_dream_consolidation(
+                rt.cfg, rt.db, run_id="manual-portal", knowledge_sink=rt.knowledge
+            )
             rt.refresh_core_card()
             rt.broker.publish("automation_updated", {"source": "dream", "period_key": result["period_key"]})
         recent_events = rt.db.list_audit_events(entity_type="dream_consolidation", limit=5)

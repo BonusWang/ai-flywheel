@@ -145,6 +145,36 @@ class ObservationPromotionError(ValueError):
 ACTIVE_RULES_CACHE_TTL_SECONDS = 5.0
 
 
+#: High-frequency generic tokens that must not trigger speculative skill suggestions on their own.
+_SKILL_DESC_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "agent", "agents", "skill", "skills", "cli", "mcp", "git", "use", "when",
+        "the", "for", "and", "with", "user", "task", "code", "file", "files", "data",
+        "json", "html", "api", "run", "check", "read", "write", "tool", "tools",
+        "执行", "验证", "确认", "任务", "问题", "输出", "处理", "分析", "查看", "检查",
+        "修改", "优化", "配置", "开发", "测试", "项目", "仓库", "文件", "目录", "内容",
+        "信息", "结果", "方案", "流程", "规范", "工具", "默认", "必须", "用于", "使用",
+        "支持", "通过", "复测", "验收", "独立", "需要", "进行", "或者", "以及", "所有",
+    }
+)
+#: Explicit cues that a fast-tier prompt actually wants knowledge/precedent retrieval.
+_EXPLICIT_KNOWLEDGE_RE = re.compile(
+    r"(?:wiki|知识库|先例|复盘|沉淀|事故|规范|约定|历史记录|我们之前|有没有记录)",
+    re.IGNORECASE,
+)
+_ASCII_WORD_RE = re.compile(r"^[a-z0-9_-]+$")
+#: Continuation prompts at or below this length with no rules/knowledge cue stay silent.
+_SHORT_FOLLOWUP_MAX_CHARS = 30
+
+
+def _token_matches_task(token: str, lower_task: str) -> bool:
+    if not token:
+        return False
+    if _ASCII_WORD_RE.fullmatch(token):
+        return re.search(rf"(?<![a-z0-9_]){re.escape(token)}(?![a-z0-9_])", lower_task) is not None
+    return token in lower_task
+
+
 class ActivationEngine:
     """Context activation, skill probing, and two-tier rule revalidation lifecycle."""
 
@@ -254,12 +284,12 @@ class ActivationEngine:
             score = 0
             for trig in rule.triggers:
                 t = trig.strip().lower()
-                if t and t in lower_task:
+                if t and _token_matches_task(t, lower_task):
                     score += 10
             # Fallback token overlap with title
             if score == 0:
                 title_tokens = [w for w in re.split(r"[\s/\-_,，。:：]+", rule.title.lower()) if len(w) >= 2]
-                hits = sum(1 for tok in title_tokens if tok in lower_task)
+                hits = sum(1 for tok in title_tokens if _token_matches_task(tok, lower_task))
                 if hits >= 2:
                     score += hits * 3
             if score > 0:
@@ -271,22 +301,40 @@ class ActivationEngine:
         # The cached rules are shared: a caller gets its own copies and may change them.
         return [rule.model_copy(deep=True) for _, rule in scored[:5]]
 
-    def suggest_skills(self, task: str, matched_rules: list[RuleRecord]) -> list[dict[str, Any]]:
+    def suggest_skills(
+        self,
+        task: str,
+        matched_rules: list[RuleRecord],
+        *,
+        mode: str = "baseline",
+    ) -> list[dict[str, Any]]:
         skills = self.probe_local_skills()
         if not skills:
             return []
         rule_skill_names = {s for r in matched_rules for s in r.applicable_skills}
         lower_task = task.lower()
+        # Fast-tier prompts only surface explicitly named or rule-bound skills;
+        # higher tiers require >=3 non-generic description hits to avoid noisy single-word triggers.
+        min_score = 15 if mode == "fast" else 3
         out: list[dict[str, Any]] = []
         for sk in skills:
             score = 0
             if sk["name"] in rule_skill_names:
                 score += 20
-            if sk["name"].lower() in lower_task:
+            if _token_matches_task(sk["name"].lower(), lower_task):
                 score += 15
-            desc_tokens = [w for w in re.split(r"[\s,，。;；]+", sk["description"].lower()) if len(w) >= 3]
-            score += sum(1 for t in desc_tokens[:12] if t in lower_task)
-            if score > 0:
+            raw_tokens = re.split(r"[\s,，。;；:：/\\|()（）\[\]【】<>《》\"'“”‘’]+", sk["description"].lower())
+            desc_tokens: list[str] = []
+            seen_tok: set[str] = set()
+            for tok in raw_tokens:
+                if len(tok) < 3 or tok in _SKILL_DESC_STOPWORDS or tok in seen_tok:
+                    continue
+                seen_tok.add(tok)
+                desc_tokens.append(tok)
+                if len(desc_tokens) >= 12:
+                    break
+            score += sum(1 for t in desc_tokens if _token_matches_task(t, lower_task))
+            if score >= min_score:
                 out.append({**sk, "score": score})
         out.sort(key=lambda x: x["score"], reverse=True)
         return out[:3]
@@ -297,7 +345,7 @@ class ActivationEngine:
         # compact context is incremental, so a continuation turn does not repeat
         # what the same session was already told in an earlier turn.
         policy_card = self.policies.render_anti_laziness_card(mode)
-        prefs_card = self.policies.render_user_preferences_card()
+        prefs_card = self.policies.render_user_preferences_card(mode=mode)
         prefs_hash = canonical_hash({"user_preferences_card": prefs_card})[:16]
         session_key = f"{req.client}:{req.session_id}" if req.session_id else ""
         # What the session's earlier receipts say (the modes and rules it was already
@@ -314,14 +362,34 @@ class ActivationEngine:
         # One transaction counts every hit; the returned records carry the counted value, so
         # no rule is read back. The timestamp is "" (nothing counted) when no rule matched.
         hit_now = self.db.increment_rule_hits([rule.rule_id for rule in matched_rules])
-        suggested_skills = self.suggest_skills(req.task, matched_rules)
-        knowledge_silenced = not extract_preflight_signal_terms(req.task)
-        knowledge_hits = self.db.search_knowledge_fts(
-            req.task,
-            limit=4,
-            preflight_mode=True,
-            exclude_paths=already_surfaced,
-            project=req.project,
+
+        explicit_knowledge = bool(_EXPLICIT_KNOWLEDGE_RE.search(req.task))
+        short_followup = (
+            has_history
+            and len(req.task.strip()) <= _SHORT_FOLLOWUP_MAX_CHARS
+            and not matched_rules
+            and not explicit_knowledge
+        )
+        suggested_skills = (
+            []
+            if short_followup
+            else self.suggest_skills(req.task, matched_rules, mode=mode)
+        )
+        knowledge_silenced = (
+            (not extract_preflight_signal_terms(req.task))
+            or short_followup
+            or (mode == "fast" and not matched_rules and not explicit_knowledge)
+        )
+        knowledge_hits = (
+            []
+            if knowledge_silenced
+            else self.db.search_knowledge_fts(
+                req.task,
+                limit=4,
+                preflight_mode=True,
+                exclude_paths=already_surfaced,
+                project=req.project,
+            )
         )
         open_dissents = self.db.get_open_dissents_by_targets([r.rule_id for r in matched_rules])
         # An empty path list would read every card metric there is; with no hit there is
@@ -347,15 +415,29 @@ class ActivationEngine:
         compact_policy_card = policy_card
         compact_prefs_card = prefs_card
         if is_continuation:
-            # The session was told the preferences card before, but a card whose content
-            # changed since (a YAML or web edit, or a change back to an earlier one) is
-            # news: inject the current one again.
-            compact_prefs_card = prefs_card if prefs_hash != last_prefs_hash else ""
-            if mode == "execution" and "execution" not in prior_modes:
-                # First upgrade from baseline to execution: add only the execution rules.
+            has_full_prior = bool(prior_modes & {"baseline", "execution", "deep"})
+            # The session was told the preferences card before, but an upgrade from fast
+            # to full (or an edited YAML policy) is news; downgrading to fast never re-emits.
+            if mode == "fast" and has_full_prior:
+                compact_prefs_card = ""
+            else:
+                compact_prefs_card = prefs_card if prefs_hash != last_prefs_hash else ""
+
+            has_baseline_prior = bool(prior_modes & {"baseline", "execution", "deep"})
+            has_exec_prior = bool(prior_modes & {"execution", "deep"})
+            if mode == "deep" and "deep" not in prior_modes:
                 compact_policy_card = self.policies.render_anti_laziness_card(
-                    "execution", include_baseline=False
+                    "deep",
+                    include_baseline=not has_baseline_prior,
+                    include_execution=not has_exec_prior,
                 )
+            elif mode == "execution" and not has_exec_prior:
+                compact_policy_card = self.policies.render_anti_laziness_card(
+                    "execution",
+                    include_baseline=not has_baseline_prior,
+                )
+            elif mode == "baseline" and not has_baseline_prior:
+                compact_policy_card = self.policies.render_anti_laziness_card("baseline")
             else:
                 compact_policy_card = ""
         new_rules = [r for r in matched_rules if r.rule_id not in prior_rule_ids]
@@ -403,7 +485,7 @@ class ActivationEngine:
                 for h in knowledge_hits
             ]
             compact_lines.append("[关联知识指针] " + ", ".join(formatted_hits))
-        if mode == "execution" and new_rules:
+        if mode in {"execution", "deep"} and new_rules:
             # A closing nudge, never a gate: a rule only moves forward on an explicit
             # outcome with evidence, but the task that just used it is the right moment
             # to ask for one.
@@ -593,6 +675,8 @@ class ActivationEngine:
             summary=f"规则 {superseded_id} 被新规则 {new_rule_id} 替代并停用",
             payload={"superseded_by": new_rule_id},
         )
+        # A retired rule can no longer absorb its counter-claims: close them.
+        self.db.close_dissents_for_retired_rules(actor="activation", rule_id=superseded_id)
 
     def promote_observation(
         self, obs_id: str, *, actor: str = "user"
@@ -862,4 +946,9 @@ class ActivationEngine:
                 "note": note,
             }
         )
-        return self.db.upsert_rule(rule)
+        saved = self.db.upsert_rule(rule)
+        if new_status == RuleStatus.RETIRED:
+            # A retired rule is out of service: its open counter-claims are closed
+            # with it instead of waiting for a convergence that can no longer happen.
+            self.db.close_dissents_for_retired_rules(actor="activation", rule_id=rule_id)
+        return saved

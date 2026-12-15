@@ -169,6 +169,8 @@ export interface RuleAuditItem {
   why: string
   apply_when: string
   sunset_condition: string
+  /** The high-order fields (`why` / `apply_when` / `sunset_condition`) this rule leaves empty; `[]` when complete or out of force. */
+  missing_fields: string[]
   parked_at: string | null
 }
 
@@ -180,6 +182,8 @@ export interface RuleAuditReport {
   active_rules: number
   max_active_rules: number
   over_cap: boolean
+  /** Active / trial / needs-revision rules still missing at least one high-order field. */
+  incomplete_active_count: number
   counts: Record<RuleAuditAction, number>
   items: RuleAuditItem[]
   merge_candidates: Array<{ rule_a: string; title_a: string; rule_b: string; title_b: string; trigger_overlap: number }>
@@ -580,19 +584,32 @@ export interface KnowledgeFreshnessUpdateResponse {
   expired_total: number
 }
 
+/** Where a Skill row came from: a manual registration, a live probe, flywheel writes, or real outcomes. */
+export type SkillOrigin = 'manual' | 'local_probed' | 'flywheel' | 'flywheel_created' | 'flywheel_updated' | 'observed'
+
+/**
+ * The Skill ledger's four derived states, plus `untested` for a locally probed Skill
+ * that has no ledger row yet (the merged console view only).
+ */
+export type SkillHealthState = 'active' | 'failing' | 'stale' | 'external' | 'untested'
+
 export interface SkillAssetRecord {
   skill_name: string
   source_dir: string
   description: string
-  origin: string
+  origin: SkillOrigin
   sha256: string
   version: number
   invoke_count: number
   verified_pass_count: number
   fail_count: number
   last_used_at?: string | null
-  health_state: string
+  health_state: SkillHealthState
   last_run_id?: string | null
+  /** Present on a live probed Skill (merged view): where its SKILL.md lives. */
+  path?: string
+  /** Present on the merged view: whether a live local probe found it. */
+  probed?: boolean
   created_at: string
   updated_at: string
 }

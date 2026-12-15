@@ -7,6 +7,7 @@ body, and knows which path segments no P04 write may touch.
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from typing import Any
 
 import yaml
@@ -37,9 +38,36 @@ SENSITIVE_LOAD_POLICY = "explicit_or_task_required"
 # The placeholder a deposit target starts with; what follows is the directory under the project.
 _PROJECT_TARGET_PREFIX = "{project}/"
 
+# Supported major version of content_contract.version (fail closed on unsupported major versions).
+SUPPORTED_CONTENT_CONTRACT_MAJOR = 1
+_SEMVER_MAJOR_RE = re.compile(r"^(\d+)(?:\.\d+)*$")
+
 
 class WikiGateError(ValueError):
     """Raised when a P04 write is blocked by the schema-aware Wiki gate."""
+
+
+def validate_content_contract_version(
+    content_contract: dict[str, Any], *, source: str = SCHEMA_FILE_NAME
+) -> None:
+    """Enforce content_contract.version major compatibility (fail closed when major != 1).
+
+    A minimal schema that omits ``version`` stays accepted for backward compatibility;
+    any declared version whose major component is not 1 (for example ``2.0.0``) or is
+    unparseable raises :class:`WikiGateError`.
+    """
+    raw_version = content_contract.get("version") if isinstance(content_contract, dict) else None
+    if raw_version is None:
+        return
+    ver = str(raw_version).strip()
+    if not ver:
+        return
+    match = _SEMVER_MAJOR_RE.fullmatch(ver)
+    if not match or int(match.group(1)) != SUPPORTED_CONTENT_CONTRACT_MAJOR:
+        raise WikiGateError(
+            f"{source} declares incompatible content_contract version '{ver}'; "
+            f"supported major is {SUPPORTED_CONTENT_CONTRACT_MAJOR}"
+        )
 
 
 def normalize_relative_path(relative_path: str) -> str:
@@ -243,6 +271,9 @@ class WikiSchemaLoader:
         for key in required_blocks:
             if not isinstance(data.get(key), dict):
                 raise WikiGateError(f"{self.schema_path} is missing machine block '{key}'")
+        # Enforce content_contract major version compatibility (fail-closed on v2+ / invalid).
+        if isinstance(data.get("content_contract"), dict):
+            validate_content_contract_version(data["content_contract"], source=self.schema_path.name)
         # A deposit routing the engine cannot honour is a broken contract, not an absent one.
         deposit_routing_rules(data, source=self.schema_path.name)
         self._cache = (stat.st_mtime, data)

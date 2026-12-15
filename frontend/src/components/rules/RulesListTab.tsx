@@ -348,6 +348,14 @@ export const RulesListTab: React.FC<{
                           审计：{audit.action_label}
                         </span>
                       )}
+                      {audit && audit.missing_fields.length > 0 && (
+                        <span
+                          className="chip border-amber/40 text-amber-ink"
+                          title={`缺少：${audit.missing_fields.join('、')}`}
+                        >
+                          缺三件套 {audit.missing_fields.length}/3
+                        </span>
+                      )}
                     </div>
                     {rule.triggers.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1.5 mt-1.5">

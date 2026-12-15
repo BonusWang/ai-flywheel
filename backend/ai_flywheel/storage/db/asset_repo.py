@@ -8,7 +8,47 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timedelta
 from typing import Any
+
+#: `health_state` values the ledger uses. `active` / `failing` describe a Skill with a
+#: usable local source (or one that keeps failing); `stale` and `external` are derived
+#: by the weekly `sync_skill_health_states` pass.
+SKILL_HEALTH_STATES: tuple[str, ...] = ("active", "failing", "stale", "external")
+
+
+def classify_skill_health(
+    *,
+    origin: str,
+    source_dir: str,
+    invoke_count: int,
+    fail_count: int,
+    health_state: str,
+    created_at: str,
+    cutoff_iso: str,
+) -> str:
+    """The ``health_state`` a ledger row should hold.
+
+    - ``failing``: three or more failed receipts. Owned by the usage writers, so the
+      weekly sync never changes a failing row.
+    - ``stale``: flywheel-created / flywheel-updated, never invoked, and older than
+      ``cutoff_iso``.
+    - ``external``: observed from outcomes only, with no local source directory to
+      inspect or maintain.
+    - ``active``: everything else, including a previously stale/external row that has
+      since been invoked or gained a local source directory.
+    """
+    if fail_count >= 3:
+        return "failing"
+    origin_l = (origin or "").strip().lower()
+    source = (source_dir or "").strip()
+    if origin_l.startswith("flywheel") and invoke_count == 0 and created_at and created_at < cutoff_iso:
+        return "stale"
+    if origin_l == "observed" and not source:
+        return "external"
+    if health_state in {"stale", "external"} and (invoke_count > 0 or source):
+        return "active"
+    return "active" if health_state not in SKILL_HEALTH_STATES else health_state
 
 
 def aggregate_skill_usage_from_outcomes(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
@@ -94,6 +134,10 @@ class AssetRepoMixin:
                     version = CASE WHEN excluded.sha256 != '' AND excluded.sha256 != skill_assets.sha256 THEN skill_assets.version + 1 ELSE skill_assets.version END,
                     last_run_id = COALESCE(excluded.last_run_id, skill_assets.last_run_id),
                     backup_path = COALESCE(excluded.backup_path, skill_assets.backup_path),
+                    health_state = CASE
+                        WHEN skill_assets.health_state = 'external' AND excluded.source_dir != '' AND skill_assets.fail_count < 3 THEN 'active'
+                        ELSE skill_assets.health_state
+                    END,
                     updated_at = excluded.updated_at
                 """,
                 (skill_name, source_dir, description, origin, sha256, last_run_id, backup_path, now, now),
@@ -132,12 +176,24 @@ class AssetRepoMixin:
         with self.connect() as conn:
             for name in names:
                 existing = conn.execute(
-                    "SELECT skill_name, fail_count FROM skill_assets WHERE skill_name = ?",
+                    """
+                    SELECT skill_name, invoke_count, fail_count, origin, source_dir,
+                           health_state, created_at
+                    FROM skill_assets WHERE skill_name = ?
+                    """,
                     (name,),
                 ).fetchone()
                 if existing:
                     new_fails = int(existing["fail_count"] or 0) + fail_delta
-                    health = "failing" if new_fails >= 3 else "active"
+                    health = classify_skill_health(
+                        origin=str(existing["origin"] or "manual"),
+                        source_dir=str(existing["source_dir"] or ""),
+                        invoke_count=int(existing["invoke_count"] or 0) + 1,
+                        fail_count=new_fails,
+                        health_state=str(existing["health_state"] or "active"),
+                        created_at=str(existing["created_at"] or ""),
+                        cutoff_iso="",
+                    )
                     conn.execute(
                         """
                         UPDATE skill_assets
@@ -152,15 +208,26 @@ class AssetRepoMixin:
                         (pass_delta, new_fails, now, health, now, name),
                     )
                 else:
+                    # A Skill first seen through an outcome is observed, with no local
+                    # source directory: it enters the ledger as `external`.
+                    health = classify_skill_health(
+                        origin="observed",
+                        source_dir="",
+                        invoke_count=1,
+                        fail_count=fail_delta,
+                        health_state="external",
+                        created_at="",
+                        cutoff_iso="",
+                    )
                     conn.execute(
                         """
                         INSERT INTO skill_assets (
                             skill_name, source_dir, description, origin, sha256, version,
                             invoke_count, verified_pass_count, fail_count, last_used_at,
                             health_state, created_at, updated_at
-                        ) VALUES (?, '', '', 'observed', '', 1, 1, ?, ?, ?, 'active', ?, ?)
+                        ) VALUES (?, '', '', 'observed', '', 1, 1, ?, ?, ?, ?, ?, ?)
                         """,
-                        (name, pass_delta, fail_delta, now, now, now),
+                        (name, pass_delta, fail_delta, now, health, now, now),
                     )
 
     def reconcile_skill_usage_from_outcomes(self) -> dict[str, Any]:
@@ -170,14 +237,23 @@ class AssetRepoMixin:
         with self.connect() as conn:
             agg = aggregate_skill_usage_from_outcomes(conn)
             for name, stats in agg.items():
-                health = "failing" if stats["fail_count"] >= 3 else "active"
                 existing = conn.execute(
                     """
-                    SELECT invoke_count, verified_pass_count, fail_count, last_used_at, health_state
+                    SELECT invoke_count, verified_pass_count, fail_count, last_used_at,
+                           health_state, origin, source_dir
                     FROM skill_assets WHERE skill_name = ?
                     """,
                     (name,),
                 ).fetchone()
+                health = classify_skill_health(
+                    origin=str(existing["origin"] or "manual") if existing else "observed",
+                    source_dir=str(existing["source_dir"] or "") if existing else "",
+                    invoke_count=stats["invoke_count"],
+                    fail_count=stats["fail_count"],
+                    health_state=str(existing["health_state"] or "active") if existing else "external",
+                    created_at="",
+                    cutoff_iso="",
+                )
                 if existing:
                     changed = (
                         int(existing["invoke_count"] or 0) != stats["invoke_count"]
@@ -234,6 +310,64 @@ class AssetRepoMixin:
             "skills_checked": len(agg),
             "updated_skills": sorted(updated_skills),
         }
+
+    def sync_skill_health_states(
+        self, *, stale_days: int = 21, now_utc: datetime | None = None
+    ) -> dict[str, list[str]]:
+        """Re-derive ``stale`` / ``external`` / ``active`` for every Skill row.
+
+        - a flywheel-created / flywheel-updated Skill never invoked and older than
+          ``stale_days`` becomes ``stale``;
+        - an observed Skill with no local source directory becomes ``external``;
+        - a ``stale`` row that has since been invoked (or gained a local source
+          directory) goes back to ``active``.
+
+        ``failing`` (``fail_count >= 3``) is owned by the usage writers and is never
+        changed here. One transaction; the names that moved are returned by target.
+        """
+        now_dt = now_utc or self.now_datetime()
+        cutoff = (now_dt - timedelta(days=stale_days)).isoformat()
+        now = now_dt.isoformat()
+        moved: dict[str, list[str]] = {
+            "marked_stale": [],
+            "marked_external": [],
+            "restored_active": [],
+        }
+        list_key = {
+            "stale": "marked_stale",
+            "external": "marked_external",
+            "active": "restored_active",
+        }
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT skill_name, origin, source_dir, invoke_count, fail_count,
+                       health_state, created_at
+                FROM skill_assets
+                """
+            ).fetchall()
+            for row in rows:
+                name = str(row["skill_name"] or "")
+                if not name:
+                    continue
+                current = str(row["health_state"] or "active")
+                target = classify_skill_health(
+                    origin=str(row["origin"] or "manual"),
+                    source_dir=str(row["source_dir"] or ""),
+                    invoke_count=int(row["invoke_count"] or 0),
+                    fail_count=int(row["fail_count"] or 0),
+                    health_state=current,
+                    created_at=str(row["created_at"] or ""),
+                    cutoff_iso=cutoff,
+                )
+                if target == current or target not in list_key:
+                    continue
+                conn.execute(
+                    "UPDATE skill_assets SET health_state = ?, updated_at = ? WHERE skill_name = ?",
+                    (target, now, name),
+                )
+                moved[list_key[target]].append(name)
+        return {key: sorted(names) for key, names in moved.items()}
 
     # ---------------- System Settings ----------------
 

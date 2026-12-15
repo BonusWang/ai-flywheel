@@ -32,6 +32,7 @@ from ai_flywheel.adapters.runners.contracts import (
 from ai_flywheel.core.markdown_utils import parse_frontmatter
 from ai_flywheel.core.privacy import (
     SecretLeakError,
+    find_secret_shape,
     mask_credential_shapes,
     sanitize_and_check_secrets,
     strip_private_tags,
@@ -196,12 +197,19 @@ def _addition_adds_nothing(addition: str, existing_text: str) -> bool:
 
 # ---------------- P02: the domain signals of one finding ----------------
 
-# The four domains a finding's optional `domain_signals` may record.
-DOMAIN_SIGNAL_KEYS = ("database_tables", "project_configs", "architecture_flows", "business_calibers")
+# The five domains a finding's optional `domain_signals` may record.
+DOMAIN_SIGNAL_KEYS = (
+    "database_tables",
+    "project_configs",
+    "architecture_flows",
+    "business_calibers",
+    "service_cards",
+)
 # The object entries: the field that names the subject, and the list fields that describe it.
 _DOMAIN_OBJECT_FIELDS = {
     "database_tables": ("table", ("verified_fields", "enums", "join_keys", "pitfalls")),
     "project_configs": ("topic", ("facts", "pitfalls")),
+    "service_cards": ("service_id", ("repo", "databases", "depends_on", "pitfalls")),
 }
 _DOMAIN_ENTRY_LIMIT = 20  # entries kept per key
 _DOMAIN_ITEM_LIMIT = 12  # items kept per list field
@@ -266,8 +274,21 @@ def _signal_list(raw: Any) -> list[str]:
     return list(dict.fromkeys(text for text in map(_signal_text, items) if text))[:_DOMAIN_ITEM_LIMIT]
 
 
+def _entry_has_secret(value: Any) -> bool:
+    """Return True if any string inside a raw signal entry carries a strict secret shape."""
+    if isinstance(value, str):
+        return find_secret_shape(strip_private_tags(value), strict=True) is not None
+    if isinstance(value, (list, tuple)):
+        return any(_entry_has_secret(item) for item in value)
+    if isinstance(value, dict):
+        return any(_entry_has_secret(k) or _entry_has_secret(v) for k, v in value.items())
+    return False
+
+
 def _domain_signal_entry(key: str, entry: Any) -> Any:
-    """One normalised entry of a key, or None when it names no subject."""
+    """One normalised entry of a key, or None when it names no subject or fails secret checks."""
+    if key == "service_cards" and _entry_has_secret(entry):
+        return None
     if key not in _DOMAIN_OBJECT_FIELDS:
         return _signal_text(entry) or None
     name_field, list_fields = _DOMAIN_OBJECT_FIELDS[key]

@@ -510,13 +510,19 @@ class KnowledgeWriteMixin:
         ).strip()
         doc_status = str(fm_parsed.get("status") or "").strip().lower()
         initial_state = doc_status if doc_status in {"archived", "superseded"} else "fresh"
-        self.db.upsert_knowledge_freshness(
-            rel,
-            freshness_tier=tier,
-            last_verified_at=last_verified,
-            valid_until=valid_until,
-            freshness_state=initial_state,
+        is_private_sensitive = (
+            str(fm_parsed.get("sensitivity") or "").strip().lower() == "private_sensitive"
+            or fm_parsed.get("contains_credentials") is True
+            or str(fm_parsed.get("contains_credentials") or "").strip().lower() in {"1", "true", "yes", "on"}
         )
+        if not is_private_sensitive:
+            self.db.upsert_knowledge_freshness(
+                rel,
+                freshness_tier=tier,
+                last_verified_at=last_verified,
+                valid_until=valid_until,
+                freshness_state=initial_state,
+            )
         return {
             "relative_path": rel,
             "absolute_path": str(target),

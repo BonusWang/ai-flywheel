@@ -1,0 +1,206 @@
+"""Tests for 3-tier preflight intent routing (fast / execution / deep) and noise gating."""
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+from ai_flywheel.config import FlywheelConfig
+from ai_flywheel.models import CreateRuleRequest, PreflightRequest
+from ai_flywheel.runtime import FlywheelRuntime
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _tiered_runtime(tmp_path: Path) -> FlywheelRuntime:
+    shutil.copytree(REPO_ROOT / "profile", tmp_path / "profile")
+    override = tmp_path / "override"
+    (override / "policies").mkdir(parents=True)
+    (override / "policies" / "anti_laziness.yaml").write_text(
+        """
+policy_id: "anti_laziness"
+version: "3.2.0"
+enabled: true
+fast:
+  enabled: true
+  tag: "[反偷懒·轻量]"
+  rules:
+    - "严守范围锁：标注留空/跳过的字段严禁探测；优先单脚本一次提取"
+baseline:
+  enabled: true
+  tag: "[反偷懒·基线]"
+  rules:
+    - "先读权威源与现有实现"
+    - "严格区分 real / test / static / unknown"
+execution:
+  enabled: true
+  tag: "[反偷懒·执行]"
+  trigger_keywords:
+    - "修改"
+    - "修复"
+    - "排查"
+    - "fix"
+    - "mcp"
+  rules:
+    - "改动前明确验收标准并以真实行为验真"
+deep:
+  enabled: true
+  tag: "[反偷懒·深审]"
+  trigger_keywords:
+    - "数据库写入"
+    - "回滚"
+    - "architecture"
+  rules:
+    - "高风险变更前核对授权与独立回滚路径"
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    skills_dir = tmp_path / "skills"
+    (skills_dir / "db-inspector").mkdir(parents=True)
+    (skills_dir / "db-inspector" / "SKILL.md").write_text(
+        "---\nname: db-inspector\ndescription: \"Run bounded readonly SQL queries via AI agent shell\"\n---\n# body\n",
+        encoding="utf-8",
+    )
+    (skills_dir / "wiki-writer").mkdir(parents=True)
+    (skills_dir / "wiki-writer" / "SKILL.md").write_text(
+        "---\nname: wiki-writer\ndescription: \"Controlled knowledge base write workflow for agent\"\n---\n# body\n",
+        encoding="utf-8",
+    )
+    kb = tmp_path / "kb"
+    (kb / "lessons").mkdir(parents=True)
+    (kb / "lessons" / "db-migration.md").write_text(
+        "---\ntitle: 数据库写入迁移与回滚检查\ndescription: 数据库写入边界与回滚规范\ntags:\n  - database\n  - rollback\n---\n# 数据库写入迁移与回滚检查\n\n涉及数据库写入与表结构迁移前必须核对回滚脚本。\n",
+        encoding="utf-8",
+    )
+
+    cfg = FlywheelConfig(base_dir=tmp_path)
+    cfg.profile.override_dir = str(override)
+    cfg.capabilities.skills_dirs = [str(skills_dir)]
+    cfg.knowledge_sink.root = str(kb)
+    cfg.knowledge_sink.wiki_gate_enabled = False
+    rt = FlywheelRuntime(cfg)
+    rt.knowledge.sync_fts_index()
+    return rt
+
+
+def test_tiered_mode_classification_and_ascii_word_boundaries(tmp_path: Path) -> None:
+    rt = _tiered_runtime(tmp_path)
+    # Plain read-only query / table export -> fast
+    assert rt.policies.determine_anti_laziness_mode("输出一个Excel清单，日志列留空，带服务名与副本数") == "fast"
+    # ASCII word-boundary guard: mcp_prefix / prefix must NOT trigger mcp / fix
+    assert rt.policies.determine_anti_laziness_mode("查一下 site.yaml 的 mcp_prefix 和 prefix 是什么") == "fast"
+    # Explicit action word -> execution
+    assert rt.policies.determine_anti_laziness_mode("修复登录接口超时问题") == "execution"
+    assert rt.policies.determine_anti_laziness_mode("please fix mcp timeout") == "execution"
+    # High-risk deep cue -> deep
+    assert rt.policies.determine_anti_laziness_mode("核对数据库写入边界并制定回滚方案") == "deep"
+    assert rt.policies.determine_anti_laziness_mode("review the architecture tradeoff") == "deep"
+
+
+def test_fast_tier_suppresses_speculative_skills_and_wiki_noise(tmp_path: Path) -> None:
+    rt = _tiered_runtime(tmp_path)
+    resp = rt.activation.preflight_activate(
+        PreflightRequest(
+            task="确认，开始执行。执行完毕后派独立agent进行验证复测验收",
+            project="demo",
+            client="codex",
+            session_id="sess-fast-1",
+        )
+    )
+    assert resp.anti_laziness_mode == "fast"
+    assert "[反偷懒·轻量]" in resp.compact_context
+    assert "[思考判断]" not in resp.compact_context
+    assert "[协作红线]" not in resp.compact_context
+    assert resp.suggested_skills == []
+    assert resp.knowledge_hits == []
+    assert "[推荐 Skill]" not in resp.compact_context
+    assert "[关联知识指针]" not in resp.compact_context
+
+
+def test_fast_tier_still_surfaces_explicit_skill_and_explicit_wiki_request(tmp_path: Path) -> None:
+    rt = _tiered_runtime(tmp_path)
+    resp = rt.activation.preflight_activate(
+        PreflightRequest(
+            task="用 db-inspector 查一下知识库里关于数据库写入回滚的记录",
+            project="demo",
+            client="codex",
+            session_id="sess-fast-explicit",
+        )
+    )
+    # "数据库写入" triggers deep; test an explicit skill in fast mode directly
+    resp_fast = rt.activation.preflight_activate(
+        PreflightRequest(
+            task="请按 db-inspector 说明看下表格列名",
+            project="demo",
+            client="codex",
+            session_id="sess-fast-skill",
+        )
+    )
+    assert resp_fast.anti_laziness_mode == "fast"
+    assert [s["name"] for s in resp_fast.suggested_skills] == ["db-inspector"]
+    assert resp.anti_laziness_mode == "deep"
+    assert "[反偷懒·深审]" in resp.compact_context
+    assert "[协作红线]" in resp.compact_context
+
+
+def test_continuation_upgrades_cleanly_and_never_downgrades_prefs(tmp_path: Path) -> None:
+    rt = _tiered_runtime(tmp_path)
+    # Turn 1: fast
+    t1 = rt.activation.preflight_activate(
+        PreflightRequest(task="导出一个服务清单表，日志留空", project="demo", client="codex", session_id="sess-up")
+    )
+    assert t1.anti_laziness_mode == "fast"
+    assert "[反偷懒·轻量]" in t1.compact_context
+    assert "[协作红线]" not in t1.compact_context
+
+    # Turn 2: short follow-up -> stays silent on policy/prefs/skills/wiki
+    t2 = rt.activation.preflight_activate(
+        PreflightRequest(task="不用采集日志，该列跳过", project="demo", client="codex", session_id="sess-up")
+    )
+    assert t2.anti_laziness_mode == "fast"
+    assert t2.compact_context == ""
+
+    # Turn 3: escalates to execution -> injects baseline + execution + full prefs (including redlines)
+    t3 = rt.activation.preflight_activate(
+        PreflightRequest(task="请排查并修改配置解析逻辑", project="demo", client="codex", session_id="sess-up")
+    )
+    assert t3.anti_laziness_mode == "execution"
+    assert "[反偷懒·基线]" in t3.compact_context
+    assert "[反偷懒·执行]" in t3.compact_context
+    assert "[协作红线]" in t3.compact_context
+
+    # Turn 4: escalates to deep -> injects only deep tier, does not repeat baseline/execution/prefs
+    t4 = rt.activation.preflight_activate(
+        PreflightRequest(task="核对数据库写入回滚方案", project="demo", client="codex", session_id="sess-up")
+    )
+    assert t4.anti_laziness_mode == "deep"
+    assert "[反偷懒·深审]" in t4.compact_context
+    assert "[反偷懒·基线]" not in t4.compact_context
+    assert "[反偷懒·执行]" not in t4.compact_context
+    assert "[协作红线]" not in t4.compact_context
+
+    # Turn 5: casual follow-up after deep -> must NOT downgrade-re-emit fast preferences
+    t5 = rt.activation.preflight_activate(
+        PreflightRequest(task="好的继续", project="demo", client="codex", session_id="sess-up")
+    )
+    assert t5.compact_context == ""
+
+
+def test_rule_bound_skill_still_surfaces_in_fast_mode(tmp_path: Path) -> None:
+    rt = _tiered_runtime(tmp_path)
+    rt.activation.register_rule(
+        CreateRuleRequest(
+            title="导出特殊报表前先查表头口径",
+            domain="reporting",
+            projects=["demo"],
+            triggers=["特殊报表"],
+            checklist=["核对页面表头"],
+            applicable_skills=["db-inspector"],
+        )
+    )
+    resp = rt.activation.preflight_activate(
+        PreflightRequest(task="帮我导出特殊报表清单", project="demo", client="codex", session_id="sess-rule")
+    )
+    assert resp.anti_laziness_mode == "fast"
+    assert len(resp.matched_rules) == 1
+    assert [s["name"] for s in resp.suggested_skills] == ["db-inspector"]

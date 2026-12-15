@@ -19,6 +19,12 @@ from ai_flywheel.plugins.wiki_schema.domain_pages import (
     is_single_table_name,
     merge_domain_increment,
 )
+from ai_flywheel.plugins.wiki_schema.practice_dedup import (
+    PRACTICE_CARD_TYPES,
+    build_fts_shortlist_terms,
+    build_practice_fingerprint,
+    check_practice_duplicate,
+)
 from ai_flywheel.plugins.wiki_schema.routing_models import (
     CREATE_TARGET_EXISTS,
     DOMAIN_INVENTORY_LIMIT,
@@ -123,6 +129,9 @@ def _declared_route(raw: Any) -> dict[str, str]:
     knowledge_kind = _clean_identifier(raw.get("knowledge_kind")).lower()
     if knowledge_kind:
         out["knowledge_kind"] = knowledge_kind
+    service_id = _clean_identifier(raw.get("service_id")).lower()
+    if service_id:
+        out["service_id"] = service_id
     return out
 
 
@@ -333,6 +342,7 @@ def evaluate_route(
     allow_renumber: bool = True,
     reserved_incident_names: set[str] | None = None,
     reserved_incident_sessions: set[str] | None = None,
+    reserved_practice_cards: list[dict[str, Any]] | None = None,
 ) -> RouteDecision:
     """Decide, without any model call, whether a knowledge document is written and where.
 
@@ -431,6 +441,62 @@ def evaluate_route(
                 source_sessions=source_sessions or [],
             )
 
+    def _with_practice_dedup(decision: RouteDecision) -> RouteDecision:
+        """Apply Proto C hybrid two-stage ingress guard on new practice cards."""
+        if not decision.routed or decision.domain or decision.passthrough:
+            return decision
+        if action != "create" or decision.page_type not in PRACTICE_CARD_TYPES:
+            return decision
+        proj_dir = decision.project_dir
+        if not proj_dir:
+            return decision
+        on_disk = context.list_practice_cards(proj_dir) if context.list_practice_cards is not None else []
+        in_batch = [
+            fp
+            for fp in (reserved_practice_cards or [])
+            if not fp.get("project_dir") or fp.get("project_dir") == proj_dir
+        ]
+        pool = [*on_disk, *in_batch]
+        if not pool:
+            return decision
+        cand_fp = build_practice_fingerprint(
+            path=rel,
+            title=title,
+            summary=summary,
+            content=content,
+            source_sessions=list(source_sessions or []),
+            scope="candidate",
+        )
+        shortlist: dict[str, tuple[int, float]] = {}
+        if context.search_practice_fts is not None and on_disk:
+            terms = build_fts_shortlist_terms(title, summary, content)
+            if terms:
+                prefix = f"{context.projects_root_rel}/{proj_dir}"
+                shortlist = context.search_practice_fts(
+                    terms,
+                    project_prefix=prefix,
+                    exclude_path=rel,
+                    limit=10,
+                )
+        block = check_practice_duplicate(cand_fp, pool, fts_shortlist=shortlist)
+        if block is None:
+            return decision
+        blocked = verdict(False, code=block["reason_code"], detail=block["detail"])
+        blocked.evidence = {
+            **blocked.evidence,
+            "dedupe_guard": {
+                "matched_target": block["matched_target"],
+                "matched_title": block["matched_title"],
+                "match_scope": block["match_scope"],
+                "shared_session_keys": block["shared_session_keys"],
+                "jaccard_4gram": block["jaccard_4gram"],
+                "containment_4gram": block["containment_4gram"],
+                "hybrid_score": block["hybrid_score"],
+                "shared_entities": block["shared_entities"],
+            },
+        }
+        return blocked
+
     # 1. A draft that already satisfies the schema at its own path: the path decides.
     if check is not None:
         if check.ok:
@@ -444,7 +510,9 @@ def evaluate_route(
             if not has_declaration:
                 if not allow_evidence_fallback:
                     return verdict(False, code="declaration_missing")
-                return verdict(True, source=ROUTE_PATH, page_type=check.page_type, project=path_project)
+                return _with_practice_dedup(
+                    verdict(True, source=ROUTE_PATH, page_type=check.page_type, project=path_project)
+                )
             state, declared_project_match = declared_project(declared["project"], candidates.projects)
             if state == "none":
                 return verdict(False, code="declared_none")
@@ -459,7 +527,9 @@ def evaluate_route(
             conflict = _declaration_conflict(path_project["dir_name"], workspace_hits, content_hits)
             if conflict:
                 return verdict(False, code=conflict[0], detail=conflict[1])
-            return verdict(True, source=ROUTE_DECLARED, page_type=check.page_type, project=path_project)
+            return _with_practice_dedup(
+                verdict(True, source=ROUTE_DECLARED, page_type=check.page_type, project=path_project)
+            )
 
     # 2. Nothing to route to.
     if not candidates.routable:
@@ -480,7 +550,9 @@ def evaluate_route(
         )
         if chosen is None:
             return verdict(False, code="no_evidence")
-        return verdict(True, source=ROUTE_EVIDENCE, page_type=candidates.fallback_page_types[0], project=chosen)
+        return _with_practice_dedup(
+            verdict(True, source=ROUTE_EVIDENCE, page_type=candidates.fallback_page_types[0], project=chosen)
+        )
 
     # 4. A declaration is validated, never corrected.
     if declared["page_type"] == INCIDENT_PAGE_TYPE:
@@ -510,7 +582,9 @@ def evaluate_route(
     conflict = _declaration_conflict(name, workspace_hits, content_hits)
     if conflict:
         return verdict(False, code=conflict[0], detail=conflict[1])
-    return verdict(True, source=ROUTE_DECLARED, page_type=declared["page_type"], project=declared_project_match)
+    return _with_practice_dedup(
+        verdict(True, source=ROUTE_DECLARED, page_type=declared["page_type"], project=declared_project_match)
+    )
 
 
 def _domain_path_parts(rel: str, projects_root_rel: str) -> tuple[str, str, str] | None:
@@ -929,16 +1003,19 @@ def _evaluate_deposit_route(
         "sensitive": bool(domain["sensitive"]) or declares_private_page(existing or content),
         "resolved_path": canonical_rel,
     }
-    if flags["sensitive"]:
-        # A configuration page records where a credential is kept, never the credential itself.
-        # Only what would enter the page is judged, and the trace names the shape, never the value.
-        shape = find_secret_shape(content, strict=True)
-        if shape:
-            return verdict(
-                False,
-                code="secret_leak_blocked",
-                detail=f"{SECRET_LEAK_BLOCKED}：{UNROUTED_REASON_TEXT['secret_leak_blocked']}（{shape}）",
-            )
+    # Strict secret guard on ALL domain pages (sensitive config pages, service cards,
+    # topology pages, algorithms, and DDL pages alike). Trace names only the shape, never the value.
+    shape = (
+        find_secret_shape(content, strict=True)
+        or find_secret_shape(title, strict=True)
+        or find_secret_shape(summary, strict=True)
+    )
+    if shape:
+        return verdict(
+            False,
+            code="secret_leak_blocked",
+            detail=f"{SECRET_LEAK_BLOCKED}：{UNROUTED_REASON_TEXT['secret_leak_blocked']}（{shape}）",
+        )
 
     def routed(**extra: Any) -> RouteDecision:
         decision = verdict(True, source=ROUTE_DECLARED if has_declaration else ROUTE_PATH, page_type=page_type, project=project)
@@ -1025,6 +1102,12 @@ def _evaluate_deposit_route(
     if template is None:
         missing_kind = not (declared_kind or _frontmatter_field(content, "knowledge_kind")) and "须声明 knowledge_kind" in problem
         return verdict(False, code="template_kind_missing" if missing_kind else "declaration_invalid", detail=problem)
+    type_cfg = _mapping(_mapping(_mapping(context.schema.get("content_contract")).get("page_types")).get(page_type))
+    resolved_service_id = (
+        declared.get("service_id")
+        or _frontmatter_field(content, "service_id").strip().lower()
+        or (stem.lower() if str(template.get("knowledge_kind") or "").strip().lower() == "service-card" else "")
+    )
     page, problems = build_domain_page(
         title=title,
         summary=summary,
@@ -1034,6 +1117,9 @@ def _evaluate_deposit_route(
         template=template,
         today=shanghai_today_ymd(),
         source_sessions=list(source_sessions or []),
+        service_id=resolved_service_id,
+        page_stem=stem,
+        conditional_required_fields=type_cfg.get("conditional_required_fields"),
     )
     gate_issues = [{"code": "DOMAIN_PAGE_BUILD", "message": note} for note in problems]
     if not gate_issues:

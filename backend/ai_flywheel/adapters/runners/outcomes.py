@@ -492,10 +492,17 @@ def _review_from_runner_output(
     # Optional in the review contract too: the things a session did that stand on their own
     # (a delivery, an incident, a decision, a domain fact). Absent means none was recorded.
     review["events"] = normalize_review_events(parsed.get("events"))
-    for finding in review["findings"]:
+    for idx, finding in enumerate(review["findings"]):
         if isinstance(finding, dict):
+            raw_finding = (
+                findings[idx]
+                if idx < len(findings) and isinstance(findings[idx], dict)
+                else finding
+            )
             # Optional in the review contract, present afterwards: a planner reads one shape.
-            finding["domain_signals"] = normalize_domain_signals(finding.get("domain_signals"))
+            # Pass raw domain_signals so strict secret checks (e.g. dropping leaky service_cards)
+            # inspect unmasked text before masking applies to remaining keys.
+            finding["domain_signals"] = normalize_domain_signals(raw_finding.get("domain_signals"))
     review["phase"] = phase
     review["sessions_reviewed"] = len(review["findings"])
     review["review_source"] = source

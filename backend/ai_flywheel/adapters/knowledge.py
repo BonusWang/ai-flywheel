@@ -73,7 +73,7 @@ class KnowledgeSinkAdapter(KnowledgeIndexMixin, KnowledgeWriteMixin):
     def __init__(self, cfg: FlywheelConfig, db: FlywheelDB) -> None:
         self.cfg = cfg
         self.db = db
-        self.wiki_gate = WikiGate(cfg)
+        self.wiki_gate = WikiGate(cfg, fts_shortlist_fn=db.search_knowledge_fts_shortlist)
 
     @property
     def root(self) -> Path:
@@ -126,8 +126,9 @@ class KnowledgeSinkAdapter(KnowledgeIndexMixin, KnowledgeWriteMixin):
         template = self.wiki_gate.domain_page_template(rel, existing)
         if template is None:
             raise KnowledgeWriteError(f"Target is not a project-domain page the Wiki contract declares: {rel}")
-        if self.wiki_gate.is_sensitive_page(rel, increment, existing_text=existing):
-            refuse_credential_shapes(increment, context=f"knowledge_doc:{rel}")
+        # Run strict credential guard on ALL domain increments (service cards, topology,
+        # algorithms, DDL, and configuration pages alike).
+        refuse_credential_shapes(increment, context=f"knowledge_doc:{rel}")
         merge = merge_domain_increment(
             existing,
             increment,

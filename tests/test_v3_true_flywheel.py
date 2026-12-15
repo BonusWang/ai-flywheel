@@ -598,7 +598,8 @@ content_contract:
 
 
 def test_skill_usage_only_counts_explicit_failed_not_partial_or_unverified(rt: FlywheelRuntime):
-    # 1 success + 3 partial + 1 unverified -> invoke=5, pass=1, fail=0, active
+    # 1 success + 3 partial + 1 unverified -> invoke=5, pass=1, fail=0; the Skill is
+    # observed only (no local source directory), so its health state is `external`.
     rt.receipts.record_outcome(
         RecordOutcomeRequest(
             session_key="codex:s-ok",
@@ -645,7 +646,7 @@ def test_skill_usage_only_counts_explicit_failed_not_partial_or_unverified(rt: F
     assert confirm["invoke_count"] == 5
     assert confirm["verified_pass_count"] == 1
     assert confirm["fail_count"] == 0
-    assert confirm["health_state"] == "active"
+    assert confirm["health_state"] == "external"
 
     broken = skills_by_name["broken-skill"]
     assert broken["invoke_count"] == 3
@@ -724,7 +725,8 @@ def test_startup_migration_repairs_legacy_partial_inflated_skill_failures_idempo
     assert by_name["legacy-partial-skill"]["invoke_count"] == 4
     assert by_name["legacy-partial-skill"]["verified_pass_count"] == 1
     assert by_name["legacy-partial-skill"]["fail_count"] == 0
-    assert by_name["legacy-partial-skill"]["health_state"] == "active"
+    # Observed from outcomes only, with no local source directory: `external`.
+    assert by_name["legacy-partial-skill"]["health_state"] == "external"
 
     assert by_name["truly-failing-skill"]["invoke_count"] == 4
     assert by_name["truly-failing-skill"]["verified_pass_count"] == 0
@@ -753,6 +755,6 @@ def test_startup_migration_repairs_legacy_partial_inflated_skill_failures_idempo
     assert repaired["invoke_count"] == 4
     assert repaired["verified_pass_count"] == 1
     assert repaired["fail_count"] == 0
-    assert repaired["health_state"] == "active"
+    assert repaired["health_state"] == "external"
     res2 = db3.reconcile_skill_usage_from_outcomes()
     assert res2["updated_skills"] == []

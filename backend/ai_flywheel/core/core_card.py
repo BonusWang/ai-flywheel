@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,25 @@ from ai_flywheel.storage.db import FlywheelDB
 
 MAX_LINES = 200
 MAX_BYTES = 24 * 1024
+#: Skill rows shown in the card: only ones actually invoked, best used first.
+MAX_CARD_SKILLS = 16
+#: Experience cards shown: renderable `.md` paths only, freshest ledger order kept.
+MAX_CARD_KNOWLEDGE = 18
+
+_DRIVE_LETTER_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _is_renderable_card_path(path: str) -> bool:
+    """Whether a ledger key is a knowledge document the card can show.
+
+    A ledger row can carry an absolute path or a non-Markdown file reported by an
+    older client; those are not cards, and rendering them would put a local path
+    into the card every agent inherits.
+    """
+    text = str(path or "").strip().replace("\\", "/")
+    if not text or not text.lower().endswith(".md"):
+        return False
+    return not (text.startswith("/") or _DRIVE_LETTER_RE.match(text))
 
 
 def core_card_path(cfg: FlywheelConfig) -> Path:
@@ -33,7 +53,9 @@ def render_core_card(db: FlywheelDB) -> str:
     open_dissents = db.get_open_dissents_by_targets([r.rule_id for r in active_rules[:25]])
     observations = db.list_mistake_observations(status="observing", limit=18)
     skills = db.list_skill_assets()
-    knowledge_metrics = db.get_knowledge_card_metrics(limit=25)
+    # Read a wider slice than the card shows: archived/superseded and malformed
+    # ledger rows are dropped below, and the card still gets its full allowance.
+    knowledge_metrics = db.get_knowledge_card_metrics(limit=60)
     freshness_map = db.get_knowledge_freshness_map()
 
     parked_header = f"、{parked_count} 条停放观察" if parked_count else ""
@@ -76,13 +98,25 @@ def render_core_card(db: FlywheelDB) -> str:
             lines.append(f"- [{badge} · {cnt}/3] `{obs['root_cause_key']}` {obs['title'][:34]} — {rc}")
 
     lines.extend(["", "## 3. 活跃 Skill 与实效账本"])
-    used_or_flywheel = [
-        s for s in skills
-        if int(s.get("invoke_count") or 0) > 0 or str(s.get("origin") or "").startswith("flywheel")
+    # Only Skills with real usage and a usable local source (or a failing one worth
+    # repairing). Zero-call flywheel/manual registrations are inventory, not guidance,
+    # and an external observed Skill has no local body to invoke: neither belongs here.
+    used_healthy = [
+        s
+        for s in skills
+        if int(s.get("invoke_count") or 0) > 0
+        and str(s.get("health_state") or "active") in {"active", "failing"}
     ]
-    shown_skills = (used_or_flywheel or skills)[:16]
+    used_healthy.sort(
+        key=lambda s: (
+            -int(s.get("invoke_count") or 0),
+            -int(s.get("verified_pass_count") or 0),
+            str(s.get("skill_name") or ""),
+        )
+    )
+    shown_skills = used_healthy[:MAX_CARD_SKILLS]
     if not shown_skills:
-        lines.append("- 暂无已登记 Skill。")
+        lines.append("- 暂无已实测调用的 Skill。")
     else:
         for s in shown_skills:
             inv = int(s.get("invoke_count") or 0)
@@ -95,12 +129,24 @@ def render_core_card(db: FlywheelDB) -> str:
             lines.append(f"- `{s['skill_name']}` (调用 {inv} / 成功回执 {ok} / 失败 {fail}{health}) — {desc}")
 
     lines.extend(["", "## 4. 关键经验卡与时效提醒"])
-    if not knowledge_metrics:
+    shown_cards: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    seen_paths: set[str] = set()
+    for km in knowledge_metrics:
+        path = str(km.get("doc_path") or "")
+        if not _is_renderable_card_path(path) or path in seen_paths:
+            continue
+        finfo = freshness_map.get(path) or km
+        if str(finfo.get("freshness_state") or "") in {"archived", "superseded"}:
+            continue
+        seen_paths.add(path)
+        shown_cards.append((km, finfo))
+        if len(shown_cards) >= MAX_CARD_KNOWLEDGE:
+            break
+    if not shown_cards:
         lines.append("- 暂无经验卡调用记录。")
     else:
-        for km in knowledge_metrics[:18]:
+        for km, finfo in shown_cards:
             path = km["doc_path"]
-            finfo = freshness_map.get(path) or km
             tier = finfo.get("freshness_tier") or "evolving"
             until = finfo.get("valid_until") or ""
             is_exp = bool(finfo.get("is_expired") or finfo.get("freshness_state") == "needs_recheck")

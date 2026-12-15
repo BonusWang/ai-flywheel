@@ -144,6 +144,25 @@ export const RULE_AUDIT_ACTION_LABELS: Record<string, string> = {
   graduate_to_code: '建议毕业进代码',
 }
 
+/** The Skill ledger's health states in plain Chinese (`untested` is the probe-only state). */
+export const SKILL_HEALTH_LABELS: Record<string, string> = {
+  active: '正常',
+  failing: '需检修',
+  stale: '闲置零调用',
+  external: '外部观测',
+  untested: '待实测',
+}
+
+/** Where a Skill row came from, across the ledger and the live probe. */
+export const SKILL_ORIGIN_LABELS: Record<string, string> = {
+  manual: '手动登记',
+  local_probed: '本地探测',
+  flywheel: '飞轮沉淀',
+  flywheel_created: '飞轮创建',
+  flywheel_updated: '飞轮更新',
+  observed: '外部观测',
+}
+
 /** Unified dissent status labels. */
 export const DISSENT_STATUS_LABELS: Record<string, string> = {
   open: '待处理',

@@ -317,9 +317,12 @@ def _build_p02_prompt(
         "verified and the pitfalls met (a full DDL is never needed); project_configs = configuration facts the session "
         "confirmed and a later session must remember (data source / instance and logical database mapping, connection "
         "constraints); architecture_flows = service or interaction chains verified; business_calibers = business "
-        "algorithms and statistical calibers settled or verified. Leave a domain the session did not touch empty ([]) "
+        "algorithms and statistical calibers settled or verified; service_cards = individual backend services or "
+        "modules whose service_id, repository, databases, dependencies or pitfalls were verified. Leave a domain the "
+        "session did not touch empty ([]) "
         "and never infer, generalise or pad it; omit the whole field when a finding has no such clue. NEVER write a "
-        "password, token or private key into project_configs, not even partly masked: name where it is kept instead.\n"
+        "password, token or private key into project_configs or service_cards, not even partly masked: name where it "
+        "is kept instead.\n"
         "STRUCTURED BRIEF: a session entry may carry \"structured_brief\" ahead of its \"text\". It is the client's own "
         "account of what the session established: the tables, configuration, root causes and decisions it made sure of. "
         "It is evidence the client submitted, not dialogue: read it first, weigh it against the dialogue, and quote "
@@ -342,7 +345,9 @@ def _build_p02_prompt(
         '"skill_route":{"hit":false,"action":"none|create|update","target_skill":"slug-or-empty","reason":"..."},'
         '"domain_signals":{"database_tables":[{"table":"table_name","verified_fields":["..."],"enums":["..."],'
         '"join_keys":["..."],"pitfalls":["..."]}],"project_configs":[{"topic":"config_topic","facts":["..."],'
-        '"pitfalls":["..."]}],"architecture_flows":["..."],"business_calibers":["..."]}}],'
+        '"pitfalls":["..."]}],"architecture_flows":["..."],"business_calibers":["..."],'
+        '"service_cards":[{"service_id":"service-slug","repo":["..."],"databases":["..."],'
+        '"depends_on":["..."],"pitfalls":["..."]}]}}],'
         '"events":[{"event_id":"ev-1","kind":"delivery|incident|decision|domain_fact","title":"简洁中文标题",'
         '"summary":"...","session_key":"..."}],'
         '"mistakes":[{"root_cause_key":"kebab-case-root-cause","severity_grade":"red_silent|yellow_caught",'
@@ -506,6 +511,20 @@ def _p03_events_text(events: list[Any], routing_candidates: RoutingCandidates | 
     )
 
 
+def _service_card_domain(routing_candidates: RoutingCandidates | None) -> dict[str, Any] | None:
+    """Return the deposit domain declaring a ``service-card`` template, if any."""
+    if not _domain_pages_offered(routing_candidates) or routing_candidates is None:
+        return None
+    deposit = routing_candidates.deposit_routing
+    if deposit is None:
+        return None
+    for domain in deposit.domains:
+        for tmpl in domain.get("templates") or []:
+            if str(tmpl.get("knowledge_kind") or "").strip().lower() == "service-card":
+                return domain
+    return None
+
+
 def _p03_deposit_text(
     routing_candidates: RoutingCandidates | None,
     *,
@@ -545,6 +564,17 @@ def _p03_deposit_text(
             'inside the item cap, plan one "knowledge_doc" per domain page that the findings\' "domain_signals" name, and '
             "only for a fact the session verified. Never plan a domain page from a guess.\n"
         )
+    service_card_rule = (
+        "5. service_cards, ONE SERVICE PER CARD: for each verified service in findings' \"service_cards\", "
+        "when the service_id is listed in that project's domain_inventory, action=\"update\" on that existing page; "
+        'otherwise action="create" named after service_id with "knowledge_kind": "service-card" and '
+        '"service_id": "<service_id>" inside "wiki_route". When a newly discovered service is missing from an '
+        "existing architecture/topology page in domain_inventory, plan an incremental update on that topology page "
+        "too (matching the target table's header columns). NEVER output passwords, tokens, DSNs or private keys in "
+        "service cards or topology updates (SECRET_LEAK_BLOCKED).\n"
+        if _service_card_domain(routing_candidates) is not None
+        else ""
+    )
     return (
         "PROJECT DOMAIN PAGES: this Wiki also files what a session VERIFIED about one project into that project's "
         'domain pages. "routing_candidates.deposit_routing" declares them (domains, triggers, target_path, page_types '
@@ -562,6 +592,7 @@ def _p03_deposit_text(
         'action="update". NEVER output a password, token or private key, not even partly masked: such an item is '
         "dropped before anyone sees it (SECRET_LEAK_BLOCKED). Name where the credential is kept instead.\n"
         "4. architecture_flows and business_calibers follow the same rule for the pages of their domain.\n"
+        f"{service_card_rule}"
         'EVERY domain "knowledge_doc" carries "wiki_route"={"page_type": <one page_types value of that domain>, '
         '"project": <one project, copied exactly>, "reason": "..."}; when that domain declares MULTIPLE templates '
         '(more than one "knowledge_kind" in routing_candidates.deposit_routing), action="create" MUST also include '

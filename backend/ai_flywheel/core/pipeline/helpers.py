@@ -340,6 +340,7 @@ def route_knowledge_doc(
     allow_renumber: bool = True,
     reserved_incident_names: set[str] | None = None,
     reserved_incident_sessions: set[str] | None = None,
+    reserved_practice_cards: list[dict[str, Any]] | None = None,
 ) -> RouteDecision:
     """Validate a knowledge document's routing declaration against the mounted Wiki contract.
 
@@ -372,6 +373,7 @@ def route_knowledge_doc(
         allow_renumber=allow_renumber,
         reserved_incident_names=reserved_incident_names,
         reserved_incident_sessions=reserved_incident_sessions,
+        reserved_practice_cards=reserved_practice_cards,
     )
 
 
@@ -414,13 +416,17 @@ def apply_route_decision(write: PlannedWrite, decision: RouteDecision) -> list[s
 
 
 def domain_signal_names(findings: Any) -> list[str]:
-    """The page names a review's ``domain_signals`` name: tables and configuration topics."""
+    """The page names a review's ``domain_signals`` name: tables, configuration topics and service cards."""
     names: list[str] = []
     for finding in findings if isinstance(findings, list) else []:
         signals = finding.get("domain_signals") if isinstance(finding, dict) else None
         if not isinstance(signals, dict):
             continue
-        for key, name in (("database_tables", "table"), ("project_configs", "topic")):
+        for key, name in (
+            ("database_tables", "table"),
+            ("project_configs", "topic"),
+            ("service_cards", "service_id"),
+        ):
             entries = signals.get(key)
             for entry in entries if isinstance(entries, list) else []:
                 value = str(entry.get(name) or "").strip() if isinstance(entry, dict) else ""
