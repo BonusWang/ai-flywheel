@@ -1,7 +1,8 @@
 """Queue lifecycle actions: withdraw, opt-out, manual actions, and MCP intents.
 
-Split out of :mod:`ai_flywheel.core.queue_service` so the maintainer-facing
-transitions and the read helpers stay separate from the ingress gates.
+Composed into :class:`~ai_flywheel.core.queue_service.DistillQueueService` as
+:class:`QueueLifecycleHandler` so the maintainer-facing transitions and read
+helpers stay separate from the ingress gates and explicitly typed.
 """
 from __future__ import annotations
 
@@ -12,15 +13,28 @@ from ai_flywheel.core.queue_compaction import (
     DISTILL_MODE_GOVERNANCE_ONLY,
     DISTILL_MODE_SKIPPED,
     HAND_DISTILLED_SKIP,
+    QueueContext,
     redact_hand_distilled_paths,
     render_structured_brief,
 )
+from ai_flywheel.core.queue_explicit import ExplicitIngressHandler
+from ai_flywheel.core.queue_hand_distilled import HandDistilledPolicy
 from ai_flywheel.models import DistillQueueItem, IngressChannel, QueueStatus
 from ai_flywheel.storage.fs_store import redact_text
 
 
-class QueueLifecycleMixin:
-    """Withdraw / opt-out / actions / intents, mixed into ``DistillQueueService``."""
+class QueueLifecycleHandler:
+    """Withdraw / opt-out / actions / intents collaborator, composed into ``DistillQueueService``."""
+
+    def __init__(
+        self,
+        ctx: QueueContext,
+        explicit: ExplicitIngressHandler,
+        hand_distilled: HandDistilledPolicy,
+    ) -> None:
+        self.ctx = ctx
+        self.explicit = explicit
+        self.hand_distilled = hand_distilled
 
     # ---------------- ingress 3: withdraw ----------------
 
@@ -36,10 +50,10 @@ class QueueLifecycleMixin:
         key = (session_key or "").strip()
         if not key:
             return []
-        with self._session_lock(key):
+        with self.ctx.session_lock(key):
             withdrawn: list[DistillQueueItem] = []
-            for item in self.db.list_session_queue_items(key, statuses=[QueueStatus.QUEUED]):
-                updated = self._transition(
+            for item in self.ctx.db.list_session_queue_items(key, statuses=[QueueStatus.QUEUED]):
+                updated = self.ctx.transition(
                     item,
                     QueueStatus.WITHDRAWN,
                     reason_code=reason_code,
@@ -63,15 +77,15 @@ class QueueLifecycleMixin:
         key = (session_key or "").strip()
         if not key:
             raise ValueError("session_key is required to opt out")
-        with self._session_lock(key):
-            session = self._ensure_session(key)
+        with self.ctx.session_lock(key):
+            session = self.ctx.ensure_session(key)
             detail = reason or "user opted out of distillation"
-            self.db.set_session_opt_out(key, True, detail)
+            self.ctx.db.set_session_opt_out(key, True, detail)
             items: list[DistillQueueItem] = []
-            for item in self.db.list_session_queue_items(
+            for item in self.ctx.db.list_session_queue_items(
                 key, statuses=[QueueStatus.QUEUED, QueueStatus.WITHDRAWN]
             ):
-                updated = self._transition(
+                updated = self.ctx.transition(
                     item,
                     QueueStatus.EXCLUDED,
                     reason_code="USER_OPT_OUT",
@@ -83,12 +97,12 @@ class QueueLifecycleMixin:
                     items.append(updated)
             visible = [
                 item
-                for item in self.db.list_session_queue_items(key)
+                for item in self.ctx.db.list_session_queue_items(key)
                 if item.exclude_reason_code == "USER_OPT_OUT"
             ]
             if not visible:
-                revision = self.db.get_latest_queue_revision(key) + 1
-                item = self._build_item(
+                revision = self.ctx.db.get_latest_queue_revision(key) + 1
+                item = self.ctx.build_item(
                     session,
                     revision=revision,
                     chunk={"chunk_text": "", "turn_start": 0, "turn_end": 0},
@@ -106,7 +120,7 @@ class QueueLifecycleMixin:
                     reason_detail=detail,
                 )
                 items.extend(
-                    self._insert_items(
+                    self.ctx.insert_items(
                         [item], actor=actor, reason_code="USER_OPT_OUT", summary="user opt-out"
                     )
                 )
@@ -117,7 +131,7 @@ class QueueLifecycleMixin:
                 "items": items,
             }
 
-    # ---------------- actions / re-triage / reconcile / bridge ----------------
+    # ---------------- actions ----------------
 
     def apply_item_action(
         self,
@@ -128,15 +142,15 @@ class QueueLifecycleMixin:
         actor: str = "portal",
     ) -> DistillQueueItem | None:
         """Apply one maintainer action to one queue item."""
-        item = self.db.get_queue_item(queue_id)
+        item = self.ctx.db.get_queue_item(queue_id)
         if item is None:
             return None
         normalized = str(action or "").strip().lower().replace("-", "_")
         if normalized in {"requeue", "retry"}:
-            session = self.db.get_session(item.session_key)
+            session = self.ctx.db.get_session(item.session_key)
             if session is not None and session.opt_out:
                 raise ValueError("session is opted out; clear the opt-out before requeueing")
-            return self._transition(
+            return self.ctx.transition(
                 item,
                 QueueStatus.QUEUED,
                 reason_code=reason or "MANUAL_REQUEUE",
@@ -150,7 +164,7 @@ class QueueLifecycleMixin:
             if not code or not re.fullmatch(r"[A-Z][A-Z0-9_]+", code):
                 detail = code
                 code = "MANUAL_EXCLUDE"
-            return self._transition(
+            return self.ctx.transition(
                 item,
                 QueueStatus.EXCLUDED,
                 reason_code=code,
@@ -159,7 +173,7 @@ class QueueLifecycleMixin:
                 summary="manual exclude",
             )
         if normalized == "withdraw":
-            return self._transition(
+            return self.ctx.transition(
                 item,
                 QueueStatus.WITHDRAWN,
                 reason_code=reason or "USER_WITHDRAW",
@@ -168,10 +182,10 @@ class QueueLifecycleMixin:
             )
         if normalized == "opt_out":
             self.on_opt_out(item.session_key, reason=reason, actor=actor)
-            return self.db.get_queue_item(queue_id)
+            return self.ctx.db.get_queue_item(queue_id)
         if normalized == "clear_opt_out":
-            self.db.set_session_opt_out(item.session_key, False, "")
-            self.db.append_audit_event(
+            self.ctx.db.set_session_opt_out(item.session_key, False, "")
+            self.ctx.db.append_audit_event(
                 entity_type="session",
                 entity_id=item.session_key,
                 event_type="opt_out_cleared",
@@ -179,7 +193,7 @@ class QueueLifecycleMixin:
                 summary="opt-out cleared",
                 reason_code="USER_OPT_OUT_CLEARED",
             )
-            return self.db.get_queue_item(queue_id)
+            return self.ctx.db.get_queue_item(queue_id)
         raise ValueError(f"unsupported queue action: {action}")
 
     # ---------------- read & intent helpers ----------------
@@ -195,10 +209,10 @@ class QueueLifecycleMixin:
         if isinstance(chunk_text, str) and chunk_text.strip():
             text = redact_text(chunk_text)
         else:
-            session = self.db.get_session(item.session_key)
+            session = self.ctx.db.get_session(item.session_key)
             if session is None:
                 return ""
-            text = self._session_text(session)
+            text = self.ctx.session_text(session)
         brief = render_structured_brief(payload.get("structured_brief")) if item.chunk_index <= 1 else ""
         return f"{text}\n\n{brief}" if brief else text
 
@@ -237,7 +251,7 @@ class QueueLifecycleMixin:
             if not resolved_key:
                 raise ValueError("session_key is required to hand_distilled")
             if governance_only:
-                items = self.on_explicit_enqueue(
+                items = self.explicit.on_explicit_enqueue(
                     client=client_name,
                     session_id=sid,
                     title=title,
@@ -254,7 +268,11 @@ class QueueLifecycleMixin:
                     distill_mode=DISTILL_MODE_GOVERNANCE_ONLY,
                     hand_distilled_paths=wiki_paths,
                 )
-                reported = self._item_paths(items[0]) if items else redact_hand_distilled_paths(wiki_paths)
+                reported = (
+                    self.hand_distilled.item_paths(items[0])
+                    if items
+                    else redact_hand_distilled_paths(wiki_paths)
+                )
                 return {
                     "status": "queued" if items else "unchanged",
                     "action": "hand_distilled",
@@ -262,9 +280,11 @@ class QueueLifecycleMixin:
                     "distill_mode": DISTILL_MODE_GOVERNANCE_ONLY,
                     "hand_distilled_paths": reported,
                     "queue_ids": [item.queue_id for item in items],
-                    "items": [self._item_brief(item) for item in items],
+                    "items": [self.ctx.item_brief(item) for item in items],
                 }
-            result = self.on_hand_distilled_skip(resolved_key, wiki_paths=wiki_paths, actor=actor)
+            result = self.hand_distilled.on_hand_distilled_skip(
+                resolved_key, wiki_paths=wiki_paths, actor=actor
+            )
             return {
                 "status": "excluded",
                 "action": "hand_distilled",
@@ -273,13 +293,13 @@ class QueueLifecycleMixin:
                 "reason_code": HAND_DISTILLED_SKIP,
                 "hand_distilled_paths": result["hand_distilled_paths"],
                 "queue_ids": [item.queue_id for item in result["items"]],
-                "items": [self._item_brief(item) for item in result["items"]],
+                "items": [self.ctx.item_brief(item) for item in result["items"]],
             }
 
         if normalized in {"enqueue", "queue", "ingest"}:
             if not sid:
                 raise ValueError("session_id or session_key is required to enqueue")
-            items = self.on_explicit_enqueue(
+            items = self.explicit.on_explicit_enqueue(
                 client=client_name,
                 session_id=sid,
                 title=title,
@@ -298,7 +318,7 @@ class QueueLifecycleMixin:
                 "action": "enqueue",
                 "session_key": f"{client_name}:{sid}",
                 "queue_ids": [item.queue_id for item in items],
-                "items": [self._item_brief(item) for item in items],
+                "items": [self.ctx.item_brief(item) for item in items],
             }
         if normalized in {"opt_out", "exclude"}:
             if not resolved_key:
@@ -310,7 +330,7 @@ class QueueLifecycleMixin:
                 "session_key": resolved_key,
                 "reason_code": "USER_OPT_OUT",
                 "queue_ids": [item.queue_id for item in result["items"]],
-                "items": [self._item_brief(item) for item in result["items"]],
+                "items": [self.ctx.item_brief(item) for item in result["items"]],
             }
         if normalized in {"withdraw", "cancel"}:
             if not resolved_key:
@@ -326,6 +346,6 @@ class QueueLifecycleMixin:
                 "action": "withdraw",
                 "session_key": resolved_key,
                 "queue_ids": [item.queue_id for item in items],
-                "items": [self._item_brief(item) for item in items],
+                "items": [self.ctx.item_brief(item) for item in items],
             }
         raise ValueError(f"unsupported session intent action: {action}")

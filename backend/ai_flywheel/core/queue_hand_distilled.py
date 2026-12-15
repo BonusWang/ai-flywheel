@@ -1,12 +1,13 @@
-"""Hand-distilled session declaration ledger for the distill queue.
+"""Hand-distilled session declaration policy for the distill queue.
 
-Extracted from :mod:`ai_flywheel.core.queue_service` to keep the ``hand_distilled``
-dual-track policy (``governance_only`` vs ``skipped``), path merging, and audit
-events cohesive and independently readable.
+Composed into :class:`~ai_flywheel.core.queue_service.DistillQueueService` as
+:class:`HandDistilledPolicy` to keep the ``hand_distilled`` dual-track policy
+(``governance_only`` vs ``skipped``), path merging, and audit events cohesive
+and explicitly typed.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from ai_flywheel.core.queue_compaction import (
     DISTILL_MODES,
@@ -15,14 +16,12 @@ from ai_flywheel.core.queue_compaction import (
     DISTILL_MODE_SKIPPED,
     HAND_DISTILLED_EVENT,
     HAND_DISTILLED_SKIP,
+    QueueContext,
     compute_content_hash,
     redact_hand_distilled_paths,
 )
 from ai_flywheel.core.time_utils import shanghai_now_iso
 from ai_flywheel.models import DistillQueueItem, IngressChannel, QueueStatus, SessionRecord
-
-if TYPE_CHECKING:
-    from ai_flywheel.storage.db import FlywheelDB
 
 
 def _declaration_meta(mode: str, paths: list[str], *, declared_at: str = "") -> dict[str, Any]:
@@ -37,31 +36,30 @@ def _declaration_meta(mode: str, paths: list[str], *, declared_at: str = "") -> 
     return meta
 
 
-class QueueHandDistilledMixin:
-    """Mixin on :class:`~ai_flywheel.core.queue_service.DistillQueueService`
-    owning ``hand_distilled`` declarations, path merging, and skip transitions.
-    """
+class HandDistilledPolicy:
+    """Explicit collaborator owning ``hand_distilled`` declarations, path merging, and skips."""
 
-    db: FlywheelDB
+    def __init__(self, ctx: QueueContext) -> None:
+        self.ctx = ctx
 
     @staticmethod
-    def _item_distill_mode(item: DistillQueueItem) -> str:
+    def item_distill_mode(item: DistillQueueItem) -> str:
         """The mode a queue item was enqueued under: ``full`` unless it declares another."""
         payload = item.payload if isinstance(item.payload, dict) else {}
         mode = str(payload.get("distill_mode") or "")
         return mode if mode in DISTILL_MODES else DISTILL_MODE_FULL
 
     @staticmethod
-    def _item_paths(item: DistillQueueItem) -> list[str]:
+    def item_paths(item: DistillQueueItem) -> list[str]:
         payload = item.payload if isinstance(item.payload, dict) else {}
         return [str(path) for path in payload.get("hand_distilled_paths") or []]
 
     def distill_mode_of(self, session: SessionRecord) -> str:
         """The distill mode a session is under right now (``full`` unless declared otherwise)."""
-        declared = self._hand_distilled_declaration(session.session_key, session)
+        declared = self.declaration_of(session.session_key, session)
         return declared["distill_mode"] if declared is not None else DISTILL_MODE_FULL
 
-    def _hand_distilled_declaration(
+    def declaration_of(
         self, session_key: str, session: SessionRecord | None = None
     ) -> dict[str, Any] | None:
         """The hand-distilled declaration a session is under, or ``None`` for a plain session.
@@ -74,7 +72,7 @@ class QueueHandDistilledMixin:
         meta = session.metadata if session is not None and isinstance(session.metadata, dict) else {}
         paths = [str(path) for path in meta.get("hand_distilled_paths") or [] if str(path).strip()]
         mode = ""
-        for item in self.db.list_session_queue_items(session_key):
+        for item in self.ctx.db.list_session_queue_items(session_key):
             payload = item.payload if isinstance(item.payload, dict) else {}
             item_mode = str(payload.get("distill_mode") or "")
             if item_mode in DISTILL_MODES:
@@ -92,7 +90,7 @@ class QueueHandDistilledMixin:
         return {"distill_mode": mode, "hand_distilled_paths": paths}
 
     @staticmethod
-    def _declaration_payload(
+    def declaration_payload(
         mode: str, paths: list[str], brief: dict[str, Any], text: str
     ) -> dict[str, Any]:
         """What a queue item carries beyond its chunk: its distill mode and evidence."""
@@ -106,7 +104,7 @@ class QueueHandDistilledMixin:
             extra["text_hash"] = compute_content_hash(text)
         return extra
 
-    def _audit_hand_distilled(
+    def audit_declaration(
         self,
         items: list[DistillQueueItem],
         *,
@@ -118,7 +116,7 @@ class QueueHandDistilledMixin:
     ) -> None:
         """One ``queue_item`` audit event per item a ``hand_distilled`` declaration touched."""
         for item in items:
-            self.db.append_audit_event(
+            self.ctx.db.append_audit_event(
                 entity_type="queue_item",
                 entity_id=item.queue_id,
                 event_type=HAND_DISTILLED_EVENT,
@@ -134,25 +132,25 @@ class QueueHandDistilledMixin:
                 reason_code=HAND_DISTILLED_SKIP if mode == DISTILL_MODE_SKIPPED else "",
             )
 
-    def _merge_declared_paths(
+    def merge_declared_paths(
         self, items: list[DistillQueueItem], paths: list[str], *, mode: str, actor: str
     ) -> list[DistillQueueItem]:
         """A repeated ``hand_distilled`` for a session whose newest revision already declares
         ``mode``: merge the paths reported since into those items, in place."""
         merged = list(paths)
         for item in items:
-            for path in self._item_paths(item):
+            for path in self.item_paths(item):
                 if path not in merged:
                     merged.append(path)
-        if all(sorted(self._item_paths(item)) == sorted(merged) for item in items):
+        if all(sorted(self.item_paths(item)) == sorted(merged) for item in items):
             return items
         refreshed: list[DistillQueueItem] = []
         for item in items:
-            updated = self.db.update_queue_item_metadata(
+            updated = self.ctx.db.update_queue_item_metadata(
                 item.queue_id, payload={**item.payload, "hand_distilled_paths": merged}
             )
             refreshed.append(updated or item)
-        self._audit_hand_distilled(
+        self.audit_declaration(
             refreshed,
             mode=mode,
             paths=merged,
@@ -164,7 +162,7 @@ class QueueHandDistilledMixin:
         )
         return refreshed
 
-    def _apply_hand_distilled_skip(
+    def apply_skip(
         self,
         session: SessionRecord,
         *,
@@ -188,8 +186,8 @@ class QueueHandDistilledMixin:
         """
         key = session.session_key
         touched: list[DistillQueueItem] = []
-        for item in self.db.list_session_queue_items(key, statuses=[QueueStatus.QUEUED]):
-            updated = self._transition(  # type: ignore[attr-defined]
+        for item in self.ctx.db.list_session_queue_items(key, statuses=[QueueStatus.QUEUED]):
+            updated = self.ctx.transition(
                 item,
                 QueueStatus.EXCLUDED,
                 reason_code=HAND_DISTILLED_SKIP,
@@ -199,7 +197,7 @@ class QueueHandDistilledMixin:
             )
             if updated is None:
                 continue
-            stamped = self.db.update_queue_item_metadata(
+            stamped = self.ctx.db.update_queue_item_metadata(
                 updated.queue_id,
                 payload={
                     **updated.payload,
@@ -209,11 +207,11 @@ class QueueHandDistilledMixin:
             )
             touched.append(stamped or updated)
 
-        history = self.db.list_session_queue_items(key)
+        history = self.ctx.db.list_session_queue_items(key)
         newest_revision = history[0].revision if history else 0
         visible = [item for item in history if item.revision == newest_revision]
-        if not visible or any(self._item_distill_mode(item) != DISTILL_MODE_SKIPPED for item in visible):
-            placeholder = self._build_item(  # type: ignore[attr-defined]
+        if not visible or any(self.item_distill_mode(item) != DISTILL_MODE_SKIPPED for item in visible):
+            placeholder = self.ctx.build_item(
                 session,
                 revision=newest_revision + 1,
                 chunk={"chunk_text": "", "turn_start": 0, "turn_end": 0},
@@ -235,18 +233,18 @@ class QueueHandDistilledMixin:
                     "hand_distilled_paths": list(paths),
                 },
             )
-            visible = self._insert_items(  # type: ignore[attr-defined]
+            visible = self.ctx.insert_items(
                 [placeholder],
                 actor=actor,
                 reason_code=HAND_DISTILLED_SKIP,
                 summary="hand_distilled skip",
             )
             touched.extend(visible)
-        visible = self._merge_declared_paths(
+        visible = self.merge_declared_paths(
             visible, paths, mode=DISTILL_MODE_SKIPPED, actor=actor
         )
         if touched:
-            self._audit_hand_distilled(
+            self.audit_declaration(
                 touched,
                 mode=DISTILL_MODE_SKIPPED,
                 paths=paths,
@@ -278,9 +276,9 @@ class QueueHandDistilledMixin:
         key = (session_key or "").strip()
         if not key:
             raise ValueError("session_key is required to hand_distilled")
-        with self._session_lock(key):  # type: ignore[attr-defined]
-            session = self._ensure_session(key)  # type: ignore[attr-defined]
-            declared = self._hand_distilled_declaration(key, session)
+        with self.ctx.session_lock(key):
+            session = self.ctx.ensure_session(key)
+            declared = self.declaration_of(key, session)
             declared_paths = declared["hand_distilled_paths"] if declared is not None else []
             # The documents of an earlier declaration are as hand-written as the new ones.
             paths = list(dict.fromkeys([*redact_hand_distilled_paths(wiki_paths), *declared_paths]))
@@ -291,8 +289,8 @@ class QueueHandDistilledMixin:
                     DISTILL_MODE_SKIPPED, paths, declared_at=str(meta.get("hand_distilled_at") or "")
                 ),
             }
-            session = self.db.upsert_session(session, preserve_existing_lifecycle=True)
-            return self._apply_hand_distilled_skip(
+            session = self.ctx.db.upsert_session(session, preserve_existing_lifecycle=True)
+            return self.apply_skip(
                 session,
                 paths=paths,
                 channel=IngressChannel.MCP_EXPLICIT,

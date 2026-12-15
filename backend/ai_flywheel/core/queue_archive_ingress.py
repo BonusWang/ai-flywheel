@@ -1,8 +1,9 @@
 """Archive ingress for the distill queue: quiet window, gates, triage, watermark.
 
-Split out of :mod:`ai_flywheel.core.queue_service` so the passive archive path —
-the Antigravity quiet window, the opt-out veto, the delta check, and the
-zero-write fastpath — stays readable on its own.
+Composed into :class:`~ai_flywheel.core.queue_service.DistillQueueService` as
+:class:`ArchiveIngressHandler` so the passive archive path — the Antigravity quiet
+window, the opt-out veto, the delta check, and the zero-write fastpath — stays
+readable and explicitly typed.
 """
 from __future__ import annotations
 
@@ -10,17 +11,19 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from ai_flywheel.adapters.transcripts import resolve_project_from_workspace
 from ai_flywheel.core.queue_compaction import (
     DISTILL_MODE_FULL,
     DISTILL_MODE_GOVERNANCE_ONLY,
     DISTILL_MODE_SKIPPED,
+    QUIET_WINDOW_ACTIVE,
+    QueueContext,
     _safe_mtime,
     compute_content_hash,
     prepare_queue_chunks,
     split_dialogue_turns,
 )
-from ai_flywheel.core.queue_hand_distilled import _declaration_meta
-from ai_flywheel.core.queue_reconcile import QUIET_WINDOW_ACTIVE
+from ai_flywheel.core.queue_hand_distilled import HandDistilledPolicy, _declaration_meta
 from ai_flywheel.core.triage import (
     _UUID_RE,
     derive_readable_title,
@@ -28,7 +31,6 @@ from ai_flywheel.core.triage import (
     has_explicit_opt_out,
     is_antigravity_client,
     map_triage_reason_code,
-    resolve_workspace_project,
     scan_quiet_window_seconds,
     transcript_is_active,
     triage_session,
@@ -45,10 +47,14 @@ from ai_flywheel.models import (
 logger = logging.getLogger("ai_flywheel.queue")
 
 
-class QueueArchiveIngressMixin:
-    """Archive enqueue (ingress 2), mixed into ``DistillQueueService``."""
+class ArchiveIngressHandler:
+    """Archive enqueue collaborator (ingress 2), composed into ``DistillQueueService``."""
 
-    def _transcript_is_being_written(
+    def __init__(self, ctx: QueueContext, hand_distilled: HandDistilledPolicy) -> None:
+        self.ctx = ctx
+        self.hand_distilled = hand_distilled
+
+    def transcript_is_being_written(
         self, path: Path | None, client: str, *, now_ts: float | None
     ) -> bool:
         """Whether ``path`` is an Antigravity transcript written too recently to archive.
@@ -58,10 +64,8 @@ class QueueArchiveIngressMixin:
         """
         if path is None or not is_antigravity_client(client):
             return False
-        quiet_seconds = scan_quiet_window_seconds(self.cfg)
+        quiet_seconds = scan_quiet_window_seconds(self.ctx.cfg)
         return transcript_is_active(_safe_mtime(path), quiet_seconds=quiet_seconds, now_ts=now_ts)
-
-    # ---------------- ingress 2: archive ----------------
 
     def on_archive(
         self,
@@ -123,7 +127,7 @@ class QueueArchiveIngressMixin:
             return {"action": "skipped", "reason_code": "MISSING_SESSION_ID", "items": []}
 
         # Gate 0: a transcript still being written is only half a conversation.
-        if self._transcript_is_being_written(t_path, client_name, now_ts=now_ts):
+        if self.transcript_is_being_written(t_path, client_name, now_ts=now_ts):
             logger.info(
                 "queue: transcript still being written, left for a later pass: %s:%s",
                 client_name,
@@ -132,7 +136,7 @@ class QueueArchiveIngressMixin:
             return {"action": "skipped", "reason_code": QUIET_WINDOW_ACTIVE, "items": []}
 
         skey = f"{client_name}:{sid}"
-        with self._session_lock(skey):
+        with self.ctx.session_lock(skey):
             return self._on_archive_locked(
                 skey=skey,
                 client_name=client_name,
@@ -172,7 +176,7 @@ class QueueArchiveIngressMixin:
         parent_session_key: str,
         is_subagent: bool,
     ) -> dict[str, Any]:
-        existing = self.db.get_session(skey)
+        existing = self.ctx.db.get_session(skey)
         existing_meta = dict(existing.metadata) if existing is not None and isinstance(existing.metadata, dict) else {}
         file_stat: tuple[str, int, int] | None = None
         stat_path_str = transcript_path or source_path or ""
@@ -201,7 +205,7 @@ class QueueArchiveIngressMixin:
             and existing_meta.get("archive_source_path") == file_stat[0]
             and existing_meta.get("archive_mtime_ns") == file_stat[1]
             and existing_meta.get("archive_size") == file_stat[2]
-            and self._is_unchanged(
+            and self.is_unchanged(
                 existing,
                 content_hash=existing.latest_content_hash,
                 total_turns=existing.latest_turn_count,
@@ -234,7 +238,7 @@ class QueueArchiveIngressMixin:
             merged_meta["archive_size"] = file_stat[2]
         # A hand-distilled declaration outlives the metadata it was first mirrored into:
         # a later registration replaces that metadata wholesale, the queue history does not.
-        declared = self._hand_distilled_declaration(skey, existing)
+        declared = self.hand_distilled.declaration_of(skey, existing)
         distill_mode = declared["distill_mode"] if declared is not None else DISTILL_MODE_FULL
         distill_paths = declared["hand_distilled_paths"] if declared is not None else []
         if declared is not None:
@@ -247,23 +251,21 @@ class QueueArchiveIngressMixin:
             )
 
         resolved_workspace = workspace or (existing.workspace if existing else "")
+        resolved_project = (
+            project
+            if project and project.strip().lower() not in {"", "generic"}
+            else resolve_project_from_workspace(
+                resolved_workspace,
+                self.ctx.cfg.sessions.triage.workspace_project_rules,
+                fallback=(existing.project if existing else "generic"),
+            )
+        )
         record = SessionRecord(
             session_key=skey,
             client=client_name,
             session_id=sid,
             title=resolved_title,
-            project=(
-                project
-                if project and project.strip().lower() not in {"", "generic"}
-                else (
-                    # The configured workspace→project mapping names the project of a
-                    # sub-repository workspace; the stored one is the last resort.
-                    resolve_workspace_project(
-                        resolved_workspace, self.cfg.sessions.triage.workspace_project_rules
-                    )
-                    or (existing.project if existing else "generic")
-                )
-            ),
+            project=resolved_project,
             workspace=resolved_workspace,
             transcript_path=transcript_path or (existing.transcript_path if existing else None),
             summary=summary if summary is not None else (existing.summary if existing else None),
@@ -273,15 +275,15 @@ class QueueArchiveIngressMixin:
             status=(existing.status if existing else SessionStatus.PENDING),
             metadata=merged_meta,
         )
-        session = self.db.upsert_session(record, preserve_existing_lifecycle=True)
+        session = self.ctx.db.upsert_session(record, preserve_existing_lifecycle=True)
 
-        text = self._session_text(session)
+        text = self.ctx.session_text(session)
         content_hash = compute_content_hash(text)
         total_turns = len(split_dialogue_turns(text))
 
         # Gate 1: an explicit opt-out (profile flag, tag, or in-text marker) vetoes.
         if session.opt_out or has_explicit_opt_out(text, tags=session.tags, metadata=session.metadata):
-            return self._exclude_for_opt_out(
+            return self.exclude_for_opt_out(
                 session,
                 content_hash=content_hash,
                 total_chars=len(text),
@@ -292,9 +294,9 @@ class QueueArchiveIngressMixin:
             )
 
         # Gate 2: no new content and no new turns -> do not manufacture inventory.
-        if self._is_unchanged(session, content_hash=content_hash, total_turns=total_turns):
+        if self.is_unchanged(session, content_hash=content_hash, total_turns=total_turns):
             if session.latest_content_hash != content_hash or session.latest_turn_count != total_turns:
-                self.db.update_session_watermark(
+                self.ctx.db.update_session_watermark(
                     skey, latest_content_hash=content_hash, latest_turn_count=total_turns
                 )
             return {"action": "unchanged", "reason_code": "", "items": []}
@@ -302,7 +304,7 @@ class QueueArchiveIngressMixin:
         # Gate 2b: the client hand-distilled this session and took it out. A passive
         # archive event never re-opens it, however much the conversation grew.
         if distill_mode == DISTILL_MODE_SKIPPED:
-            return self._apply_hand_distilled_skip(
+            return self.hand_distilled.apply_skip(
                 session,
                 paths=distill_paths,
                 channel=channel,
@@ -324,21 +326,21 @@ class QueueArchiveIngressMixin:
         else:
             open_retro = any(
                 retro.session_key == skey
-                for retro in self.db.list_retro_items(status=RetroStatus.OPEN.value, limit=200)
+                for retro in self.ctx.db.list_retro_items(status=RetroStatus.OPEN.value, limit=200)
             )
             triage = triage_session(
                 session,
                 text,
-                self.cfg.sessions.triage,
+                self.ctx.cfg.sessions.triage,
                 has_open_retro=open_retro,
             )
-        revision = self.db.get_latest_queue_revision(skey) + 1
-        superseded = self._supersede_queued_items(skey, actor=actor, before_revision=revision)
+        revision = self.ctx.db.get_latest_queue_revision(skey) + 1
+        superseded = self.ctx.supersede_queued_items(skey, actor=actor, before_revision=revision)
         if not triage["admit"]:
             reason_code = triage.get("reason_code") or map_triage_reason_code(
                 triage.get("reason", "")
             )
-            item = self._build_item(
+            item = self.ctx.build_item(
                 session,
                 revision=revision,
                 chunk={"chunk_text": "", "turn_start": 0, "turn_end": 0},
@@ -356,13 +358,13 @@ class QueueArchiveIngressMixin:
                 reason_detail=str(triage.get("reason") or ""),
                 source_path=source_path,
             )
-            saved = self._insert_items(
+            saved = self.ctx.insert_items(
                 [item],
                 actor=actor,
                 reason_code=reason_code,
                 summary=f"triage excluded: {triage.get('reason', '')}",
             )
-            self.db.update_session_watermark(
+            self.ctx.db.update_session_watermark(
                 skey, latest_content_hash=content_hash, latest_turn_count=total_turns
             )
             return {
@@ -379,9 +381,9 @@ class QueueArchiveIngressMixin:
             else 0
         )
         prepared = prepare_queue_chunks(
-            text, from_turn=from_turn, max_item_chars=self.max_item_chars
+            text, from_turn=from_turn, max_item_chars=self.ctx.max_item_chars
         )
-        items = self._build_chunk_items(
+        items = self.ctx.build_chunk_items(
             session,
             prepared,
             revision=revision,
@@ -394,15 +396,15 @@ class QueueArchiveIngressMixin:
             # an explicit enqueue resets it, so a continued conversation never writes
             # a second copy of what the client wrote by hand.
             payload_extra=(
-                self._declaration_payload(distill_mode, distill_paths, {}, text)
+                self.hand_distilled.declaration_payload(distill_mode, distill_paths, {}, text)
                 if distill_mode != DISTILL_MODE_FULL
                 else None
             ),
         )
-        saved = self._insert_items(
+        saved = self.ctx.insert_items(
             items, actor=actor, summary=f"archive enqueue via {channel.value}"
         )
-        self.db.update_session_watermark(
+        self.ctx.db.update_session_watermark(
             skey, latest_content_hash=content_hash, latest_turn_count=total_turns
         )
         return {
@@ -413,7 +415,7 @@ class QueueArchiveIngressMixin:
         }
 
     @staticmethod
-    def _item_represents(item: DistillQueueItem, content_hash: str) -> bool:
+    def item_represents(item: DistillQueueItem, content_hash: str) -> bool:
         """Whether a queue item was built from exactly this transcript.
 
         An item that carries a structured brief is fingerprinted over transcript and
@@ -426,13 +428,13 @@ class QueueArchiveIngressMixin:
         payload = item.payload if isinstance(item.payload, dict) else {}
         return bool(payload.get("text_hash")) and payload.get("text_hash") == content_hash
 
-    def _is_unchanged(
+    def is_unchanged(
         self, session: SessionRecord, *, content_hash: str, total_turns: int
     ) -> bool:
         """Whether this content is already represented in the queue history."""
         if content_hash == session.last_consumed_hash and total_turns <= session.last_consumed_turn:
             return True
-        items = self.db.list_session_queue_items(session.session_key)
+        items = self.ctx.db.list_session_queue_items(session.session_key)
         if not items:
             return False
         has_live_active = False
@@ -445,7 +447,7 @@ class QueueArchiveIngressMixin:
                 ):
                     return False
                 has_live_active = True
-                if self._item_represents(item, content_hash):
+                if self.item_represents(item, content_hash):
                     return True
         newest_revision = items[0].revision
         newest = [item for item in items if item.revision == newest_revision]
@@ -455,7 +457,7 @@ class QueueArchiveIngressMixin:
         if (
             newest
             and not newest_is_withdrawn
-            and all(self._item_represents(item, content_hash) for item in newest)
+            and all(self.item_represents(item, content_hash) for item in newest)
         ):
             if total_turns <= max(item.consumed_to_turn for item in newest):
                 return True
@@ -477,13 +479,13 @@ class QueueArchiveIngressMixin:
         for rev_items in by_revision.values():
             if (
                 len(rev_items) == rev_items[0].chunk_total
-                and all(self._item_represents(item, content_hash) for item in rev_items)
+                and all(self.item_represents(item, content_hash) for item in rev_items)
                 and total_turns <= max(item.consumed_to_turn for item in rev_items)
             ):
                 return True
         return False
 
-    def _exclude_for_opt_out(
+    def exclude_for_opt_out(
         self,
         session: SessionRecord,
         *,
@@ -498,10 +500,10 @@ class QueueArchiveIngressMixin:
         """Gate 1: the veto keeps queued work visible as ``excluded(USER_OPT_OUT)``."""
         skey = session.session_key
         if not session.opt_out:
-            self.db.set_session_opt_out(skey, True, reason_detail)
+            self.ctx.db.set_session_opt_out(skey, True, reason_detail)
         items: list[DistillQueueItem] = []
-        for item in self.db.list_session_queue_items(skey, statuses=[QueueStatus.QUEUED]):
-            updated = self._transition(
+        for item in self.ctx.db.list_session_queue_items(skey, statuses=[QueueStatus.QUEUED]):
+            updated = self.ctx.transition(
                 item,
                 QueueStatus.EXCLUDED,
                 reason_code="USER_OPT_OUT",
@@ -513,12 +515,12 @@ class QueueArchiveIngressMixin:
                 items.append(updated)
         visible = [
             item
-            for item in self.db.list_session_queue_items(skey)
+            for item in self.ctx.db.list_session_queue_items(skey)
             if item.exclude_reason_code == "USER_OPT_OUT"
         ]
         if not visible and not items:
-            revision = self.db.get_latest_queue_revision(skey) + 1
-            item = self._build_item(
+            revision = self.ctx.db.get_latest_queue_revision(skey) + 1
+            item = self.ctx.build_item(
                 session,
                 revision=revision,
                 chunk={"chunk_text": "", "turn_start": 0, "turn_end": 0},
@@ -537,7 +539,7 @@ class QueueArchiveIngressMixin:
                 source_path=source_path,
             )
             items.extend(
-                self._insert_items(
+                self.ctx.insert_items(
                     [item], actor=actor, reason_code="USER_OPT_OUT", summary="opt-out veto"
                 )
             )

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from ai_flywheel.adapters.transcripts import (
     is_antigravity_record,
     is_boilerplate_user_text,
     is_subagent_filename,
+    resolve_project_from_workspace,
     scan_quiet_window_seconds,
     strip_antigravity_wrappers,
     transcript_is_active,
@@ -181,34 +183,13 @@ def _match_any_pattern(text: str, patterns: list[str]) -> bool:
     return False
 
 
-def resolve_workspace_project(workspace: str, rules: list[dict[str, Any]] | None) -> str:
+def resolve_workspace_project(workspace: str, rules: Sequence[dict[str, Any]] | None) -> str:
     """The project a workspace path belongs to, per the configured mapping rules.
 
-    A rule is ``{"project": "<name>", "patterns": ["<path segment or substring>", ...]}``.
-    The workspace is normalized (``\\`` → ``/``, lower case) and every pattern is matched
-    as a whole path segment first, then as a substring. The first rule that matches wins,
-    so the order of the rules is the precedence. No match (or no rules) returns ``""``:
-    the caller keeps whatever project it already had — the last path segment, or
-    ``generic``.
+    Delegates to :func:`ai_flywheel.adapters.transcripts.resolve_project_from_workspace`
+    with ``fallback=""`` so callers can distinguish a rule miss from a fallback value.
     """
-    normalized = str(workspace or "").replace("\\", "/").lower()
-    if not normalized:
-        return ""
-    segments = [seg for seg in normalized.split("/") if seg]
-    for rule in rules or []:
-        if not isinstance(rule, dict):
-            continue
-        project = str(rule.get("project") or "").strip()
-        if not project:
-            continue
-        patterns = rule.get("patterns")
-        for raw in patterns if isinstance(patterns, list) else []:
-            pattern = str(raw or "").strip().replace("\\", "/").lower().strip("/")
-            if not pattern:
-                continue
-            if pattern in segments or pattern in normalized:
-                return project
-    return ""
+    return resolve_project_from_workspace(workspace, rules, fallback="")
 
 
 def count_effective_turns(text: str) -> int:

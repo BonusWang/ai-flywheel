@@ -9,6 +9,7 @@ import json
 import os
 import re
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -654,6 +655,52 @@ def extract_jsonl_workspace(path: Path, max_lines: int = 25) -> str:
 def is_subagent_filename(name: str, cfg: SessionTriageConfig) -> bool:
     lower = name.strip().lower()
     return any(lower.startswith(prefix.lower()) for prefix in cfg.exclude_filename_prefixes)
+
+
+def resolve_project_from_workspace(
+    workspace: str,
+    rules: Sequence[dict[str, Any]] | None = None,
+    *,
+    fallback: str = "generic",
+    use_basename_fallback: bool = False,
+) -> str:
+    """Resolve a project name from a workspace path using configured mapping rules.
+
+    A rule is ``{"project": "<name>", "patterns": ["<path segment or substring>", ...]}``.
+    The workspace is normalized (``\\`` -> ``/``, lower case) and every pattern is matched
+    as a whole path segment first, then as a substring. The first rule that matches wins,
+    so the order of the rules is the precedence.
+
+    When no rule matches:
+    - if ``use_basename_fallback`` is True and ``workspace`` has a non-drive final path
+      segment (e.g. hook payloads), that segment is returned;
+    - otherwise ``fallback`` is returned (default ``"generic"``; pass ``""`` when a
+      caller wants to distinguish an explicit rule miss).
+    """
+    raw = str(workspace or "").strip()
+    normalized = raw.replace("\\", "/").lower()
+    if normalized:
+        segments = [seg for seg in normalized.split("/") if seg]
+        for rule in rules or ():
+            if not isinstance(rule, dict):
+                continue
+            project = str(rule.get("project") or "").strip()
+            if not project:
+                continue
+            patterns = rule.get("patterns")
+            for pat_raw in patterns if isinstance(patterns, list) else ():
+                pattern = str(pat_raw or "").strip().replace("\\", "/").lower().strip("/")
+                if not pattern:
+                    continue
+                if pattern in segments or pattern in normalized:
+                    return project
+        if use_basename_fallback:
+            raw_segments = [
+                seg for seg in raw.replace("\\", "/").split("/") if seg and not seg.endswith(":")
+            ]
+            if raw_segments:
+                return raw_segments[-1]
+    return fallback
 
 
 is_boilerplate_user_text = _is_boilerplate_user_text

@@ -15,13 +15,14 @@ from typing import Any
 import yaml
 
 from ai_flywheel.adapters.knowledge_types import KnowledgeWriteError
+from ai_flywheel.core.markdown_utils import split_frontmatter
+from ai_flywheel.core.privacy import is_sensitive_frontmatter
+from ai_flywheel.core.time_utils import compute_valid_until, shanghai_today_ymd
 from ai_flywheel.plugins.wiki_schema import (
     FORBIDDEN_PATH_SEGMENTS,
     SCHEMA_FILE_NAME,
     WikiGateError,
-    split_frontmatter,
 )
-from ai_flywheel.core.time_utils import compute_valid_until, shanghai_today_ymd
 from ai_flywheel.storage.db import build_knowledge_search_text
 from ai_flywheel.storage.fs_store import file_sha256
 
@@ -33,17 +34,6 @@ EXCLUDED_STATUSES = {"archived", "deprecated", "retired", "snapshot", "placehold
 # A document, or a freshness-ledger row, in one of these states is out of the default search
 # surface until the document is verified again later than the row says.
 RETIRED_DOC_STATUSES = frozenset({"archived", "superseded"})
-
-
-def _is_private_sensitive_fm(fm: dict[str, Any]) -> bool:
-    """Whether frontmatter marks a page as private-sensitive or credential-bearing."""
-    sensitivity = str(fm.get("sensitivity") or "").strip().lower()
-    if sensitivity == "private_sensitive":
-        return True
-    raw_creds = fm.get("contains_credentials")
-    if raw_creds is True:
-        return True
-    return str(raw_creds or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 class KnowledgeIndexMixin:
@@ -140,7 +130,7 @@ class KnowledgeIndexMixin:
         page_type = str(fm.get("type") or "").strip()
         if page_type == "redirect":
             return None
-        if _is_private_sensitive_fm(fm):
+        if is_sensitive_frontmatter(fm):
             return None
         return {"frontmatter": fm, "body": body, "page_type": page_type}
 
@@ -199,7 +189,7 @@ class KnowledgeIndexMixin:
                 return None
         else:
             parsed = self._parse_page_lenient(text)
-            if _is_private_sensitive_fm(parsed["frontmatter"]):
+            if is_sensitive_frontmatter(parsed["frontmatter"]):
                 return None
         fm = parsed["frontmatter"]
         body = parsed["body"]
@@ -341,7 +331,7 @@ class KnowledgeIndexMixin:
         except OSError:
             return False, None
         fm = self._parse_page_lenient(text).get("frontmatter") or {}
-        if _is_private_sensitive_fm(fm):
+        if is_sensitive_frontmatter(fm):
             return True, None
         doc_status = str(fm.get("status") or "").strip().lower()
         if doc_status not in RETIRED_DOC_STATUSES:

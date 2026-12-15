@@ -22,12 +22,14 @@ __all__ = [
     "MAX_BRIEF_DEPTH",
     "MAX_BRIEF_ITEMS",
     "MAX_BRIEF_VALUE_CHARS",
+    "PRIVATE_SENSITIVITY",
     "SECRET_PATTERNS",
     "SecretLeakError",
     "SecretPattern",
     "compute_valid_until",
     "find_secret_shape",
     "has_private_tags",
+    "is_sensitive_frontmatter",
     "key_names_credential",
     "mask_credential_shapes",
     "redact_secrets",
@@ -40,6 +42,24 @@ __all__ = [
 ]
 
 _PRIVATE_TAG_RE = re.compile(r"<private>.*?</private>", re.DOTALL | re.IGNORECASE)
+
+#: Frontmatter sensitivity value marking a page as private-sensitive.
+PRIVATE_SENSITIVITY = "private_sensitive"
+_TRUTHY_CREDENTIAL_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def is_sensitive_frontmatter(fm: dict[str, Any] | None) -> bool:
+    """Whether parsed YAML frontmatter marks a page as private-sensitive or credential-bearing."""
+    if not isinstance(fm, dict):
+        return False
+    if str(fm.get("sensitivity") or "").strip().lower() == PRIVATE_SENSITIVITY:
+        return True
+    raw_creds = fm.get("contains_credentials")
+    if raw_creds is True:
+        return True
+    if raw_creds is False or raw_creds is None:
+        return False
+    return str(raw_creds).strip().lower() in _TRUTHY_CREDENTIAL_VALUES
 
 
 @dataclass(frozen=True)

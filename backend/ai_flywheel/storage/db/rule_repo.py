@@ -101,6 +101,41 @@ def _same_counter_claim(left: str, right: str) -> bool:
     return bool(left) and left == right
 
 
+def row_to_rule(row: sqlite3.Row) -> RuleRecord:
+    """Pure converter from one SQLite ``rules`` row into a :class:`RuleRecord`."""
+    keys = set(row.keys())
+    return RuleRecord(
+        rule_id=row["rule_id"],
+        title=row["title"],
+        domain=row["domain"],
+        projects=json.loads(row["projects_json"]),
+        triggers=json.loads(row["triggers_json"]),
+        checklist=json.loads(row["checklist_json"]),
+        forbidden_routes=json.loads(row["forbidden_routes_json"]),
+        applicable_skills=json.loads(row["applicable_skills_json"]),
+        source_pointers=json.loads(row["source_pointers_json"]),
+        status=RuleStatus(row["status"]),
+        version=row["version"],
+        origin_session_key=row["origin_session_key"],
+        hit_count=row["hit_count"],
+        natural_pass_count=row["natural_pass_count"],
+        recurrence_count=row["recurrence_count"],
+        revalidation_history=json.loads(row["revalidation_history_json"]),
+        last_hit_at=row["last_hit_at"] if "last_hit_at" in keys else None,
+        dormant_at=row["dormant_at"] if "dormant_at" in keys else None,
+        root_cause_key=row["root_cause_key"] if "root_cause_key" in keys else None,
+        supersedes_rule_id=row["supersedes_rule_id"] if "supersedes_rule_id" in keys else None,
+        effective_from=row["effective_from"] if "effective_from" in keys else None,
+        effective_to=row["effective_to"] if "effective_to" in keys else None,
+        why=str(row["why"] or "") if "why" in keys else "",
+        sunset_condition=str(row["sunset_condition"] or "") if "sunset_condition" in keys else "",
+        apply_when=str(row["apply_when"] or "") if "apply_when" in keys else "",
+        parked_at=row["parked_at"] if "parked_at" in keys else None,
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
 class RuleRepoMixin:
     """Rules, the mistake observation pool and dissent records."""
 
@@ -182,37 +217,7 @@ class RuleRepoMixin:
         return self.get_rule(rule.rule_id)  # type: ignore[return-value]
 
     def _row_to_rule(self, row: sqlite3.Row) -> RuleRecord:
-        keys = set(row.keys())
-        return RuleRecord(
-            rule_id=row["rule_id"],
-            title=row["title"],
-            domain=row["domain"],
-            projects=json.loads(row["projects_json"]),
-            triggers=json.loads(row["triggers_json"]),
-            checklist=json.loads(row["checklist_json"]),
-            forbidden_routes=json.loads(row["forbidden_routes_json"]),
-            applicable_skills=json.loads(row["applicable_skills_json"]),
-            source_pointers=json.loads(row["source_pointers_json"]),
-            status=RuleStatus(row["status"]),
-            version=row["version"],
-            origin_session_key=row["origin_session_key"],
-            hit_count=row["hit_count"],
-            natural_pass_count=row["natural_pass_count"],
-            recurrence_count=row["recurrence_count"],
-            revalidation_history=json.loads(row["revalidation_history_json"]),
-            last_hit_at=row["last_hit_at"] if "last_hit_at" in keys else None,
-            dormant_at=row["dormant_at"] if "dormant_at" in keys else None,
-            root_cause_key=row["root_cause_key"] if "root_cause_key" in keys else None,
-            supersedes_rule_id=row["supersedes_rule_id"] if "supersedes_rule_id" in keys else None,
-            effective_from=row["effective_from"] if "effective_from" in keys else None,
-            effective_to=row["effective_to"] if "effective_to" in keys else None,
-            why=str(row["why"] or "") if "why" in keys else "",
-            sunset_condition=str(row["sunset_condition"] or "") if "sunset_condition" in keys else "",
-            apply_when=str(row["apply_when"] or "") if "apply_when" in keys else "",
-            parked_at=row["parked_at"] if "parked_at" in keys else None,
-            created_at=row["created_at"],
-            updated_at=row["updated_at"],
-        )
+        return row_to_rule(row)
 
     def get_rule(self, rule_id: str) -> RuleRecord | None:
         with self.connect() as conn:

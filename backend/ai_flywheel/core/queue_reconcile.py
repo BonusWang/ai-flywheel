@@ -1,8 +1,9 @@
 """Queue reconciliation, re-triage sweep, and legacy pending-session bridging.
 
-Separated from :mod:`ai_flywheel.core.queue_service` so batch maintenance flows
-(Codex strict-archive sync, re-triage sweeps, and grown-transcript bridging)
-evolve independently of real-time ingress transitions.
+Composed into :class:`~ai_flywheel.core.queue_service.DistillQueueService` as
+:class:`QueueReconciler` so batch maintenance flows (Codex strict-archive sync,
+re-triage sweeps, and grown-transcript bridging) evolve independently of
+real-time ingress transitions with explicit typed dependencies.
 """
 from __future__ import annotations
 
@@ -11,33 +12,33 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ai_flywheel.core.queue_archive_ingress import ArchiveIngressHandler
 from ai_flywheel.core.queue_compaction import (
     DISTILL_MODE_GOVERNANCE_ONLY,
     DISTILL_MODE_SKIPPED,
     HAND_DISTILLED_SKIP,
+    QUIET_WINDOW_ACTIVE,
+    QueueContext,
     _path_is_within,
     _safe_mtime,
     _scan_source_fields,
 )
+from ai_flywheel.core.queue_explicit import ExplicitIngressHandler
+from ai_flywheel.core.queue_hand_distilled import HandDistilledPolicy
+from ai_flywheel.core.queue_lifecycle import QueueLifecycleHandler
 from ai_flywheel.core.triage import (
     _UUID_RE,
     _is_explicit_submission,
     derive_readable_title,
     extract_jsonl_metadata,
-    has_explicit_opt_out,
-    is_antigravity_client,
     map_triage_reason_code,
-    scan_quiet_window_seconds,
-    transcript_is_active,
     triage_session,
 )
 from ai_flywheel.models import (
-    DistillQueueItem,
     IngressChannel,
     QueueStatus,
     RetroStatus,
     SessionRecord,
-    SessionStatus,
 )
 
 logger = logging.getLogger("ai_flywheel.queue")
@@ -57,12 +58,23 @@ RE_TRIAGE_SKIP_REASON_CODES = frozenset(
 MAX_OPENING_CHARS = 24000
 _OPENING_USER_TURN_RE = re.compile(r"^\[(?:user|human)\]", re.IGNORECASE | re.MULTILINE)
 
-#: Why a passive pass archived nothing: the transcript was still being written.
-QUIET_WINDOW_ACTIVE = "QUIET_WINDOW_ACTIVE"
 
+class QueueReconciler:
+    """Batch reconciliation, re-triage, and pending-session bridging collaborator."""
 
-class QueueReconcileMixin:
-    """Batch reconciliation, re-triage, and pending-session bridging mixed into DistillQueueService."""
+    def __init__(
+        self,
+        ctx: QueueContext,
+        explicit: ExplicitIngressHandler,
+        archive: ArchiveIngressHandler,
+        lifecycle: QueueLifecycleHandler,
+        hand_distilled: HandDistilledPolicy,
+    ) -> None:
+        self.ctx = ctx
+        self.explicit = explicit
+        self.archive = archive
+        self.lifecycle = lifecycle
+        self.hand_distilled = hand_distilled
 
     def re_triage_queue(
         self, *, dry_run: bool = True, actor: str = "portal"
@@ -74,12 +86,12 @@ class QueueReconcileMixin:
         as EXCLUDED (SUPERSEDED), and applies state transitions.
         """
         candidates = [
-            *self.db.list_queue_items(status=QueueStatus.QUEUED, limit=1000),
-            *self.db.list_queue_items(status=QueueStatus.EXCLUDED, limit=1000),
+            *self.ctx.db.list_queue_items(status=QueueStatus.QUEUED, limit=1000),
+            *self.ctx.db.list_queue_items(status=QueueStatus.EXCLUDED, limit=1000),
         ]
         open_retro_keys = {
             retro.session_key
-            for retro in self.db.list_retro_items(status=RetroStatus.OPEN.value, limit=200)
+            for retro in self.ctx.db.list_retro_items(status=RetroStatus.OPEN.value, limit=200)
         }
         changes: list[dict[str, Any]] = []
         metadata_refresh_count = 0
@@ -94,14 +106,14 @@ class QueueReconcileMixin:
                 and item.exclude_reason_code in RE_TRIAGE_SKIP_REASON_CODES
             ):
                 continue
-            session = self.db.get_session(item.session_key)
+            session = self.ctx.db.get_session(item.session_key)
             if session is None or session.opt_out:
                 continue
 
             # A hand-distilled declaration is a user decision, not a triage verdict: the
             # noise rules never drop a governance-only item, and a session the client took
             # out by hand is never queued again.
-            item_mode = self._item_distill_mode(item)
+            item_mode = self.hand_distilled.item_distill_mode(item)
             if item.status is QueueStatus.QUEUED:
                 if item_mode == DISTILL_MODE_GOVERNANCE_ONLY:
                     continue
@@ -119,7 +131,7 @@ class QueueReconcileMixin:
                         }
                     )
                     if not dry_run:
-                        self._transition(
+                        self.ctx.transition(
                             item,
                             QueueStatus.EXCLUDED,
                             reason_code=HAND_DISTILLED_SKIP,
@@ -151,7 +163,7 @@ class QueueReconcileMixin:
             parent_key = f"{item.client}:{parent_sid}" if parent_sid else (item.parent_session_key or "")
             is_sub = bool(meta.get("is_subagent") or item.is_subagent or parent_key)
             ws = meta.get("workspace") or item.workspace
-            item_text = self.load_queue_item_text(item)
+            item_text = self.lifecycle.load_queue_item_text(item)
             # A write dispatch is recognised by how the session opens and whether anything
             # follows the instruction — never by one compacted chunk of it.
             opening_text = self._session_opening_text(session, openings)
@@ -181,7 +193,7 @@ class QueueReconcileMixin:
                         payload["parent_session_key"] = parent_key
                     if is_sub:
                         payload["is_subagent"] = True
-                    self.db.update_queue_item_metadata(
+                    self.ctx.db.update_queue_item_metadata(
                         item.queue_id,
                         title=new_title or None,
                         workspace=ws or None,
@@ -211,13 +223,13 @@ class QueueReconcileMixin:
                         sess_changed = True
                     if sess_changed:
                         session.metadata = sess_meta
-                        self.db.upsert_session(session)
+                        self.ctx.db.upsert_session(session)
 
             # Check if this queued item is superseded by a canonical queue item
             if item.status is QueueStatus.QUEUED and item.session_key != canonical_key:
                 active_canonical = [
                     ci
-                    for ci in self.db.list_session_queue_items(canonical_key)
+                    for ci in self.ctx.db.list_session_queue_items(canonical_key)
                     if ci.status in {QueueStatus.QUEUED, QueueStatus.PROCESSING, QueueStatus.PROCESSED}
                 ]
                 if active_canonical:
@@ -232,7 +244,7 @@ class QueueReconcileMixin:
                         }
                     )
                     if not dry_run:
-                        self._transition(
+                        self.ctx.transition(
                             item,
                             QueueStatus.EXCLUDED,
                             reason_code="SUPERSEDED",
@@ -250,7 +262,7 @@ class QueueReconcileMixin:
             result = triage_session(
                 session_for_triage,
                 item_text,
-                self.cfg.sessions.triage,
+                self.ctx.cfg.sessions.triage,
                 has_open_retro=item.session_key in open_retro_keys,
                 opening_text=opening_text,
             )
@@ -263,7 +275,7 @@ class QueueReconcileMixin:
                 result = triage_session(
                     session_for_triage,
                     item_text,
-                    self.cfg.sessions.triage,
+                    self.ctx.cfg.sessions.triage,
                     has_open_retro=item.session_key in open_retro_keys,
                     opening_text=self._session_full_text(session, full_texts),
                 )
@@ -279,7 +291,7 @@ class QueueReconcileMixin:
                     }
                 )
                 if not dry_run:
-                    self._transition(
+                    self.ctx.transition(
                         item,
                         QueueStatus.QUEUED,
                         reason_code="RE_TRIAGE_ADMIT",
@@ -302,7 +314,7 @@ class QueueReconcileMixin:
                     }
                 )
                 if not dry_run:
-                    self._transition(
+                    self.ctx.transition(
                         item,
                         QueueStatus.EXCLUDED,
                         reason_code=reason_code,
@@ -322,7 +334,7 @@ class QueueReconcileMixin:
             "metadata_refresh_count": metadata_refresh_count,
             "would_exclude": would_exclude,
             "would_admit": would_admit,
-            "summary": self.db.summarize_queue(),
+            "summary": self.ctx.db.summarize_queue(),
         }
 
     def reconcile_codex_archives(self) -> dict[str, Any]:
@@ -343,12 +355,12 @@ class QueueReconcileMixin:
             "skipped_active": 0,
             "errors": [],
         }
-        sources = self.cfg.sessions.codex_archive_sources
+        sources = self.ctx.cfg.sessions.codex_archive_sources
         if not sources:
             return report
         for src in sources:
             src_client, src_path, src_glob = _scan_source_fields(src)
-            root = self.cfg.resolve_path(src_path)
+            root = self.ctx.cfg.resolve_path(src_path)
             source_report: dict[str, Any] = {
                 "client": src_client,
                 "path": src_path,
@@ -366,7 +378,7 @@ class QueueReconcileMixin:
             # First withdraw queued archive items whose source file disappeared under
             # this root so a surviving sibling file (or re-archived file) can be
             # cleanly re-enqueued during the same pass.
-            for item in self.db.list_queue_items(
+            for item in self.ctx.db.list_queue_items(
                 status=QueueStatus.QUEUED,
                 ingress_channel=IngressChannel.CODEX_ARCHIVE,
                 client=src_client,
@@ -378,7 +390,7 @@ class QueueReconcileMixin:
                     continue
                 if Path(item.source_path).exists():
                     continue
-                removed = self.on_withdraw(
+                removed = self.lifecycle.on_withdraw(
                     item.session_key,
                     reason_code="CODEX_UNARCHIVED",
                     detail=str(item.source_path),
@@ -437,7 +449,7 @@ class QueueReconcileMixin:
                     )
                     parent_sid = meta.get("parent_session_id", "")
                     parent_skey = f"{src_client}:{parent_sid}" if parent_sid else ""
-                    result = self.on_archive(
+                    result = self.archive.on_archive(
                         src_client,
                         canonical_id,
                         title=title,
@@ -485,11 +497,11 @@ class QueueReconcileMixin:
         It also archives what grew: see ``_bridge_grown_transcripts``.
         """
         created = self._bridge_grown_transcripts(actor=actor)
-        for session in self.db.list_pending_sessions_prioritized(limit=max(1, int(limit))):
-            if self.db.get_latest_queue_revision(session.session_key) > 0:
+        for session in self.ctx.db.list_pending_sessions_prioritized(limit=max(1, int(limit))):
+            if self.ctx.db.get_latest_queue_revision(session.session_key) > 0:
                 continue
             if _is_explicit_submission(session):
-                items = self.on_explicit_enqueue(
+                items = self.explicit.on_explicit_enqueue(
                     session,
                     channel=IngressChannel.LEGACY_SCAN,
                     actor=actor,
@@ -499,7 +511,7 @@ class QueueReconcileMixin:
                 )
                 created += len(items)
             else:
-                res = self.on_archive(
+                res = self.archive.on_archive(
                     client=session.client,
                     session_id=session.session_id,
                     title=session.title,
@@ -533,13 +545,13 @@ class QueueReconcileMixin:
         the next scan offers it again.
         """
         enqueued = 0
-        for session_key, mtime, size in self.sessions.take_grown_transcripts():
-            session = self.db.get_session(session_key)
+        for session_key, mtime, size in self.ctx.sessions.take_grown_transcripts():
+            session = self.ctx.db.get_session(session_key)
             if session is None or session.opt_out:
                 # Frozen since the scan looked: there is nothing in it the queue may take.
                 continue
             try:
-                res = self.on_archive(
+                res = self.archive.on_archive(
                     client=session.client,
                     session_id=session.session_id,
                     title=session.title,
@@ -557,7 +569,7 @@ class QueueReconcileMixin:
                 continue
             if res.get("reason_code") == QUIET_WINDOW_ACTIVE:
                 continue
-            self.sessions.mark_transcript_scanned(session_key, mtime, size)
+            self.ctx.sessions.mark_transcript_scanned(session_key, mtime, size)
             if res.get("action") == "enqueued":
                 enqueued += len(res.get("items") or [])
         return enqueued
@@ -568,7 +580,7 @@ class QueueReconcileMixin:
         """How a session opens, read once per pass; empty when its source is gone."""
         text = cache.get(session.session_key)
         if text is None:
-            head = self.sessions.load_session_text(session, max_chars=MAX_OPENING_CHARS)
+            head = self.ctx.sessions.load_session_text(session, max_chars=MAX_OPENING_CHARS)
             text = head if _OPENING_USER_TURN_RE.search(head) else ""
             cache[session.session_key] = text
         return text
@@ -577,7 +589,6 @@ class QueueReconcileMixin:
         """The whole conversation, read once per pass."""
         text = cache.get(session.session_key)
         if text is None:
-            text = self._session_text(session)
+            text = self.ctx.session_text(session)
             cache[session.session_key] = text
         return text
-

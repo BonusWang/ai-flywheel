@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+from collections import OrderedDict
+from collections.abc import Callable
 import re
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
-from ai_flywheel.adapters.transcripts import is_antigravity_client, strip_antigravity_wrappers
+from ai_flywheel.adapters.transcripts import (
+    is_antigravity_client,
+    resolve_project_from_workspace,
+    strip_antigravity_wrappers,
+)
 from ai_flywheel.core.retro_advisory import is_benign_tool, is_command_tool
-from ai_flywheel.core.triage import resolve_workspace_project
 from ai_flywheel.models import (
     IngressChannel,
     PreflightRequest,
@@ -97,6 +102,82 @@ def retry_alert_threshold(breaker: dict[str, Any]) -> int:
         return DEFAULT_RETRY_ALERT_AT
 
 
+T = TypeVar("T")
+
+
+class _TTLCache(Generic[T]):
+    """Bounded, thread-safe process-local TTL cache with O(1) oldest eviction."""
+
+    def __init__(self, ttl_seconds: float, max_entries: int) -> None:
+        self._ttl = float(ttl_seconds)
+        self._max_entries = max(1, int(max_entries))
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[str, tuple[T, float]] = OrderedDict()
+
+    def _evict_locked(self, now: float) -> None:
+        cutoff = now - self._ttl
+        while self._entries:
+            oldest_key, (_, ts) = next(iter(self._entries.items()))
+            if ts < cutoff:
+                self._entries.pop(oldest_key, None)
+            else:
+                break
+        while len(self._entries) >= self._max_entries:
+            self._entries.popitem(last=False)
+
+    def get(self, key: str, *, touch: bool = False) -> T | None:
+        now = time.monotonic()
+        cutoff = now - self._ttl
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            value, ts = entry
+            if ts < cutoff:
+                self._entries.pop(key, None)
+                return None
+            if touch:
+                self._entries[key] = (value, now)
+                self._entries.move_to_end(key)
+            return value
+
+    def set(self, key: str, value: T) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if key not in self._entries and len(self._entries) >= self._max_entries:
+                self._evict_locked(now)
+            self._entries[key] = (value, now)
+            self._entries.move_to_end(key)
+
+    def update(self, key: str, fn: Callable[[T | None], T]) -> T:
+        now = time.monotonic()
+        cutoff = now - self._ttl
+        with self._lock:
+            entry = self._entries.get(key)
+            live = entry is not None and entry[1] >= cutoff
+            if not live and len(self._entries) >= self._max_entries:
+                self._evict_locked(now)
+            new_val = fn(entry[0] if live else None)
+            self._entries[key] = (new_val, now)
+            self._entries.move_to_end(key)
+            return new_val
+
+    def pop(self, key: str) -> T | None:
+        now = time.monotonic()
+        cutoff = now - self._ttl
+        with self._lock:
+            entry = self._entries.pop(key, None)
+        if entry is None or entry[1] < cutoff:
+            return None
+        return entry[0]
+
+    def live_size(self) -> int:
+        now = time.monotonic()
+        cutoff = now - self._ttl
+        with self._lock:
+            return sum(1 for _, ts in self._entries.values() if ts >= cutoff)
+
+
 class ThinHookProcessor:
     """Fail-open hook receiver for Codex, Claude Code, and Antigravity thin forwarders.
 
@@ -109,39 +190,26 @@ class ThinHookProcessor:
 
     def __init__(self, runtime: FlywheelRuntime) -> None:
         self.runtime = runtime
-        self._retry_lock = threading.Lock()
-        self._retry_counters: dict[str, tuple[int, float]] = {}
-        self._prompt_dedup: dict[str, tuple[str, float]] = {}
-        self._pending_warnings: dict[str, tuple[list[str], float]] = {}
-        self._subagent_sessions: dict[str, float] = {}
-
-    def _prune_retry_counters_locked(self, now: float) -> None:
-        cutoff = now - RETRY_COUNTER_TTL_SECONDS
-        expired = [k for k, (_, ts) in self._retry_counters.items() if ts < cutoff]
-        for k in expired:
-            self._retry_counters.pop(k, None)
-        while len(self._retry_counters) >= RETRY_COUNTER_MAX_ENTRIES:
-            oldest_key = min(self._retry_counters, key=lambda k: self._retry_counters[k][1])
-            self._retry_counters.pop(oldest_key, None)
+        self._retry_counters: _TTLCache[int] = _TTLCache(
+            RETRY_COUNTER_TTL_SECONDS, RETRY_COUNTER_MAX_ENTRIES
+        )
+        self._prompt_dedup: _TTLCache[str] = _TTLCache(
+            PROMPT_DEDUP_TTL_SECONDS, PROMPT_DEDUP_MAX_ENTRIES
+        )
+        self._pending_warnings: _TTLCache[list[str]] = _TTLCache(
+            PENDING_WARNING_TTL_SECONDS, PENDING_WARNING_MAX_ENTRIES
+        )
+        self._subagent_sessions: _TTLCache[bool] = _TTLCache(
+            SUBAGENT_CACHE_TTL_SECONDS, SUBAGENT_CACHE_MAX_ENTRIES
+        )
 
     def _bump_retry_counter(self, counter_key: str) -> int:
-        now = time.monotonic()
-        with self._retry_lock:
-            existing = self._retry_counters.get(counter_key)
-            if existing is not None and (now - existing[1]) <= RETRY_COUNTER_TTL_SECONDS:
-                count = existing[0] + 1
-            else:
-                if len(self._retry_counters) >= RETRY_COUNTER_MAX_ENTRIES:
-                    self._prune_retry_counters_locked(now)
-                count = 1
-            self._retry_counters[counter_key] = (count, now)
-            return count
+        return self._retry_counters.update(
+            counter_key, lambda cur: 1 if cur is None else cur + 1
+        )
 
     def retry_counter_size(self) -> int:
-        now = time.monotonic()
-        cutoff = now - RETRY_COUNTER_TTL_SECONDS
-        with self._retry_lock:
-            return sum(1 for _, ts in self._retry_counters.values() if ts >= cutoff)
+        return self._retry_counters.live_size()
 
     def _is_duplicate_prompt(self, session_key: str, prompt_hash: str) -> bool:
         """Return True when ``session_key`` already injected preflight for ``prompt_hash``.
@@ -153,53 +221,28 @@ class ThinHookProcessor:
         """
         if not session_key or not prompt_hash:
             return False
-        now = time.monotonic()
-        cutoff = now - PROMPT_DEDUP_TTL_SECONDS
-        with self._retry_lock:
-            existing = self._prompt_dedup.get(session_key)
-            if existing is not None and existing[1] >= cutoff and existing[0] == prompt_hash:
-                self._prompt_dedup[session_key] = (prompt_hash, now)
-                return True
-            if len(self._prompt_dedup) >= PROMPT_DEDUP_MAX_ENTRIES:
-                expired = [k for k, (_, ts) in self._prompt_dedup.items() if ts < cutoff]
-                for k in expired:
-                    self._prompt_dedup.pop(k, None)
-                while len(self._prompt_dedup) >= PROMPT_DEDUP_MAX_ENTRIES:
-                    oldest = min(self._prompt_dedup, key=lambda k: self._prompt_dedup[k][1])
-                    self._prompt_dedup.pop(oldest, None)
-            self._prompt_dedup[session_key] = (prompt_hash, now)
-            return False
+        matched = False
+
+        def _check_and_set(cur: str | None) -> str:
+            nonlocal matched
+            if cur == prompt_hash:
+                matched = True
+            return prompt_hash
+
+        self._prompt_dedup.update(session_key, _check_and_set)
+        return matched
 
     def _queue_pending_warnings(self, session_key: str, warnings: list[str]) -> None:
         if not session_key or not warnings:
             return
-        now = time.monotonic()
-        cutoff = now - PENDING_WARNING_TTL_SECONDS
-        with self._retry_lock:
-            if len(self._pending_warnings) >= PENDING_WARNING_MAX_ENTRIES:
-                expired = [k for k, (_, ts) in self._pending_warnings.items() if ts < cutoff]
-                for k in expired:
-                    self._pending_warnings.pop(k, None)
-                while len(self._pending_warnings) >= PENDING_WARNING_MAX_ENTRIES:
-                    oldest = min(self._pending_warnings, key=lambda k: self._pending_warnings[k][1])
-                    self._pending_warnings.pop(oldest, None)
-            existing = self._pending_warnings.get(session_key)
-            if existing is not None and existing[1] >= cutoff:
-                merged = list(dict.fromkeys([*existing[0], *warnings]))
-            else:
-                merged = list(dict.fromkeys(warnings))
-            self._pending_warnings[session_key] = (merged, now)
+        self._pending_warnings.update(
+            session_key, lambda cur: list(dict.fromkeys([*(cur or []), *warnings]))
+        )
 
     def _pop_pending_warnings(self, session_key: str) -> list[str]:
         if not session_key:
             return []
-        now = time.monotonic()
-        cutoff = now - PENDING_WARNING_TTL_SECONDS
-        with self._retry_lock:
-            entry = self._pending_warnings.pop(session_key, None)
-        if entry is None or entry[1] < cutoff:
-            return []
-        return entry[0]
+        return self._pending_warnings.pop(session_key) or []
 
     @staticmethod
     def _fail_open_response(client: str, event: str) -> dict[str, Any]:
@@ -220,31 +263,11 @@ class ThinHookProcessor:
         }
 
     def _mark_subagent_session(self, session_key: str) -> None:
-        if not session_key:
-            return
-        now = time.monotonic()
-        cutoff = now - SUBAGENT_CACHE_TTL_SECONDS
-        with self._retry_lock:
-            if len(self._subagent_sessions) >= SUBAGENT_CACHE_MAX_ENTRIES:
-                expired = [k for k, ts in self._subagent_sessions.items() if ts < cutoff]
-                for k in expired:
-                    self._subagent_sessions.pop(k, None)
-                while len(self._subagent_sessions) >= SUBAGENT_CACHE_MAX_ENTRIES:
-                    oldest = min(self._subagent_sessions, key=lambda k: self._subagent_sessions[k])
-                    self._subagent_sessions.pop(oldest, None)
-            self._subagent_sessions[session_key] = now
+        if session_key:
+            self._subagent_sessions.set(session_key, True)
 
     def _is_cached_subagent(self, session_key: str) -> bool:
-        if not session_key:
-            return False
-        now = time.monotonic()
-        cutoff = now - SUBAGENT_CACHE_TTL_SECONDS
-        with self._retry_lock:
-            ts = self._subagent_sessions.get(session_key)
-            if ts is not None and ts >= cutoff:
-                self._subagent_sessions[session_key] = now
-                return True
-        return False
+        return bool(session_key and self._subagent_sessions.get(session_key, touch=True))
 
     def _is_bypass_workspace(self, payload: dict[str, Any]) -> bool:
         workspace = self._resolve_workspace(payload)
@@ -393,15 +416,12 @@ class ThinHookProcessor:
         if project and project != "generic":
             return project
         raw_cwd = self._resolve_workspace(payload)
-        mapped = resolve_workspace_project(
-            raw_cwd, self.runtime.cfg.sessions.triage.workspace_project_rules
+        return resolve_project_from_workspace(
+            raw_cwd,
+            self.runtime.cfg.sessions.triage.workspace_project_rules,
+            fallback="generic",
+            use_basename_fallback=True,
         )
-        if mapped:
-            return mapped
-        if raw_cwd:
-            segments = [seg for seg in raw_cwd.replace("\\", "/").split("/") if seg and not seg.endswith(":")]
-            return segments[-1] if segments else "generic"
-        return "generic"
 
     def _handle_antigravity_pre_invocation(
         self, client: str, session_id: str, turn_id: str, payload: dict[str, Any]

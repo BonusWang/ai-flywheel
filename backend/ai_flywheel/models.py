@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-import re
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel, Field
+
+from ai_flywheel.core.markdown_utils import parse_frontmatter
+from ai_flywheel.core.privacy import PRIVATE_SENSITIVITY, is_sensitive_frontmatter
 
 
 def utc_now_iso() -> str:
@@ -398,7 +400,6 @@ SENSITIVE_ACTIONS = frozenset({"delete", "overwrite_core"})
 # configuration page carries instance names, scopes and sometimes credentials, and it must
 # never be written silently under `smart`.
 SENSITIVE_CONFIG_PAGE_TYPE = "project-config"
-PRIVATE_SENSITIVITY = "private_sensitive"
 
 # The page type of a Wiki's incident ledger, and the name fragment of the directory a ledger
 # is kept under. An incident page records what went wrong and why: it is a sensitive write
@@ -410,13 +411,6 @@ INCIDENT_DIRECTORY_MARKER = "ai-incidents"
 # normalised, the route when the contract recognises the page, the approval gate.
 INCIDENT_APPROVAL_REASON = "事故卡属于敏感写入，需人工确认后才会落盘"
 
-# The leading frontmatter block of a draft, and the two lines in it that mark a private page.
-_DRAFT_FRONTMATTER_RE = re.compile(r"\A(?:\ufeff)?---[ \t]*\r?\n(.*?)\r?\n?---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
-_SENSITIVITY_LINE_RE = re.compile(r"^\s*sensitivity:\s*[\"']?([A-Za-z0-9_-]+)", re.MULTILINE)
-_CONTAINS_CREDENTIALS_LINE_RE = re.compile(
-    r"^\s*contains_credentials:\s*[\"']?(?:true|yes|on|1)\b", re.MULTILINE | re.IGNORECASE
-)
-
 
 def declares_private_page(content_preview: str | None) -> bool:
     """Whether a draft's own frontmatter declares it a private page.
@@ -424,14 +418,10 @@ def declares_private_page(content_preview: str | None) -> bool:
     Only the leading frontmatter block is read; an increment that carries no frontmatter
     says nothing.
     """
-    block = _DRAFT_FRONTMATTER_RE.match(content_preview or "")
-    if not block:
+    if not content_preview:
         return False
-    sensitivity = _SENSITIVITY_LINE_RE.search(block.group(1))
-    return bool(
-        (sensitivity and sensitivity.group(1).lower() == PRIVATE_SENSITIVITY)
-        or _CONTAINS_CREDENTIALS_LINE_RE.search(block.group(1))
-    )
+    fm, _body = parse_frontmatter(content_preview)
+    return is_sensitive_frontmatter(fm)
 
 
 def _write_fields(write: "PlannedWrite | dict[str, Any]") -> dict[str, Any] | None:

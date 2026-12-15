@@ -15,6 +15,7 @@ from ai_flywheel.adapters.transcripts import (
     is_antigravity_record,
     is_boilerplate_user_text,
     is_subagent_filename,
+    resolve_project_from_workspace,
     scan_quiet_window_seconds,
     transcript_is_active,
 )
@@ -233,6 +234,9 @@ class SessionAdapter:
                         regrown += 1
                     continue
                 ws = meta.get("workspace") or extract_jsonl_workspace(fp)
+                project = resolve_project_from_workspace(
+                    ws, triage_cfg.workspace_project_rules, fallback="generic"
+                )
                 title = derive_readable_title(
                     src.client,
                     sid,
@@ -258,6 +262,7 @@ class SessionAdapter:
                     client=src.client,
                     session_id=sid,
                     title=title,
+                    project=project,
                     workspace=ws,
                     transcript_path=str(fp),
                     priority="P1_GENERAL",
@@ -301,6 +306,15 @@ class SessionAdapter:
             ws = meta.get("workspace") or extract_jsonl_workspace(path)
             if ws:
                 session.workspace = ws
+                changed = True
+        if str(session.project or "").strip().lower() in {"", "generic"} and session.workspace:
+            mapped_project = resolve_project_from_workspace(
+                session.workspace,
+                self.cfg.sessions.triage.workspace_project_rules,
+                fallback="",
+            )
+            if mapped_project:
+                session.project = mapped_project
                 changed = True
         first_msg = meta.get("first_user_message", "")
         if first_msg:

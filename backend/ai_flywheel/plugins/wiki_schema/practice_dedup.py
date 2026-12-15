@@ -15,7 +15,18 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ai_flywheel.core.markdown_utils import parse_frontmatter
+from ai_flywheel.core.markdown_utils import (
+    SESSION_KEY_RE,
+    UUID_LIKE_RE,
+    char_shingles,
+    containment_overlap,
+    extract_session_keys_from_markdown,
+    jaccard_similarity,
+    parse_frontmatter,
+    read_frontmatter_only,
+    strip_markdown_boilerplate,
+)
+from ai_flywheel.core.privacy import is_sensitive_frontmatter
 
 ENTITY_KEYED_KINDS: frozenset[str] = frozenset({"ddl", "service-card"})
 PRACTICE_CARD_TYPES: frozenset[str] = frozenset({"project-practice-note", "project-practice-lite"})
@@ -29,25 +40,11 @@ _EXCLUDED_DISK_STATUSES: frozenset[str] = frozenset(
     {"archived", "deprecated", "retired", "superseded", "placeholder", "redirect", "snapshot"}
 )
 
-_SESSION_KEY_RE = re.compile(
-    r"\b((?:codex|claude-code|claude|antigravity|cursor|opencode|kimi|grok):[A-Za-z0-9][A-Za-z0-9._-]{4,})\b",
-    re.IGNORECASE,
-)
-_UUID_LIKE_RE = re.compile(r"\b[0-9a-f]{4,8}(?:-[0-9a-f]{4}){2,}-[0-9a-f]{12}\b", re.IGNORECASE)
 _TICKET_ID_RE = re.compile(r"\b[A-Z]{2,8}(?:-[A-Z]{2,6})?-\d{2,8}\b")
 _CN_ISSUE_RE = re.compile(r"(?:问题|任务|缺陷)\s*#?(\d{2,6})")
 _IDENT_RE = re.compile(r"\b[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+\b", re.IGNORECASE)
 _CJK_RUN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
 _ASCII_TERM_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-/]{1,}")
-_BOILERPLATE_HEADING_RE = re.compile(
-    r"(?m)^##\s*(?:可执行做法|避坑红线|关键事实与边界|证据指针|好流程|错误示范|关键事项|遗留与待办|结论|适用范围|来源|相关页面)[^\n]*$"
-)
-_BOILERPLATE_QUOTE_RE = re.compile(
-    r"(?m)^>\s*(?:适用触发|一句话结论|背景与结论|分流判定)[：:]\s*"
-)
-_ADAPTER_SESSION_REF_RE = re.compile(r"(?i)ai-flywheel\s+session\s*[:：]\s*\S*")
-_EMPTY_PLACEHOLDER_LINE_RE = re.compile(r"(?m)^\s*(?:[-*+]\s*)?无\s*$")
-_PUNCT_WS_RE = re.compile(r"[\s`*_#>\|\-\[\]\(\)\{\},，。；;：:、！？!?'\"“”‘’/\\~+=·•]+")
 
 _GENERIC_IDENT_STOPWORDS: frozenset[str] = frozenset(
     {
@@ -118,53 +115,17 @@ def normalize_practice_text(title: str, summary: str, content: str) -> str:
     fm, body = parse_frontmatter(content or "")
     desc = str(fm.get("description") or summary or "").strip()
     effective_title = str(fm.get("title") or title or "").strip()
-    raw = f"{effective_title}\n{desc}\n{body}"
-    raw = re.sub(r"(?ms)^##\s*相关页面\b.*$", "", raw)
-    raw = _BOILERPLATE_HEADING_RE.sub("", raw)
-    raw = _BOILERPLATE_QUOTE_RE.sub("", raw)
-    raw = _ADAPTER_SESSION_REF_RE.sub(" ", raw)
-    raw = _EMPTY_PLACEHOLDER_LINE_RE.sub("", raw)
-    raw = _SESSION_KEY_RE.sub(" ", raw)
-    raw = _UUID_LIKE_RE.sub(" ", raw)
-    return _PUNCT_WS_RE.sub("", raw).lower()
-
-
-def char_shingles(norm_text: str, k: int = 4) -> frozenset[str]:
-    if not norm_text:
-        return frozenset()
-    if len(norm_text) < k:
-        return frozenset({norm_text})
-    return frozenset(norm_text[i : i + k] for i in range(len(norm_text) - k + 1))
-
-
-def jaccard_similarity(a: frozenset[str], b: frozenset[str]) -> float:
-    if not a or not b:
-        return 0.0
-    inter = len(a & b)
-    if inter == 0:
-        return 0.0
-    return inter / (len(a) + len(b) - inter)
-
-
-def containment_overlap(a: frozenset[str], b: frozenset[str]) -> float:
-    if not a or not b:
-        return 0.0
-    denom = min(len(a), len(b))
-    return len(a & b) / denom if denom else 0.0
+    return strip_markdown_boilerplate(
+        f"{effective_title}\n{desc}\n{body}",
+        strip_related_section=True,
+        strip_uuids=True,
+    )
 
 
 def extract_session_keys(content: str, explicit_sessions: list[str] | None = None) -> set[str]:
     """Deduplicated lowercased session keys from explicit metadata, frontmatter sources, and body."""
-    found: set[str] = {str(s).strip().lower() for s in (explicit_sessions or []) if str(s).strip()}
     fm, body = parse_frontmatter(content or "")
-    raw_sources = fm.get("sources") if isinstance(fm, dict) else []
-    sources = raw_sources if isinstance(raw_sources, list) else ([raw_sources] if raw_sources else [])
-    for src in sources:
-        for match in _SESSION_KEY_RE.finditer(str(src)):
-            found.add(match.group(1).lower())
-    for match in _SESSION_KEY_RE.finditer(body):
-        found.add(match.group(1).lower())
-    return found
+    return extract_session_keys_from_markdown(fm, body, explicit_sessions)
 
 
 def extract_strong_entities(title: str, summary: str, content: str) -> set[str]:
@@ -172,8 +133,8 @@ def extract_strong_entities(title: str, summary: str, content: str) -> set[str]:
     fm, body = parse_frontmatter(content or "")
     desc = str(fm.get("description") or summary or "").strip()
     effective_title = str(fm.get("title") or title or "").strip()
-    text = _SESSION_KEY_RE.sub(" ", f"{effective_title}\n{desc}\n{body}")
-    text = _UUID_LIKE_RE.sub(" ", text)
+    text = SESSION_KEY_RE.sub(" ", f"{effective_title}\n{desc}\n{body}")
+    text = UUID_LIKE_RE.sub(" ", text)
 
     entities: set[str] = set()
     for match in _TICKET_ID_RE.findall(text):
@@ -207,7 +168,7 @@ def build_fts_shortlist_terms(title: str, summary: str, content: str, *, max_ter
     fm, body = parse_frontmatter(content or "")
     desc = str(fm.get("description") or summary or "").strip()
     effective_title = str(fm.get("title") or title or "").strip()
-    head = _SESSION_KEY_RE.sub(" ", f"{effective_title} {desc} {body[:450]}")
+    head = SESSION_KEY_RE.sub(" ", f"{effective_title} {desc} {body[:450]}")
     terms: list[str] = []
     seen: set[str] = set()
     for match in _ASCII_TERM_RE.finditer(head):
@@ -288,16 +249,8 @@ def scan_project_practice_cards(
         for md in sorted(practice_dir.glob("*.md")):
             if md.name in {"笔记索引.md", "index.md"} or md.name.startswith(".") or md.name.startswith("archive-"):
                 continue
-            try:
-                text = md.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
-                continue
-            fm, _body = parse_frontmatter(text)
-            if not isinstance(fm, dict):
-                continue
-            sensitivity = str(fm.get("sensitivity") or "").strip().lower()
-            creds = fm.get("contains_credentials")
-            if sensitivity == "private_sensitive" or creds is True or str(creds or "").strip().lower() in {"1", "true", "yes", "on"}:
+            fm, has_fm = read_frontmatter_only(md)
+            if is_sensitive_frontmatter(fm):
                 continue
             status = str(fm.get("status") or "").strip().lower()
             if status in _EXCLUDED_DISK_STATUSES:
@@ -306,14 +259,31 @@ def scan_project_practice_cards(
             if page_type and page_type not in PRACTICE_CARD_TYPES:
                 continue
             try:
+                text = md.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            full_fm, _body = parse_frontmatter(text)
+            effective_fm = full_fm or fm
+            if not has_fm:
+                if is_sensitive_frontmatter(effective_fm):
+                    continue
+                eff_status = str(effective_fm.get("status") or "").strip().lower()
+                if eff_status in _EXCLUDED_DISK_STATUSES:
+                    continue
+                eff_type = str(effective_fm.get("type") or "").strip().lower()
+                if eff_type and eff_type not in PRACTICE_CARD_TYPES:
+                    continue
+            elif is_sensitive_frontmatter(full_fm):
+                continue
+            try:
                 rel = md.relative_to(wiki_root).as_posix()
             except ValueError:
                 rel = f"{projects_root_rel}/{project_dir}/{subdir_name}/{md.name}"
             cards.append(
                 build_practice_fingerprint(
                     path=rel,
-                    title=str(fm.get("title") or md.stem),
-                    summary=str(fm.get("description") or ""),
+                    title=str(effective_fm.get("title") or md.stem),
+                    summary=str(effective_fm.get("description") or ""),
                     content=text,
                     scope="on_disk",
                 )

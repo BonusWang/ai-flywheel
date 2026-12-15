@@ -42,7 +42,7 @@ from ai_flywheel.plugins.wiki_schema import (
     practice_index_write_lock,
 )
 from ai_flywheel.plugins.wiki_schema.validator import WikiGateResult
-from ai_flywheel.core.privacy import sanitize_and_check_secrets
+from ai_flywheel.core.privacy import is_sensitive_frontmatter, sanitize_and_check_secrets
 from ai_flywheel.core.time_utils import compute_valid_until, shanghai_today_ymd
 from ai_flywheel.storage.fs_store import file_sha256
 
@@ -510,12 +510,7 @@ class KnowledgeWriteMixin:
         ).strip()
         doc_status = str(fm_parsed.get("status") or "").strip().lower()
         initial_state = doc_status if doc_status in {"archived", "superseded"} else "fresh"
-        is_private_sensitive = (
-            str(fm_parsed.get("sensitivity") or "").strip().lower() == "private_sensitive"
-            or fm_parsed.get("contains_credentials") is True
-            or str(fm_parsed.get("contains_credentials") or "").strip().lower() in {"1", "true", "yes", "on"}
-        )
-        if not is_private_sensitive:
+        if not is_sensitive_frontmatter(fm_parsed):
             self.db.upsert_knowledge_freshness(
                 rel,
                 freshness_tier=tier,
