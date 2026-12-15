@@ -7,14 +7,28 @@ rule lifecycle, so they live apart from it.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 #: `health_state` values the ledger uses. `active` / `failing` describe a Skill with a
 #: usable local source (or one that keeps failing); `stale` and `external` are derived
-#: by the weekly `sync_skill_health_states` pass.
-SKILL_HEALTH_STATES: tuple[str, ...] = ("active", "failing", "stale", "external")
+#: by the weekly `sync_skill_health_states` pass; `retired` marks a locally managed Skill
+#: whose source directory was removed or parked.
+SKILL_HEALTH_STATES: tuple[str, ...] = ("active", "failing", "stale", "external", "retired")
+
+
+def _norm_dir_key(path_str: str) -> str:
+    raw = str(path_str or "").strip()
+    if not raw:
+        return ""
+    try:
+        resolved = str(Path(raw).resolve())
+    except OSError:
+        resolved = raw
+    return os.path.normcase(os.path.normpath(resolved))
 
 
 def classify_skill_health(
@@ -31,6 +45,8 @@ def classify_skill_health(
 
     - ``failing``: three or more failed receipts. Owned by the usage writers, so the
       weekly sync never changes a failing row.
+    - ``retired``: removed/parked from its managed local source directory; kept retired
+      until ``upsert_skill_asset`` sees it reappear on disk.
     - ``stale``: flywheel-created / flywheel-updated, never invoked, and older than
       ``cutoff_iso``.
     - ``external``: observed from outcomes only, with no local source directory to
@@ -38,6 +54,8 @@ def classify_skill_health(
     - ``active``: everything else, including a previously stale/external row that has
       since been invoked or gained a local source directory.
     """
+    if health_state == "retired":
+        return "retired"
     if fail_count >= 3:
         return "failing"
     origin_l = (origin or "").strip().lower()
@@ -135,7 +153,7 @@ class AssetRepoMixin:
                     last_run_id = COALESCE(excluded.last_run_id, skill_assets.last_run_id),
                     backup_path = COALESCE(excluded.backup_path, skill_assets.backup_path),
                     health_state = CASE
-                        WHEN skill_assets.health_state = 'external' AND excluded.source_dir != '' AND skill_assets.fail_count < 3 THEN 'active'
+                        WHEN skill_assets.health_state IN ('external', 'retired') AND excluded.source_dir != '' AND skill_assets.fail_count < 3 THEN 'active'
                         ELSE skill_assets.health_state
                     END,
                     updated_at = excluded.updated_at
@@ -310,6 +328,53 @@ class AssetRepoMixin:
             "skills_checked": len(agg),
             "updated_skills": sorted(updated_skills),
         }
+
+    def reconcile_missing_local_skills(
+        self,
+        present_names: set[str],
+        managed_dirs: list[str],
+    ) -> list[str]:
+        """Mark locally managed Skills whose directory disappeared as ``retired``.
+
+        Guarded against empty/unreadable scans: if no managed directory is present or
+        ``present_names`` is empty, no rows are modified so a temporarily unmounted
+        directory can never retire the whole ledger.
+        """
+        if not present_names or not managed_dirs:
+            return []
+        managed_keys = {_norm_dir_key(d) for d in managed_dirs if str(d or "").strip()}
+        managed_keys.discard("")
+        if not managed_keys:
+            return []
+        now = self._now_iso()
+        retired: list[str] = []
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT skill_name, origin, source_dir, health_state
+                FROM skill_assets
+                WHERE health_state != 'retired'
+                """
+            ).fetchall()
+            for row in rows:
+                name = str(row["skill_name"] or "")
+                if not name or name in present_names:
+                    continue
+                origin_l = str(row["origin"] or "").strip().lower()
+                if origin_l == "observed":
+                    continue
+                src_key = _norm_dir_key(str(row["source_dir"] or ""))
+                if not src_key:
+                    continue
+                if src_key in managed_keys or any(
+                    src_key.startswith(mk + os.sep) for mk in managed_keys
+                ):
+                    conn.execute(
+                        "UPDATE skill_assets SET health_state = 'retired', updated_at = ? WHERE skill_name = ?",
+                        (now, name),
+                    )
+                    retired.append(name)
+        return sorted(retired)
 
     def sync_skill_health_states(
         self, *, stale_days: int = 21, now_utc: datetime | None = None

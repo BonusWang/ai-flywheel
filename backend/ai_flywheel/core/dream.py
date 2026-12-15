@@ -514,6 +514,8 @@ def _collect_skill_alerts(
     cutoff_skill = (now - timedelta(days=stale_skill_days)).isoformat()
     skill_alerts: list[dict[str, Any]] = []
     for sk in db.list_skill_assets():
+        if str(sk.get("health_state") or "active") == "retired":
+            continue
         inv = int(sk.get("invoke_count") or 0)
         fails = int(sk.get("fail_count") or 0)
         origin = str(sk.get("origin") or "manual")

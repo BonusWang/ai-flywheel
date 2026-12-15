@@ -588,10 +588,10 @@ export interface KnowledgeFreshnessUpdateResponse {
 export type SkillOrigin = 'manual' | 'local_probed' | 'flywheel' | 'flywheel_created' | 'flywheel_updated' | 'observed'
 
 /**
- * The Skill ledger's four derived states, plus `untested` for a locally probed Skill
+ * The Skill ledger's derived states, plus `untested` for a locally probed Skill
  * that has no ledger row yet (the merged console view only).
  */
-export type SkillHealthState = 'active' | 'failing' | 'stale' | 'external' | 'untested'
+export type SkillHealthState = 'active' | 'failing' | 'stale' | 'external' | 'retired' | 'untested'
 
 export interface SkillAssetRecord {
   skill_name: string

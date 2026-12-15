@@ -150,6 +150,7 @@ export const SKILL_HEALTH_LABELS: Record<string, string> = {
   failing: '需检修',
   stale: '闲置零调用',
   external: '外部观测',
+  retired: '已下架',
   untested: '待实测',
 }
 

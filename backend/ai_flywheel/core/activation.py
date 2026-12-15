@@ -148,21 +148,57 @@ ACTIVE_RULES_CACHE_TTL_SECONDS = 5.0
 #: High-frequency generic tokens that must not trigger speculative skill suggestions on their own.
 _SKILL_DESC_STOPWORDS: frozenset[str] = frozenset(
     {
-        "agent", "agents", "skill", "skills", "cli", "mcp", "git", "use", "when",
-        "the", "for", "and", "with", "user", "task", "code", "file", "files", "data",
-        "json", "html", "api", "run", "check", "read", "write", "tool", "tools",
+        "agent", "agents", "skill", "skills", "cli", "mcp", "git", "use", "used", "using",
+        "when", "where", "what", "which", "that", "this", "these", "those", "from", "into",
+        "about", "over", "under", "before", "after", "while", "until", "only", "also", "just",
+        "more", "most", "some", "each", "every", "other", "same", "such", "than", "then",
+        "them", "they", "their", "there", "here", "your", "you", "our", "own", "its",
+        "can", "may", "will", "should", "must", "need", "needs", "want", "wants", "asks",
+        "ask", "make", "makes", "made", "take", "takes", "give", "gives", "work", "works",
+        "start", "starting", "done", "keep", "help", "helps", "new", "good", "best", "all",
+        "any", "not", "but", "are", "was", "were", "has", "have", "had", "been", "does",
+        "did", "how", "why", "who", "the", "for", "and", "with", "user", "task", "code",
+        "file", "files", "data", "json", "html", "api", "run", "check", "read", "write",
+        "tool", "tools", "document", "documents", "writing", "creating", "editing",
+        "modifying", "update", "updating", "change", "changes", "request", "confirm",
+        "understanding", "acting", "words", "goals", "scope", "intent", "align", "guide",
+        "reference", "system", "project", "based", "local", "default", "output", "input",
+        "value", "list", "info", "report", "status", "result", "results", "state", "mode",
+        "type", "name", "path", "line", "lines", "text", "step", "steps",
         "执行", "验证", "确认", "任务", "问题", "输出", "处理", "分析", "查看", "检查",
         "修改", "优化", "配置", "开发", "测试", "项目", "仓库", "文件", "目录", "内容",
         "信息", "结果", "方案", "流程", "规范", "工具", "默认", "必须", "用于", "使用",
         "支持", "通过", "复测", "验收", "独立", "需要", "进行", "或者", "以及", "所有",
+        "相关", "对应", "当前", "目标", "实际", "真实", "本地", "普通", "日常", "通用",
+        "触发", "场景", "适用于", "适用", "操作", "方式", "说明", "功能", "阶段", "步骤",
+        "服务", "环境", "数据", "异常", "版本", "原因", "明确", "授权", "核验", "页面",
     }
 )
+_SKILL_DESC_SENTENCE_SPLIT_RE = re.compile(r"[。！？!\n]+|(?<=[a-z0-9])\.\s+", re.IGNORECASE)
+_SKILL_DESC_NEGATIVE_RE = re.compile(
+    r"(?:^|[\s;；,，])(?:不触发(?:场景)?|不适用于|不用于|勿用于|不要用于|非适用|"
+    r"do\s+not\s+use|don['’]t\s+use|not\s+for\b|skip\s+(?:when|for|ordinary))",
+    re.IGNORECASE,
+)
+_SKILL_DESC_TRIGGER_CLAUSE_RE = re.compile(
+    r"(?:触发(?:词|场景)?|适用(?:于|场景)?|use\s+when|trigger(?:s|ed)?\s*(?:on|by)?)\s*[:：]\s*([^。；;\n]+)",
+    re.IGNORECASE,
+)
+_SKILL_DESC_SPLIT_RE = re.compile(
+    r"[\s,，。;；:：、/\\|()（）\[\]【】<>《》\"'“”‘’·•—–]+"
+)
+_SKILL_CJK_CONNECTOR_RE = re.compile(
+    "的|与|和|或|及|等|并|在|对|为|按|从|将|把|被|由|于|中|内|里|时|仅|只|可|已|未|须|需|含|带|先|再|当|该|本|此|各|每|是|作|成|到|向|给|前|后|用"
+)
+_DOTTED_OR_HYPHEN_ID_RE = re.compile(r"[a-z0-9]+(?:[._-][a-z0-9]+)+")
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+_ASCII_RUN_RE = re.compile(r"[a-z0-9]+(?:[._-][a-z0-9]+)*")
 #: Explicit cues that a fast-tier prompt actually wants knowledge/precedent retrieval.
 _EXPLICIT_KNOWLEDGE_RE = re.compile(
     r"(?:wiki|知识库|先例|复盘|沉淀|事故|规范|约定|历史记录|我们之前|有没有记录)",
     re.IGNORECASE,
 )
-_ASCII_WORD_RE = re.compile(r"^[a-z0-9_-]+$")
+_ASCII_WORD_RE = re.compile(r"^[a-z0-9._-]+$")
 #: Continuation prompts at or below this length with no rules/knowledge cue stay silent.
 _SHORT_FOLLOWUP_MAX_CHARS = 30
 
@@ -173,6 +209,98 @@ def _token_matches_task(token: str, lower_task: str) -> bool:
     if _ASCII_WORD_RE.fullmatch(token):
         return re.search(rf"(?<![a-z0-9_]){re.escape(token)}(?![a-z0-9_])", lower_task) is not None
     return token in lower_task
+
+
+def _tokenize_skill_span(span: str, *, limit: int) -> list[str]:
+    """Extract clean ASCII and CJK tokens from a positive skill description span."""
+    tokens: list[str] = []
+    seen: set[str] = set()
+
+    def _add(tok: str) -> None:
+        if not tok or tok in seen or tok in _SKILL_DESC_STOPWORDS or tok.isdigit():
+            return
+        if _ASCII_WORD_RE.fullmatch(tok) and len(tok) < 3:
+            return
+        if len(tok) < 2:
+            return
+        seen.add(tok)
+        tokens.append(tok)
+
+    # 1. Preserve dotted/hyphenated identifiers (e.g. `skill.md`, `agents.md`, `write-set`)
+    for ident in _DOTTED_OR_HYPHEN_ID_RE.findall(span):
+        if len(ident) >= 4:
+            _add(ident)
+            if len(tokens) >= limit:
+                return tokens
+
+    # 2. Split on punctuation/whitespace and separate ASCII & CJK runs
+    for piece in _SKILL_DESC_SPLIT_RE.split(span):
+        if not piece:
+            continue
+        for asc in _ASCII_RUN_RE.findall(piece):
+            if len(asc) >= 3:
+                _add(asc)
+                if len(tokens) >= limit:
+                    return tokens
+        for cjk in _CJK_RUN_RE.findall(piece):
+            for sub in _SKILL_CJK_CONNECTOR_RE.split(cjk):
+                if not sub:
+                    continue
+                if 2 <= len(sub) <= 10:
+                    _add(sub)
+                    if len(tokens) >= limit:
+                        return tokens
+                # Gentle prefix/suffix 2-char extraction for longer unspaced CJK compounds
+                if len(sub) >= 4:
+                    _add(sub[:2])
+                    if len(tokens) >= limit:
+                        return tokens
+                    _add(sub[-2:])
+                    if len(tokens) >= limit:
+                        return tokens
+    return tokens
+
+
+def _extract_skill_desc_signals(description: str) -> tuple[list[str], list[str]]:
+    """Return ``(explicit_trigger_tokens, general_tokens)`` excluding negative clauses."""
+    lower = str(description or "").lower()
+    if not lower.strip():
+        return [], []
+    positive_sentences: list[str] = []
+    for sent in _SKILL_DESC_SENTENCE_SPLIT_RE.split(lower):
+        s = sent.strip()
+        if not s:
+            continue
+        neg = _SKILL_DESC_NEGATIVE_RE.search(s)
+        if neg is not None:
+            prefix = s[: neg.start()].strip()
+            if prefix:
+                positive_sentences.append(prefix)
+            continue
+        positive_sentences.append(s)
+    positive_text = " ".join(positive_sentences)
+    if not positive_text:
+        return [], []
+
+    explicit_spans = [m.group(1) for m in _SKILL_DESC_TRIGGER_CLAUSE_RE.finditer(positive_text)]
+    explicit_tokens: list[str] = []
+    seen_exp: set[str] = set()
+    for span in explicit_spans:
+        for tok in _tokenize_skill_span(span, limit=24):
+            if tok not in seen_exp:
+                seen_exp.add(tok)
+                explicit_tokens.append(tok)
+                if len(explicit_tokens) >= 24:
+                    break
+        if len(explicit_tokens) >= 24:
+            break
+
+    general_tokens = [
+        tok
+        for tok in _tokenize_skill_span(positive_text, limit=24)
+        if tok not in seen_exp
+    ]
+    return explicit_tokens, general_tokens
 
 
 class ActivationEngine:
@@ -323,17 +451,17 @@ class ActivationEngine:
                 score += 20
             if _token_matches_task(sk["name"].lower(), lower_task):
                 score += 15
-            raw_tokens = re.split(r"[\s,，。;；:：/\\|()（）\[\]【】<>《》\"'“”‘’]+", sk["description"].lower())
-            desc_tokens: list[str] = []
-            seen_tok: set[str] = set()
-            for tok in raw_tokens:
-                if len(tok) < 3 or tok in _SKILL_DESC_STOPWORDS or tok in seen_tok:
-                    continue
-                seen_tok.add(tok)
-                desc_tokens.append(tok)
-                if len(desc_tokens) >= 12:
-                    break
-            score += sum(1 for t in desc_tokens if _token_matches_task(t, lower_task))
+            explicit_tokens, general_tokens = _extract_skill_desc_signals(sk["description"])
+            desc_score = 0
+            for tok in explicit_tokens:
+                if _token_matches_task(tok, lower_task):
+                    desc_score += 3 if (len(tok) >= 6 and not _ASCII_WORD_RE.fullmatch(tok)) else 2
+            for tok in general_tokens:
+                if _token_matches_task(tok, lower_task):
+                    desc_score += 1
+            # Cap description-only score below fast-tier threshold (15) so fast mode
+            # never surfaces speculative skills without explicit name or rule binding.
+            score += min(desc_score, 12)
             if score >= min_score:
                 out.append({**sk, "score": score})
         out.sort(key=lambda x: x["score"], reverse=True)

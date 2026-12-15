@@ -104,12 +104,23 @@ class FlywheelRuntime:
 
         if not skip_fts_sync:
             self.knowledge.sync_fts_index()
-            for sk in self.activation.probe_local_skills():
+            probed_skills = self.activation.probe_local_skills()
+            for sk in probed_skills:
                 self.db.upsert_skill_asset(
                     skill_name=sk["name"],
                     source_dir=str(Path(sk["path"]).parent.parent),
                     description=sk.get("description", ""),
                     origin="manual",
+                )
+            readable_dirs = [
+                str(self.cfg.resolve_path(raw_dir))
+                for raw_dir in self.cfg.capabilities.skills_dirs
+                if self.cfg.resolve_path(raw_dir).is_dir()
+            ]
+            if probed_skills and readable_dirs:
+                self.db.reconcile_missing_local_skills(
+                    {sk["name"] for sk in probed_skills},
+                    readable_dirs,
                 )
             self.refresh_core_card()
 

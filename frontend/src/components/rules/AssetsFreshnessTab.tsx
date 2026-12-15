@@ -9,13 +9,20 @@ import {
 } from '../../lib/labels'
 import type { KnowledgeDocSummary, SkillAssetRecord, SkillHealthState } from '../../types'
 
-export type SkillAssetFilter = 'all' | 'used' | 'untested' | 'failing' | 'stale' | 'external'
+export type SkillAssetFilter = 'all' | 'used' | 'untested' | 'failing' | 'stale' | 'external' | 'retired'
 
 /** The health state to show: the ledger's own, or the state its counters imply before the weekly sync. */
 function skillHealthState(sk: SkillAssetRecord): SkillHealthState {
+  if (sk.health_state === 'retired') return 'retired'
   if ((sk.fail_count || 0) >= 3) return 'failing'
   const known = sk.health_state
-  if (known === 'active' || known === 'failing' || known === 'stale' || known === 'external' || known === 'untested') {
+  if (
+    known === 'active' ||
+    known === 'failing' ||
+    known === 'stale' ||
+    known === 'external' ||
+    known === 'untested'
+  ) {
     return known
   }
   if ((sk.origin || '') === 'observed' && !(sk.source_dir || '').trim()) return 'external'
@@ -58,12 +65,13 @@ export const AssetsFreshnessTab: React.FC<{
       .filter((sk) => {
         const health = skillHealthState(sk)
         const inv = sk.invoke_count || 0
-        if (skillFilter === 'used') return inv > 0
-        if (skillFilter === 'untested') return inv === 0
+        if (skillFilter === 'used') return inv > 0 && health !== 'retired'
+        if (skillFilter === 'untested') return inv === 0 && health !== 'retired'
         if (skillFilter === 'failing') return health === 'failing'
         if (skillFilter === 'stale') return health === 'stale'
         if (skillFilter === 'external') return health === 'external'
-        return true
+        if (skillFilter === 'retired') return health === 'retired'
+        return health !== 'retired'
       })
       .filter((sk) =>
         !q
@@ -154,6 +162,7 @@ export const AssetsFreshnessTab: React.FC<{
                 <option value="failing">异常需检修</option>
                 <option value="stale">闲置零调用</option>
                 <option value="external">外部观测</option>
+                <option value="retired">已下架</option>
               </select>
             </ListToolbar>
           )}
@@ -191,6 +200,11 @@ export const AssetsFreshnessTab: React.FC<{
                         {health === 'external' && (
                           <span className="px-1.5 py-0.5 rounded bg-bg-sunk text-ink-3 text-[10.5px] font-medium border border-line-soft">
                             {SKILL_HEALTH_LABELS.external}
+                          </span>
+                        )}
+                        {health === 'retired' && (
+                          <span className="px-1.5 py-0.5 rounded bg-bg-sunk text-ink-4 text-[10.5px] font-medium border border-line-soft line-through">
+                            {SKILL_HEALTH_LABELS.retired}
                           </span>
                         )}
                         {health === 'untested' && (

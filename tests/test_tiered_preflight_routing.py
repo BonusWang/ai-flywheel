@@ -204,3 +204,59 @@ def test_rule_bound_skill_still_surfaces_in_fast_mode(tmp_path: Path) -> None:
     assert resp.anti_laziness_mode == "fast"
     assert len(resp.matched_rules) == 1
     assert [s["name"] for s in resp.suggested_skills] == ["db-inspector"]
+
+
+def test_cjk_skill_triggers_negative_stripping_and_english_noise_guard(tmp_path: Path) -> None:
+    rt = _tiered_runtime(tmp_path)
+    skills_dir = Path(rt.cfg.capabilities.skills_dirs[0])
+    (skills_dir / "deploy-checker").mkdir(parents=True)
+    (skills_dir / "deploy-checker" / "SKILL.md").write_text(
+        "---\n"
+        "name: deploy-checker\n"
+        'description: "核对服务发布镜像版本与部署后冒烟。触发：镜像部署/环境发布/版本核对/冒烟。不触发：纯代码重构、翻译、闲聊。"\n'
+        "---\n# body\n",
+        encoding="utf-8",
+    )
+    (skills_dir / "restate-prompt").mkdir(parents=True)
+    (skills_dir / "restate-prompt" / "SKILL.md").write_text(
+        "---\n"
+        "name: restate-prompt\n"
+        'description: "Use when the user asks you to restate their request in your own words to confirm understanding before acting. Do not use for routine coding."\n'
+        "---\n# body\n",
+        encoding="utf-8",
+    )
+    (skills_dir / "doc-authoring").mkdir(parents=True)
+    (skills_dir / "doc-authoring" / "SKILL.md").write_text(
+        "---\n"
+        "name: doc-authoring\n"
+        'description: "Writing agent instructions. 触发：SKILL.md/AGENTS.md/CLAUDE.md/渐进披露。不触发：普通周报、代码注释。"\n'
+        "---\n# body\n",
+        encoding="utf-8",
+    )
+
+    # 1. Chinese 2-char & explicit trigger clause hits in execution mode
+    hits = rt.activation.suggest_skills("帮我排查一下这次镜像部署的环境发布版本核对情况", [], mode="execution")
+    assert [s["name"] for s in hits][:1] == ["deploy-checker"]
+
+    # 2. Negative clause terms ("翻译", "重构", "闲聊") MUST NOT trigger deploy-checker
+    neg_hits = rt.activation.suggest_skills("帮我把这段文本翻译成英文并顺便做个代码重构", [], mode="execution")
+    assert "deploy-checker" not in [s["name"] for s in neg_hits]
+
+    # 3. Generic English words ("request", "confirm", "understanding", "before", "own", "words")
+    # MUST NOT trigger restate-prompt
+    en_noise = rt.activation.suggest_skills(
+        "Please confirm your understanding of the user request and check your own words before starting",
+        [],
+        mode="baseline",
+    )
+    assert "restate-prompt" not in [s["name"] for s in en_noise]
+
+    # 4. Dotted high-signal filenames trigger doc-authoring, while generic doc writing does not
+    doc_hit = rt.activation.suggest_skills("帮我重构这份 SKILL.md 和 AGENTS.md", [], mode="execution")
+    assert [s["name"] for s in doc_hit][:1] == ["doc-authoring"]
+    doc_noise = rt.activation.suggest_skills(
+        "When creating and editing markdown documents for weekly release notes",
+        [],
+        mode="execution",
+    )
+    assert "doc-authoring" not in [s["name"] for s in doc_noise]
