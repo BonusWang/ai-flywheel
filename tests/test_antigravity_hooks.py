@@ -385,6 +385,11 @@ def test_connect_guides_include_antigravity_template(tmp_path: Path) -> None:
     assert "ai-flywheel" in hooks_cfg
     assert set(hooks_cfg["ai-flywheel"].keys()) == {"SessionStart", "PreInvocation", "Stop"}
 
+    codex_hooks = json.loads(by_id["codex"]["hook_config"])["hooks"]
+    pre_tool_entry = codex_hooks["PreToolUse"][0]["hooks"][0]
+    assert "--timeout 0.8" in pre_tool_entry["command"]
+    assert pre_tool_entry["timeout"] == 8
+
 
 def test_background_bot_and_internal_workspaces_bypass_all_hooks(tmp_path: Path) -> None:
     """Tier 1 bypass: scheduled bots & Codex internal helper workspaces skip everything."""

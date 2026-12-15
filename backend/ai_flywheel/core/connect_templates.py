@@ -6,8 +6,11 @@ from typing import Any
 from ai_flywheel.config import FlywheelConfig
 
 
-def _thin_hook_cmd(base_url: str, client: str) -> str:
-    return f"flywheel hook-forward {client} --url {base_url}"
+def _thin_hook_cmd(base_url: str, client: str, timeout: float | None = None) -> str:
+    cmd = f"flywheel hook-forward {client} --url {base_url}"
+    if timeout is not None:
+        cmd = f"{cmd} --timeout {timeout:g}"
+    return cmd
 
 
 def build_client_connect_guides(cfg: FlywheelConfig) -> dict[str, Any]:
@@ -23,13 +26,37 @@ def build_client_connect_guides(cfg: FlywheelConfig) -> dict[str, Any]:
         {
             "hooks": {
                 "UserPromptSubmit": [
-                    {"hooks": [{"type": "command", "command": _thin_hook_cmd(base_url, "codex")}]}
+                    {
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": _thin_hook_cmd(base_url, "codex"),
+                                "timeout": 8,
+                            }
+                        ]
+                    }
                 ],
                 "PreToolUse": [
-                    {"hooks": [{"type": "command", "command": _thin_hook_cmd(base_url, "codex")}]}
+                    {
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": _thin_hook_cmd(base_url, "codex", timeout=0.8),
+                                "timeout": 8,
+                            }
+                        ]
+                    }
                 ],
                 "SessionEnd": [
-                    {"hooks": [{"type": "command", "command": _thin_hook_cmd(base_url, "codex")}]}
+                    {
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": _thin_hook_cmd(base_url, "codex"),
+                                "timeout": 4,
+                            }
+                        ]
+                    }
                 ],
             }
         },

@@ -69,7 +69,18 @@ def _run_hook_forward(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="flywheel hook-forward")
     parser.add_argument("client", help="Client name, e.g. codex, claude-code, or antigravity")
     parser.add_argument("--url", default="http://127.0.0.1:8765", help="Base URL of running ai-flywheel server")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        help=f"Fail-open HTTP/wall-clock timeout in seconds (default: {HOOK_FORWARD_TIMEOUT_SECONDS})",
+    )
     args = parser.parse_args(argv)
+    timeout_sec = (
+        HOOK_FORWARD_TIMEOUT_SECONDS
+        if args.timeout is None
+        else max(0.2, float(args.timeout))
+    )
     raw = _read_stdin_utf8()
     event = _extract_hook_event(raw)
     endpoint = f"{args.url.rstrip('/')}/api/hooks/{args.client}"
@@ -82,7 +93,7 @@ def _run_hook_forward(argv: list[str]) -> int:
                 data=raw.encode("utf-8"),
                 headers={"Content-Type": "application/json"},
             )
-            with urllib.request.urlopen(req, timeout=HOOK_FORWARD_TIMEOUT_SECONDS) as resp:
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
                 body = resp.read().decode("utf-8")
             if isinstance(json.loads(body), dict):
                 result.append(body)
@@ -91,7 +102,7 @@ def _run_hook_forward(argv: list[str]) -> int:
 
     worker = threading.Thread(target=_forward, daemon=True)
     worker.start()
-    worker.join(HOOK_FORWARD_TIMEOUT_SECONDS)
+    worker.join(timeout_sec)
     is_agy_pre_tool = str(args.client or "").strip().lower() == "antigravity" and event == "PreToolUse"
     if is_agy_pre_tool:
         # Antigravity PreToolUse requires empty stdout to pass through without denying.

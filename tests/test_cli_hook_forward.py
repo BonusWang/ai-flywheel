@@ -257,3 +257,32 @@ def test_hook_forward_fails_open_when_stdin_read_raises(monkeypatch, capsys) -> 
     monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=None: _OkResp())
     assert cli.main(["hook-forward", "codex"]) == 0
     assert capsys.readouterr().out == '{"continue": true}'
+
+
+def test_hook_forward_respects_explicit_timeout_override(monkeypatch, capsys) -> None:
+    seen: dict[str, object] = {}
+
+    class _Resp:
+        def read(self) -> bytes:
+            return b'{"continue": true}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc) -> bool:
+            return False
+
+    def _urlopen(req, timeout=None):
+        seen["timeout"] = timeout
+        return _Resp()
+
+    monkeypatch.setattr("urllib.request.urlopen", _urlopen)
+    monkeypatch.setattr(sys, "stdin", type("_Stdin", (), {"read": staticmethod(lambda: "{}")})())
+    assert cli.main(["hook-forward", "codex", "--timeout", "0.8"]) == 0
+    assert capsys.readouterr().out == '{"continue": true}'
+    assert seen["timeout"] == 0.8
+
+    # Lower bound clamp protects against invalid zero/negative budgets
+    assert cli.main(["hook-forward", "codex", "--timeout", "0.01"]) == 0
+    assert capsys.readouterr().out == '{"continue": true}'
+    assert seen["timeout"] == 0.2
