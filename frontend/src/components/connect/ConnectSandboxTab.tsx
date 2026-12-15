@@ -17,7 +17,7 @@ interface Props {
   onGlobalRefresh: () => void
 }
 
-/** Tab 3 of ConnectPolicyPage: interactive preflight activation simulator. */
+/** Tab 3 of SettingsPage: interactive preflight activation simulator. */
 export const ConnectSandboxTab: React.FC<Props> = ({ onGlobalRefresh }) => {
   const toast = useToast()
   const [pfPrompt, setPfPrompt] = useState('修复接口报错并做真实验证')

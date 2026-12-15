@@ -16,9 +16,10 @@ import type { CoreCardPayload } from '../../types'
 export const CoreCardModal: React.FC<{
   open: boolean
   card: CoreCardPayload | null
+  loading?: boolean
   onClose: () => void
   onRebuilt?: (updated: CoreCardPayload) => void
-}> = ({ open, card, onClose, onRebuilt }) => {
+}> = ({ open, card, loading = false, onClose, onRebuilt }) => {
   const [refreshing, setRefreshing] = useState(false)
   const toast = useToast()
 
@@ -61,6 +62,12 @@ export const CoreCardModal: React.FC<{
     >
       {card ? (
         <MarkdownView content={card.content} />
+      ) : loading ? (
+        <div className="space-y-2.5" aria-busy="true">
+          <div className="skeleton-block h-4 w-48" />
+          <div className="skeleton-block h-4 w-full" />
+          <div className="skeleton-block h-4 w-5/6" />
+        </div>
       ) : (
         <p className="text-[13px] text-ink-4">暂无速查卡内容。</p>
       )}

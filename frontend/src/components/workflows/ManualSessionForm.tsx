@@ -15,7 +15,7 @@ const CLIENT_OPTIONS = ['codex', 'claude-code', 'claude', 'antigravity', 'generi
  * The manual session quick-entry form.
  * Auto-focuses the title input when opened, closes on Escape, and preserves draft text.
  */
-export const ManualSessionModal: React.FC<{
+export const ManualSessionForm: React.FC<{
   open?: boolean
   busy: boolean
   client: string

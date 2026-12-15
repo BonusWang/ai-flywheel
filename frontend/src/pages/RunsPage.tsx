@@ -7,9 +7,9 @@ import { AnimatedNumber } from '../components/ui/AnimatedNumber'
 import { Collapse } from '../components/ui/Collapse'
 import { useToast } from '../components/ui/Toast'
 import {
-  ManualSessionModal,
+  ManualSessionForm,
   type ManualSessionInput,
-} from '../components/workflows/ManualSessionModal'
+} from '../components/workflows/ManualSessionForm'
 import { QueueInventoryPanel } from '../components/workflows/QueueInventoryPanel'
 import { RunPipelineRow } from '../components/workflows/RunPipelineRow'
 import type { WorkflowDetailTab } from '../components/workflows/RunDetailPanel'
@@ -79,7 +79,7 @@ const EMPTY_QUEUE_SUMMARY: QueueSummary = {
   estimated_batches: 0,
 }
 
-export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, intent }) => {
+export const RunsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, intent }) => {
   const toast = useToast()
   const dicts = useDicts()
   const [runs, setRuns] = useState<WorkflowRunRecord[]>([])
@@ -627,7 +627,7 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
       {/* Smooth collapsible manual quick-entry form */}
       <Collapse open={showNewSession}>
         <div className="pb-1">
-          <ManualSessionModal
+          <ManualSessionForm
             open={showNewSession}
             busy={busy}
             client={newClient}

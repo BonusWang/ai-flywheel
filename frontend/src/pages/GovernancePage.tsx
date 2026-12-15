@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { ChevronDown, Layers, Plus } from 'lucide-react'
 import type { RouteIntent } from '../App'
-import { api } from '../api'
 import { PillTabs } from '../components/PageLayout'
 import { AssetsFreshnessTab } from '../components/rules/AssetsFreshnessTab'
 import { CluesObservationsTab } from '../components/rules/CluesObservationsTab'
@@ -9,31 +8,18 @@ import { CoreCardModal } from '../components/rules/CoreCardModal'
 import { OutcomesLedgerTab } from '../components/rules/OutcomesLedgerTab'
 import { PolicyYamlTab } from '../components/rules/PolicyYamlTab'
 import { RulesListTab } from '../components/rules/RulesListTab'
+import {
+  useGovernanceData,
+  type GovernanceTabKey,
+} from '../components/rules/useGovernanceData'
 import { AnimatedNumber } from '../components/ui/AnimatedNumber'
 import { Collapse } from '../components/ui/Collapse'
-import { useToast } from '../components/ui/Toast'
 import { dictLabel, useDicts } from '../lib/DictsContext'
-import { errorMessage } from '../lib/errors'
 import { RULE_AUDIT_ACTION_LABELS, RULE_STATUS_LABELS } from '../lib/labels'
-import type {
-  CoreCardPayload,
-  DissentRecord,
-  GrowthMetricsLive,
-  KnowledgeDocSummary,
-  MistakeObservation,
-  OutcomeRecord,
-  PolicyItem,
-  PolicySet,
-  RetroItem,
-  RuleAuditItem,
-  RuleAuditReport,
-  RuleRecord,
-  SkillAssetRecord,
-} from '../types'
-
-type RulesTabKey = 'rules' | 'clues' | 'assets' | 'outcomes' | 'guidelines'
+import type { OverviewResponse, RuleAuditItem, RuleRecord } from '../types'
 
 interface Props {
+  overview?: OverviewResponse | null
   refreshToken: number
   onGlobalRefresh: () => void
   intent?: RouteIntent
@@ -58,29 +44,23 @@ const AUDIT_ORDER: ReadonlyArray<RuleAuditItem['action']> = [
   'keep',
 ]
 
-export const RulesRetroPage: React.FC<Props> = ({
+const TabSkeleton: React.FC = () => (
+  <div className="card p-5 space-y-3" aria-busy="true">
+    <div className="skeleton-block h-5 w-44" />
+    <div className="skeleton-block h-14 w-full" />
+    <div className="skeleton-block h-14 w-full" />
+    <div className="skeleton-block h-14 w-full" />
+  </div>
+)
+
+export const GovernancePage: React.FC<Props> = ({
+  overview,
   refreshToken,
   onGlobalRefresh,
   intent,
 }) => {
-  const toast = useToast()
   const dicts = useDicts()
-  const [tab, setTab] = useState<RulesTabKey>(intent?.rulesTab || 'rules')
-  const [loadedOnce, setLoadedOnce] = useState(false)
-  const [rules, setRules] = useState<RuleRecord[]>([])
-  const [dissentsByRule, setDissentsByRule] = useState<Record<string, DissentRecord[]>>({})
-  const [dissents, setDissents] = useState<DissentRecord[]>([])
-  const [observations, setObservations] = useState<MistakeObservation[]>([])
-  const [growth, setGrowth] = useState<GrowthMetricsLive | null>(null)
-  const [retros, setRetros] = useState<RetroItem[]>([])
-  const [skills, setSkills] = useState<SkillAssetRecord[]>([])
-  const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDocSummary[]>([])
-  const [outcomes, setOutcomes] = useState<OutcomeRecord[]>([])
-  const [coreCard, setCoreCard] = useState<CoreCardPayload | null>(null)
-  const [policies, setPolicies] = useState<PolicySet | null>(null)
-  const [policiesError, setPoliciesError] = useState<string | null>(null)
-  const [audit, setAudit] = useState<RuleAuditReport | null>(null)
-  const [auditError, setAuditError] = useState<string | null>(null)
+  const [tab, setTab] = useState<GovernanceTabKey>(intent?.rulesTab || 'rules')
   const [auditOpen, setAuditOpen] = useState(false)
   const [showCoreCard, setShowCoreCard] = useState(false)
   const [filter, setFilter] = useState<string>('all')
@@ -91,78 +71,44 @@ export const RulesRetroPage: React.FC<Props> = ({
     if (intent.rulesTab) setTab(intent.rulesTab)
   }, [intent?.nonce, intent?.rulesTab])
 
-  /**
-   * Every read is stamped with a number and only the newest one may write to the page: a
-   * slower response that was issued earlier is dropped instead of overwriting what a later
-   * read — or a write, which bumps the number too — has already established.
-   */
-  const loadSeqRef = useRef(0)
+  const {
+    growth,
+    growthLoaded,
+    rules,
+    dissentsByRule,
+    audit,
+    auditError,
+    observations,
+    dissents,
+    retros,
+    skills,
+    knowledgeDocs,
+    outcomes,
+    policies,
+    policiesError,
+    coreCard,
+    coreCardLoading,
+    loadedTabs,
+    reloadActive,
+    retryPolicies,
+    updatePolicyInCache,
+    updateCoreCardInCache,
+  } = useGovernanceData({
+    activeTab: tab,
+    refreshToken,
+    coreCardOpen: showCoreCard,
+    onGlobalRefresh,
+  })
 
-  const loadAll = useCallback(async () => {
-    const seq = (loadSeqRef.current += 1)
-    // The audit only decorates the rules and the policies only fill the 执行规矩 tab: each
-    // fails on its own, with its own message, instead of emptying the whole page.
-    let auditFailure: unknown = null
-    let policyFailure: unknown = null
-    try {
-      const [rRes, dRes, qRes, pRes, oRes, gRes, sRes, kRes, outRes, ccRes, aRes] = await Promise.all([
-        api.listRules(),
-        api.listDissents().catch(() => ({ dissents: [] })),
-        api.listRetro(),
-        api.listPolicies().catch((e: unknown) => {
-          policyFailure = e
-          return { policies: null }
-        }),
-        api.listObservations(),
-        api.growthMetrics(),
-        api.listSkills().catch(() => ({ skills: [], probed_count: 0 })),
-        api.listKnowledge().catch(() => ({ sink_type: '', root: '', documents: [] })),
-        api.listOutcomes().catch(() => ({ outcomes: [] })),
-        api.coreCard().catch(() => null),
-        api.auditRules().catch((e: unknown) => {
-          auditFailure = e
-          return null
-        }),
-      ])
-      if (seq !== loadSeqRef.current) return
-      setRules(rRes.rules)
-      setDissentsByRule(rRes.dissents_by_rule || {})
-      setDissents(dRes.dissents || [])
-      setRetros(qRes.items)
-      setPolicies(pRes.policies)
-      setPoliciesError(policyFailure ? errorMessage(policyFailure, '加载策略失败') : null)
-      setObservations(oRes.observations)
-      setGrowth(gRes.live)
-      setSkills(sRes.skills)
-      setKnowledgeDocs(kRes.documents)
-      setOutcomes(outRes.outcomes)
-      if (ccRes) setCoreCard(ccRes)
-      setAudit(aRes)
-      setAuditError(aRes ? null : auditFailure ? errorMessage(auditFailure, '规则审计不可用') : null)
-      setLoadedOnce(true)
-    } catch (error: unknown) {
-      // A read that is no longer the newest one must not decide that the page has loaded either.
-      if (seq !== loadSeqRef.current) return
-      setLoadedOnce(true)
-      throw error
-    }
-  }, [])
-
-  useEffect(() => {
-    loadAll().catch(() => setLoadedOnce(true))
-  }, [refreshToken, loadAll])
-
-  const reload = useCallback(async () => {
-    await loadAll()
-    onGlobalRefresh()
-  }, [loadAll, onGlobalRefresh])
-
-  const actionRequiredCount =
-    observations.filter(
-      (o) =>
-        o.status === 'observing' &&
-        (o.severity_grade === 'red_silent' || o.occurrence_count >= 3)
-    ).length + dissents.filter((d) => d.status === 'open').length
+  const actionRequiredCount = useMemo(
+    () =>
+      observations.filter(
+        (o) =>
+          o.status === 'observing' &&
+          (o.severity_grade === 'red_silent' || o.occurrence_count >= 3)
+      ).length + dissents.filter((d) => d.status === 'open').length,
+    [observations, dissents]
+  )
 
   const statusCounts = useMemo(() => {
     const counts: Record<string, number> = { all: rules.length }
@@ -329,7 +275,7 @@ export const RulesRetroPage: React.FC<Props> = ({
             </span>
           </button>
         </div>
-      ) : !loadedOnce ? (
+      ) : !growthLoaded ? (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3" aria-busy="true">
           {[0, 1, 2].map((i) => (
             <div key={i} className="card px-4 py-3.5">
@@ -343,14 +289,28 @@ export const RulesRetroPage: React.FC<Props> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <PillTabs
           items={[
-            { key: 'rules', label: '避坑规则', count: rules.length },
-            { key: 'clues', label: '错题与分歧', count: actionRequiredCount },
+            {
+              key: 'rules',
+              label: '避坑规则',
+              count: loadedTabs.rules ? rules.length : overview?.metrics.rules_total,
+            },
+            {
+              key: 'clues',
+              label: '错题与分歧',
+              count: loadedTabs.clues ? actionRequiredCount : undefined,
+            },
             {
               key: 'assets',
               label: 'Skill 与保鲜',
-              count: skills.length + knowledgeDocs.filter((d) => d.is_expired).length,
+              count: loadedTabs.assets
+                ? skills.length + knowledgeDocs.filter((d) => d.is_expired).length
+                : undefined,
             },
-            { key: 'outcomes', label: '完工验收', count: outcomes.length },
+            {
+              key: 'outcomes',
+              label: '完工验收',
+              count: loadedTabs.outcomes ? outcomes.length : undefined,
+            },
             {
               key: 'guidelines',
               label: '执行规矩',
@@ -360,7 +320,7 @@ export const RulesRetroPage: React.FC<Props> = ({
             },
           ]}
           active={tab}
-          onChange={(k) => setTab(k as RulesTabKey)}
+          onChange={(k) => setTab(k as GovernanceTabKey)}
         />
 
         {tab === 'rules' && rules.length > 0 && (
@@ -501,46 +461,58 @@ export const RulesRetroPage: React.FC<Props> = ({
           </Collapse>
         </div>
 
-        <RulesListTab
-          rules={filteredRules}
-          dissentsByRule={dissentsByRule}
-          auditById={auditById}
-          showCreate={showCreate}
-          onCloseCreate={() => setShowCreate(false)}
-          onChanged={reload}
-          onResetStatusFilter={filter !== 'all' ? () => setFilter('all') : undefined}
-        />
+        {!loadedTabs.rules && rules.length === 0 ? (
+          <TabSkeleton />
+        ) : (
+          <RulesListTab
+            rules={filteredRules}
+            dissentsByRule={dissentsByRule}
+            auditById={auditById}
+            showCreate={showCreate}
+            onCloseCreate={() => setShowCreate(false)}
+            onChanged={reloadActive}
+            onResetStatusFilter={filter !== 'all' ? () => setFilter('all') : undefined}
+          />
+        )}
       </div>
 
       {tab === 'clues' && (
         <div key="clues-tab" className="animate-tab-enter">
-          <CluesObservationsTab
-            observations={observations}
-            dissents={dissents}
-            retros={retros}
-            initialSubView={intent?.cluesSub}
-            intentNonce={intent?.nonce}
-            onChanged={reload}
-          />
+          {!loadedTabs.clues ? (
+            <TabSkeleton />
+          ) : (
+            <CluesObservationsTab
+              observations={observations}
+              dissents={dissents}
+              retros={retros}
+              initialSubView={intent?.cluesSub}
+              intentNonce={intent?.nonce}
+              onChanged={reloadActive}
+            />
+          )}
         </div>
       )}
 
       {tab === 'assets' && (
         <div key="assets-tab" className="animate-tab-enter">
-          <AssetsFreshnessTab
-            skills={skills}
-            knowledgeDocs={knowledgeDocs}
-            initialDocFilter={intent?.assetsDocFilter}
-            initialSkillFilter={intent?.assetsSkillFilter}
-            intentNonce={intent?.nonce}
-            onChanged={reload}
-          />
+          {!loadedTabs.assets ? (
+            <TabSkeleton />
+          ) : (
+            <AssetsFreshnessTab
+              skills={skills}
+              knowledgeDocs={knowledgeDocs}
+              initialDocFilter={intent?.assetsDocFilter}
+              initialSkillFilter={intent?.assetsSkillFilter}
+              intentNonce={intent?.nonce}
+              onChanged={reloadActive}
+            />
+          )}
         </div>
       )}
 
       {tab === 'outcomes' && (
         <div key="outcomes-tab" className="animate-tab-enter">
-          <OutcomesLedgerTab outcomes={outcomes} />
+          {!loadedTabs.outcomes ? <TabSkeleton /> : <OutcomesLedgerTab outcomes={outcomes} />}
         </div>
       )}
 
@@ -551,12 +523,8 @@ export const RulesRetroPage: React.FC<Props> = ({
             policies={policies}
             error={policiesError}
             overrideCount={overridden}
-            onRetry={loadAll}
-            onPolicySaved={(policy: PolicyItem) =>
-              setPolicies((prev) =>
-                policy.policy_id && prev ? { ...prev, [policy.policy_id]: policy } : prev
-              )
-            }
+            onRetry={retryPolicies}
+            onPolicySaved={updatePolicyInCache}
           />
         </div>
       </div>
@@ -564,11 +532,9 @@ export const RulesRetroPage: React.FC<Props> = ({
       <CoreCardModal
         open={showCoreCard}
         card={coreCard}
+        loading={coreCardLoading}
         onClose={() => setShowCoreCard(false)}
-        onRebuilt={(updated) => {
-          setCoreCard(updated)
-          toast.push('已重建 AI 随身速查卡（FLYWHEEL-CORE.md）')
-        }}
+        onRebuilt={updateCoreCardInCache}
       />
     </div>
   )

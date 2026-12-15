@@ -7,7 +7,7 @@ interface Props {
   connectData: ConnectPayload | null
 }
 
-/** Tab 1 of ConnectPolicyPage: AI client connection snippets and MCP capability list. */
+/** Tab 1 of SettingsPage: AI client connection snippets and MCP capability list. */
 export const ConnectClientsTab: React.FC<Props> = ({ connectData }) => {
   const [selectedClient, setSelectedClient] = useState('codex')
   const clientObj =

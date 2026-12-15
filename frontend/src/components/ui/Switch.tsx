@@ -3,7 +3,7 @@ import React from 'react'
 /**
  * Unified tactile Apple-style toggle switch.
  * Replaces raw browser checkboxes for on/off settings across AutomationsPage
- * and ConnectPolicyPage.
+ * and SettingsPage.
  */
 export const Switch: React.FC<{
   checked: boolean

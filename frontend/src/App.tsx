@@ -16,10 +16,10 @@ import { DictsProvider } from './lib/DictsContext'
 import { formatShanghaiToday } from './lib/labels'
 import { AboutPage } from './pages/AboutPage'
 import { AutomationsPage } from './pages/AutomationsPage'
-import { ConnectPolicyPage } from './pages/ConnectPolicyPage'
+import { GovernancePage } from './pages/GovernancePage'
 import { HomePage } from './pages/HomePage'
-import { RulesRetroPage } from './pages/RulesRetroPage'
-import { WorkflowsPage } from './pages/WorkflowsPage'
+import { RunsPage } from './pages/RunsPage'
+import { SettingsPage } from './pages/SettingsPage'
 import type { OverviewResponse } from './types'
 
 export type PageKey = 'home' | 'runs' | 'automations' | 'rules' | 'settings' | 'about'
@@ -406,7 +406,7 @@ function AppShell() {
           <div key={page} className="animate-page-enter">
             {page === 'home' && <HomePage overview={overview} onNavigate={navigate} />}
             {page === 'runs' && (
-              <WorkflowsPage
+              <RunsPage
                 refreshToken={runsRefreshToken}
                 onGlobalRefresh={refreshAll}
                 intent={routeIntent}
@@ -420,14 +420,15 @@ function AppShell() {
               />
             )}
             {page === 'rules' && (
-              <RulesRetroPage
+              <GovernancePage
+                overview={overview}
                 refreshToken={refreshToken}
                 onGlobalRefresh={refreshAll}
                 intent={routeIntent}
               />
             )}
             {page === 'settings' && (
-              <ConnectPolicyPage
+              <SettingsPage
                 intent={routeIntent}
                 onNavigate={navigate}
                 onGlobalRefresh={refreshAll}

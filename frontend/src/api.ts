@@ -380,7 +380,7 @@ export const api = {
     ),
 
   connectInfo: () => req<ConnectPayload>('/api/site/connect'),
-  updateConfig: (patch: Record<string, any>) =>
+  updateConfig: (patch: Record<string, unknown>) =>
     req<ConfigSaveResponse>('/api/site/config', {
       method: 'PUT',
       body: JSON.stringify(patch),
