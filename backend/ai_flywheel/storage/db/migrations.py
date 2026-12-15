@@ -61,6 +61,8 @@ class MigrationsMixin:
             self._migrate_to_v4(conn, preexisting=preexisting)
             # Additive queue hierarchy columns: must run even on preexisting v4 DBs.
             self._ensure_queue_hierarchy_columns(conn)
+            # Additive outcome attribution columns: must run even on preexisting v4 DBs.
+            self._ensure_outcome_columns(conn)
             # Repair legacy Skill failure counts inflated by partial/unverified outcomes.
             self._reconcile_partial_skill_failures(conn)
             # Reconcile observing mistakes whose root_cause_key already matches an active rule.
@@ -351,6 +353,12 @@ class MigrationsMixin:
         self._ensure_column(conn, "distill_queue", "is_subagent", "INTEGER NOT NULL DEFAULT 0")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_distill_queue_parent ON distill_queue(parent_session_key, status)"
+        )
+
+    def _ensure_outcome_columns(self, conn: sqlite3.Connection) -> None:
+        """Idempotently add additive outcome attribution columns to existing DBs."""
+        self._ensure_column(
+            conn, "outcomes", "used_knowledge_paths_json", "TEXT NOT NULL DEFAULT '[]'"
         )
 
     def _reconcile_partial_skill_failures(self, conn: sqlite3.Connection) -> None:

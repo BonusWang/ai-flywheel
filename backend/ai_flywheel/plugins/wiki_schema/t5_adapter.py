@@ -102,36 +102,35 @@ def _split_draft_body(raw_body: str) -> DraftLayout:
             current.append(line)
             started = True
             continue
-        if True:
-            heading = _HEADING_RE.match(line)
-            if heading:
-                level, text = len(heading.group(1)), heading.group(2).strip()
-                if level == 2:
-                    current = []
-                    layout.sections.append((text, current))
+        heading = _HEADING_RE.match(line)
+        if heading:
+            level, text = len(heading.group(1)), heading.group(2).strip()
+            if level == 2:
+                current = []
+                layout.sections.append((text, current))
+                started = True
+                continue
+            if level == 1:
+                if not started:
                     started = True
                     continue
-                if level == 1:
-                    if not started:
-                        started = True
-                        continue
-                    line = f"### {text}"
-            else:
-                trigger = _TRIGGER_LINE_RE.match(line)
-                if trigger:
-                    layout.trigger = layout.trigger or trigger.group(1).strip()
-                    started = True
-                    continue
-                conclusion = _CONCLUSION_LINE_RE.match(line)
-                if conclusion:
-                    layout.conclusion = layout.conclusion or conclusion.group(1).strip()
-                    started = True
-                    continue
-                verdict = _VERDICT_LINE_RE.match(line)
-                if verdict:
-                    layout.verdict = layout.verdict or verdict.group(1).strip()
-                    started = True
-                    continue
+                line = f"### {text}"
+        else:
+            trigger = _TRIGGER_LINE_RE.match(line)
+            if trigger:
+                layout.trigger = layout.trigger or trigger.group(1).strip()
+                started = True
+                continue
+            conclusion = _CONCLUSION_LINE_RE.match(line)
+            if conclusion:
+                layout.conclusion = layout.conclusion or conclusion.group(1).strip()
+                started = True
+                continue
+            verdict = _VERDICT_LINE_RE.match(line)
+            if verdict:
+                layout.verdict = layout.verdict or verdict.group(1).strip()
+                started = True
+                continue
         if line.strip():
             started = True
         current.append(line)

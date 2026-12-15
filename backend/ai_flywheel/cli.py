@@ -150,8 +150,14 @@ def main(argv: list[str] | None = None) -> int:
     p_explain.add_argument("--json", action="store_true", help="Print the report as JSON")
 
     p_hook = sub.add_parser("hook-forward", help="Thin fail-open hook forwarder reading stdin JSON")
-    p_hook.add_argument("client", help="Client name, e.g. codex or claude-code")
+    p_hook.add_argument("client", help="Client name, e.g. codex, claude-code, or antigravity")
     p_hook.add_argument("--url", default="http://127.0.0.1:8765", help="Base URL of running ai-flywheel server")
+    p_hook.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        help=f"Fail-open HTTP/wall-clock timeout in seconds (default: {HOOK_FORWARD_TIMEOUT_SECONDS})",
+    )
 
     p_fcheck = sub.add_parser("feishu-check", help="Verify the Feishu interactive approval link via a running serve")
     p_fcheck.add_argument("--url", default="http://127.0.0.1:8765", help="Base URL of the running ai-flywheel serve")
@@ -363,7 +369,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.command == "hook-forward":
-        return _run_hook_forward([args.client, "--url", args.url])
+        fwd_argv = [args.client, "--url", args.url]
+        if args.timeout is not None:
+            fwd_argv.extend(["--timeout", str(args.timeout)])
+        return _run_hook_forward(fwd_argv)
 
     if args.command == "serve":
         import uvicorn

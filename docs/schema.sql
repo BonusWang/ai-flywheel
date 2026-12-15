@@ -100,6 +100,7 @@ CREATE TABLE IF NOT EXISTS outcomes (
     applied_rule_ids_json TEXT NOT NULL,
     artifacts_json TEXT NOT NULL,
     revalidation_effects_json TEXT NOT NULL DEFAULT '[]',
+    used_knowledge_paths_json TEXT NOT NULL DEFAULT '[]',
     rule_attributions_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT '',

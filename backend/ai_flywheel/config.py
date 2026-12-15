@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any, Literal
 
@@ -58,7 +59,6 @@ class ProfileConfig(BaseModel):
 
 class CapabilitiesConfig(BaseModel):
     skills_dirs: list[str] = Field(default_factory=list)
-    agents_dirs: list[str] = Field(default_factory=list)
 
 
 class ScanSourceConfig(BaseModel):
@@ -209,7 +209,6 @@ class KnowledgeSinkConfig(BaseModel):
 class WorkflowConfig(BaseModel):
     schedule_enabled: bool = False
     daily_cron: str = "0 20 * * *"
-    weekly_exception_cron: str = "0 20 * * 5"
     friday_weekly_enabled: bool = True
     approval_mode: str = "always"  # smart | always | auto
     high_write_count_threshold: int = 6
@@ -530,6 +529,7 @@ def _apply_env_knowledge_sink(raw: dict[str, Any]) -> dict[str, Any]:
         "FLYWHEEL_WIKI_PYTHON": "wiki_python",
         "FLYWHEEL_WIKI_BASH": "wiki_bash",
         "FLYWHEEL_WIKI_GATE_EVIDENCE_DIR": "wiki_gate_evidence_dir",
+        "FLYWHEEL_D2_WORK_ROOT_ENV": "wiki_d2_work_root_env",
     }
     for env_key, field_name in str_map.items():
         val = os.environ.get(env_key)
@@ -618,11 +618,7 @@ def load_config(config_path: str | Path | None = None, base_dir: str | Path | No
             if not base_dir:
                 resolved_base = target_path.parent
         else:
-            candidate = resolved_base / "flywheel.yaml"
-            if candidate.exists():
-                target_path = candidate
-            else:
-                target_path = candidate  # default save location
+            target_path = resolved_base / "flywheel.yaml"  # default load / save location
 
     raw: dict[str, Any] = {}
     if target_path and target_path.exists():
@@ -659,9 +655,26 @@ def save_config(cfg: FlywheelConfig, path: Path | None = None) -> Path:
         triage_data["exclude_content_prefixes"] = [
             p for p in (triage_data.get("exclude_content_prefixes") or []) if p not in ext_set
         ]
-    tmp = target.with_suffix(".yaml.tmp")
-    tmp.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
-    tmp.replace(target)
+    rendered = yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
+    normalized = rendered.replace("\r\n", "\n").replace("\r", "\n")
+    expected_bytes = normalized.encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+        dir=target.parent,
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(normalized)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    actual_bytes = target.read_bytes()
+    if actual_bytes != expected_bytes:
+        raise OSError(f"Config write verification failed for {target}: read-back bytes mismatch")
     return target
 
 

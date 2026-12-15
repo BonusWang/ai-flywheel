@@ -13,6 +13,7 @@ import json
 import logging
 import subprocess
 import threading
+from collections import OrderedDict
 from typing import Callable
 
 from ai_flywheel.plugins.feishu.lark_cli import LarkCliRunner
@@ -20,6 +21,7 @@ from ai_flywheel.plugins.feishu.lark_cli import LarkCliRunner
 logger = logging.getLogger("ai_flywheel.feishu_listen")
 
 READY_MARKER = "[event] ready"
+MAX_SEEN_EVENT_IDS = 10_000
 
 
 def classify_failure(stderr_text: str, code: int) -> str:
@@ -33,6 +35,8 @@ def classify_failure(stderr_text: str, code: int) -> str:
 
 
 class FeishuClickListener:
+    _max_seen_event_ids: int = MAX_SEEN_EVENT_IDS
+
     def __init__(
         self,
         runner: LarkCliRunner,
@@ -45,6 +49,7 @@ class FeishuClickListener:
         ready_timeout: float = 30.0,
         audit: Callable[[str, str], None] | None = None,
         should_run: Callable[[], bool] | None = None,
+        max_seen_event_ids: int = MAX_SEEN_EVENT_IDS,
     ) -> None:
         self._runner = runner
         # Read from the live config on every check: the consumer only runs while
@@ -67,7 +72,8 @@ class FeishuClickListener:
         self._state_reason = "not started"
         self._backoff_audit_kind: str | None = None
         self._consecutive = 0
-        self._seen_event_ids: set[str] = set()
+        self._max_seen_event_ids = max(1, int(max_seen_event_ids))
+        self._seen_event_ids: OrderedDict[str, None] = OrderedDict()
 
     # ---------------- state ----------------
 
@@ -298,9 +304,13 @@ class FeishuClickListener:
             return
         event_id = str(event.get("event_id") or "")
         if event_id:
+            if not isinstance(self._seen_event_ids, OrderedDict):
+                self._seen_event_ids = OrderedDict.fromkeys(self._seen_event_ids)
             if event_id in self._seen_event_ids:
                 return  # duplicate delivery of the same click
-            self._seen_event_ids.add(event_id)
+            self._seen_event_ids[event_id] = None
+            while len(self._seen_event_ids) > self._max_seen_event_ids:
+                self._seen_event_ids.popitem(last=False)
         try:
             self._on_click(event)
         except Exception:

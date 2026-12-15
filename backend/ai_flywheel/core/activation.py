@@ -22,7 +22,6 @@ from ai_flywheel.models import (
     PreflightResponse,
     RuleRecord,
     RuleStatus,
-    utc_now_iso,
 )
 from ai_flywheel.storage.db import FlywheelDB
 from ai_flywheel.storage.db.schema import extract_preflight_signal_terms
@@ -641,7 +640,7 @@ class ActivationEngine:
             "suggested_skills": [s["name"] for s in suggested_skills],
             "knowledge_pointers": [h["doc_path"] for h in knowledge_hits],
             "knowledge_retrieval_silenced": knowledge_silenced,
-            "created_at": utc_now_iso(),
+            "created_at": self.db._now_iso(),
         }
         _, receipt_hash = self.fs_store.write_receipt("preflight", receipt_id, receipt_payload)
         self.db.save_preflight_receipt(
@@ -684,6 +683,7 @@ class ActivationEngine:
             suggested_skills=suggested_skills,
             knowledge_hits=knowledge_hits,
             compact_context="\n".join(compact_lines),
+            created_at=receipt_payload["created_at"],
         )
 
     def register_rule(self, req: CreateRuleRequest, *, root_cause_key: str | None = None) -> RuleRecord:
@@ -705,7 +705,7 @@ class ActivationEngine:
         rid = req.rule_id or f"rule-{uuid.uuid4().hex[:8]}"
         existing = self.db.get_rule(rid)
         if existing:
-            now = utc_now_iso()
+            now = self.db._now_iso()
             existing.title = safe_title
             existing.domain = req.domain
             existing.projects = req.projects or existing.projects
@@ -741,7 +741,7 @@ class ActivationEngine:
                 )
             return self.db.upsert_rule(existing)
 
-        now = utc_now_iso()
+        now = self.db._now_iso()
         supersedes_id = (req.supersedes_rule_id or "").strip() or None
         rule = RuleRecord(
             rule_id=rid,
@@ -769,6 +769,8 @@ class ActivationEngine:
                     "version": 1,
                 }
             ],
+            created_at=now,
+            updated_at=now,
         )
         saved = self.db.upsert_rule(rule)
         if supersedes_id:
@@ -890,14 +892,15 @@ class ActivationEngine:
 
             prev_status = rule.status
             if check.result.value == "pass" and check.kind.value in {"real", "test"}:
+                now = self.db._now_iso()
                 rule.natural_pass_count += 1
                 if rule.status == RuleStatus.UNVERIFIED_ACTIVE:
                     rule.status = RuleStatus.VERIFIED_ACTIVE
                 if not rule.effective_from:
-                    rule.effective_from = utc_now_iso()
+                    rule.effective_from = now
                 rule.revalidation_history.append(
                     {
-                        "at": utc_now_iso(),
+                        "at": now,
                         "event": "natural_pass",
                         "outcome_id": outcome.outcome_id,
                         "kind": check.kind.value,
@@ -936,7 +939,7 @@ class ActivationEngine:
                     rule.status = RuleStatus.NEEDS_REVISION
                     rule.revalidation_history.append(
                         {
-                            "at": utc_now_iso(),
+                            "at": self.db._now_iso(),
                             "event": "recurrence_failed",
                             "outcome_id": outcome.outcome_id,
                             "from": prev_status.value,
@@ -1027,7 +1030,7 @@ class ActivationEngine:
         rule.status = RuleStatus.NEEDS_REVISION
         rule.revalidation_history.append(
             {
-                "at": utc_now_iso(),
+                "at": self.db._now_iso(),
                 "event": "signal_recurrence",
                 "session_key": session_key,
                 "reason": reason,
@@ -1041,7 +1044,7 @@ class ActivationEngine:
         rule = self.db.get_rule(rule_id)
         if not rule:
             return None
-        now = utc_now_iso()
+        now = self.db._now_iso()
         prev = rule.status.value
         rule.status = new_status
         if new_status in {RuleStatus.UNVERIFIED_ACTIVE, RuleStatus.VERIFIED_ACTIVE}:

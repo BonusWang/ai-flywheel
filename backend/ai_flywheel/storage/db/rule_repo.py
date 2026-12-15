@@ -1,7 +1,6 @@
-"""Rules, the mistake observation pool, dissents, skills and system settings."""
+"""Rules, the mistake observation pool and dissent records."""
 from __future__ import annotations
 
-import difflib
 import json
 import re
 import sqlite3
@@ -85,9 +84,6 @@ _DISSENT_CLAIM_PUNCTUATION = str.maketrans(
         "…": ".",
     }
 )
-#: Two normalized claims of at least this length count as the same claim from this ratio on.
-DISSENT_CLAIM_FUZZY_MIN_CHARS = 10
-DISSENT_CLAIM_FUZZY_RATIO = 0.9
 
 
 def _normalize_counter_claim(text: str) -> str:
@@ -106,7 +102,7 @@ def _same_counter_claim(left: str, right: str) -> bool:
 
 
 class RuleRepoMixin:
-    """Rules, the mistake observation pool, dissents, skills and settings."""
+    """Rules, the mistake observation pool and dissent records."""
 
 
     # ---------------- Rules ----------------
@@ -469,14 +465,17 @@ class RuleRepoMixin:
             )
             return int(cur.rowcount)
 
-    def archive_stale_low_severity_observations(self, *, days: int = 14) -> list[dict[str, Any]]:
+    def archive_stale_low_severity_observations(
+        self, *, days: int = 14, now_utc: datetime | None = None
+    ) -> list[dict[str, Any]]:
         """Auto-archive low-severity single-occurrence observing mistakes older than `days`.
 
         High-risk `red_silent` observations and recurring mistakes (`occurrence_count >= 2`)
         are never auto-archived.
         """
-        cutoff = (self.now_datetime() - timedelta(days=days)).isoformat()
-        now = self._now_iso()
+        now_dt = now_utc or self.now_datetime()
+        cutoff = (now_dt - timedelta(days=days)).isoformat()
+        now = now_dt.isoformat()
         archived: list[dict[str, Any]] = []
         with self.connect() as conn:
             rows = conn.execute(
@@ -544,9 +543,10 @@ class RuleRepoMixin:
         """Record one dissent, or return the open record that already says the same thing.
 
         Reuse is scoped to ``status == "open"`` rows of the same ``(target_type, target_id)``:
-        an exact claim wins, then a claim that is the same once normalized (no whitespace,
-        lower case, one punctuation shape) or highly similar. The stored claim is never
-        rewritten; a non-empty ``condition_scope`` / ``evidence_pointer`` refreshes the record.
+        an exact claim wins, then a claim that matches strictly once normalized (no whitespace,
+        lower case, one punctuation shape, trailing punctuation stripped). The stored claim is
+        never rewritten; a non-empty ``condition_scope`` fills an empty one and a non-empty
+        ``evidence_pointer`` refreshes the record.
 
         This method does not check that a ``rule`` target exists. The pipeline (P04) checks
         that before it calls, so a model-invented rule id never becomes an orphan row here.

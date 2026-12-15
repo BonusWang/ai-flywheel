@@ -806,7 +806,7 @@ def run_dream_consolidation(
     expired_cards = db.mark_expired_knowledge_cards(today)
 
     # Tier 1c: Auto-archive stale low-severity single-occurrence observations
-    archived_observations = db.archive_stale_low_severity_observations(days=obs_days)
+    archived_observations = db.archive_stale_low_severity_observations(days=obs_days, now_utc=now)
 
     # Tier 1c2: Re-derive the Skill health column from the usage ledger
     skill_health_sync = db.sync_skill_health_states(stale_days=skill_days, now_utc=now)
@@ -827,7 +827,7 @@ def run_dream_consolidation(
     open_dissents = db.list_dissent_records(status="open", limit=30)
 
     # Tier 1d: Persist weekly growth ledger snapshot
-    live = db.compute_live_growth_metrics(today)
+    live = db.compute_live_growth_metrics(today, stale_skill_days=skill_days)
     snapshot = db.save_metrics_snapshot(
         {
             "period_key": period_key,

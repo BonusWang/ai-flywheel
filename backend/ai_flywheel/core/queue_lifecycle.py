@@ -63,58 +63,59 @@ class QueueLifecycleMixin:
         key = (session_key or "").strip()
         if not key:
             raise ValueError("session_key is required to opt out")
-        session = self._ensure_session(key)
-        detail = reason or "user opted out of distillation"
-        self.db.set_session_opt_out(key, True, detail)
-        items: list[DistillQueueItem] = []
-        for item in self.db.list_session_queue_items(
-            key, statuses=[QueueStatus.QUEUED, QueueStatus.WITHDRAWN]
-        ):
-            updated = self._transition(
-                item,
-                QueueStatus.EXCLUDED,
-                reason_code="USER_OPT_OUT",
-                detail=detail,
-                actor=actor,
-                summary="user opt-out",
-            )
-            if updated is not None:
-                items.append(updated)
-        visible = [
-            item
-            for item in self.db.list_session_queue_items(key)
-            if item.exclude_reason_code == "USER_OPT_OUT"
-        ]
-        if not visible:
-            revision = self.db.get_latest_queue_revision(key) + 1
-            item = self._build_item(
-                session,
-                revision=revision,
-                chunk={"chunk_text": "", "turn_start": 0, "turn_end": 0},
-                chunk_index=1,
-                chunk_total=1,
-                channel=IngressChannel.MCP_EXPLICIT,
-                status=QueueStatus.EXCLUDED,
-                priority=session.priority,
-                content_hash="",
-                total_chars=0,
-                compacted_chars=0,
-                from_turn=0,
-                to_turn=0,
-                reason_code="USER_OPT_OUT",
-                reason_detail=detail,
-            )
-            items.extend(
-                self._insert_items(
-                    [item], actor=actor, reason_code="USER_OPT_OUT", summary="user opt-out"
+        with self._session_lock(key):
+            session = self._ensure_session(key)
+            detail = reason or "user opted out of distillation"
+            self.db.set_session_opt_out(key, True, detail)
+            items: list[DistillQueueItem] = []
+            for item in self.db.list_session_queue_items(
+                key, statuses=[QueueStatus.QUEUED, QueueStatus.WITHDRAWN]
+            ):
+                updated = self._transition(
+                    item,
+                    QueueStatus.EXCLUDED,
+                    reason_code="USER_OPT_OUT",
+                    detail=detail,
+                    actor=actor,
+                    summary="user opt-out",
                 )
-            )
-        return {
-            "action": "excluded",
-            "session_key": key,
-            "reason_code": "USER_OPT_OUT",
-            "items": items,
-        }
+                if updated is not None:
+                    items.append(updated)
+            visible = [
+                item
+                for item in self.db.list_session_queue_items(key)
+                if item.exclude_reason_code == "USER_OPT_OUT"
+            ]
+            if not visible:
+                revision = self.db.get_latest_queue_revision(key) + 1
+                item = self._build_item(
+                    session,
+                    revision=revision,
+                    chunk={"chunk_text": "", "turn_start": 0, "turn_end": 0},
+                    chunk_index=1,
+                    chunk_total=1,
+                    channel=IngressChannel.MCP_EXPLICIT,
+                    status=QueueStatus.EXCLUDED,
+                    priority=session.priority,
+                    content_hash="",
+                    total_chars=0,
+                    compacted_chars=0,
+                    from_turn=0,
+                    to_turn=0,
+                    reason_code="USER_OPT_OUT",
+                    reason_detail=detail,
+                )
+                items.extend(
+                    self._insert_items(
+                        [item], actor=actor, reason_code="USER_OPT_OUT", summary="user opt-out"
+                    )
+                )
+            return {
+                "action": "excluded",
+                "session_key": key,
+                "reason_code": "USER_OPT_OUT",
+                "items": items,
+            }
 
     # ---------------- actions / re-triage / reconcile / bridge ----------------
 

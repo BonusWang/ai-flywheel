@@ -991,9 +991,11 @@ class KnowledgeRepoMixin:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def compute_live_growth_metrics(self, today_ymd: str | None = None) -> dict[str, Any]:
+    def compute_live_growth_metrics(
+        self, today_ymd: str | None = None, *, stale_skill_days: int = 21
+    ) -> dict[str, Any]:
         today = today_ymd or shanghai_today_ymd()
-        stale_cutoff = (self.now_datetime() - timedelta(days=21)).isoformat()
+        stale_cutoff = (self.now_datetime() - timedelta(days=stale_skill_days)).isoformat()
         with self.connect() as conn:
             obs_rows = conn.execute(
                 "SELECT severity_grade, occurrence_count, caught_by, status FROM mistake_observations WHERE status != 'archived'"
@@ -1025,7 +1027,7 @@ class KnowledgeRepoMixin:
                     """
                     SELECT COUNT(1) AS c FROM knowledge_card_metrics
                     WHERE freshness_state = 'needs_recheck'
-                       OR (valid_until IS NOT NULL AND valid_until != '' AND valid_until < ? AND freshness_state != 'archived')
+                       OR (valid_until IS NOT NULL AND valid_until != '' AND valid_until < ? AND freshness_state NOT IN ('archived', 'superseded'))
                     """,
                     (today,),
                 ).fetchone()["c"]
@@ -1100,22 +1102,35 @@ class KnowledgeRepoMixin:
     def list_session_explicit_knowledge_paths(self, session_key: str) -> set[str]:
         """The knowledge paths a session already reported through explicit outcomes.
 
-        The ``outcomes`` table keeps the request's ``used_knowledge_paths`` only in the
-        immutable receipt payload next to the database (``data/receipts/outcomes``), so
-        the payloads are read back here. A missing or unreadable receipt means "no
-        explicit path": attribution must never fail a settlement over a file.
+        Reads ``used_knowledge_paths_json`` from the ``outcomes`` table first, and
+        falls back to the immutable receipt payload next to the database
+        (``data/receipts/outcomes``) only when the column is empty (historical rows
+        written before the column existed). A missing or unreadable receipt means
+        "no explicit path": attribution must never fail a settlement over a file.
         """
         key = str(session_key or "")
         if not key:
             return set()
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT outcome_id, receipt_hash FROM outcomes WHERE session_key = ?",
+                "SELECT outcome_id, receipt_hash, used_knowledge_paths_json FROM outcomes WHERE session_key = ?",
                 (key,),
             ).fetchall()
         root = self.db_path.parent / "receipts" / "outcomes"
         paths: set[str] = set()
         for row in rows:
+            col_paths: list[str] = []
+            raw_col = row["used_knowledge_paths_json"] if "used_knowledge_paths_json" in row.keys() else None
+            if raw_col:
+                try:
+                    parsed = json.loads(raw_col)
+                except (TypeError, ValueError):
+                    parsed = None
+                if isinstance(parsed, list):
+                    col_paths = [str(path or "").strip() for path in parsed if str(path or "").strip()]
+            if col_paths:
+                paths.update(col_paths)
+                continue
             outcome_id = str(row["outcome_id"] or "")
             digest = str(row["receipt_hash"] or "")
             if not outcome_id or not digest:

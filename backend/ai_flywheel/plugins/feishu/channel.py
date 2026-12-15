@@ -467,7 +467,8 @@ class FeishuChannel:
             return
         indices = None
         if mode == "routine":
-            indices = [i for i, w in enumerate(run.planned_writes) if not is_sensitive(self._card_writes(run)[i])]
+            card_writes = self._card_writes(run)
+            indices = [i for i, card_write in enumerate(card_writes) if not is_sensitive(card_write)]
         # The chosen option is recorded on the card, so the outcome says which of the
         # three buttons was pressed.
         self._execute(

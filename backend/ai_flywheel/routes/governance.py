@@ -104,13 +104,14 @@ def build_governance_router(rt: FlywheelRuntime) -> APIRouter:
         include_disabled: bool = False,
     ) -> dict[str, Any]:
         items = rt.db.list_dicts(dict_type=dict_type, include_disabled=include_disabled)
-        grouped = rt.db.get_dicts_grouped(
-            dict_type=dict_type, include_disabled=include_disabled
-        )
+        dumped = [item.model_dump(mode="json") for item in items]
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for entry in dumped:
+            grouped.setdefault(entry["dict_type"], []).append(entry)
         return {
             "dicts": grouped,
-            "items": [item.model_dump(mode="json") for item in items],
-            "total": len(items),
+            "items": dumped,
+            "total": len(dumped),
         }
 
     @router.put("/api/site/policies/{policy_id}")

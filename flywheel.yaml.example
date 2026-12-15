@@ -17,10 +17,9 @@ profile:
   # override_dir: "<absolute path to your private profile pack>"
   override_dir: null
 
-# Optional local directories for read-only Skill/Agent probing & P04 approved improvements
+# Optional local directories for read-only Skill probing & P04 approved improvements
 capabilities:
   skills_dirs: []
-  agents_dirs: []
 
 # Pluggable session sources for P00 reconcile scan (in addition to MCP push)
 sessions:
@@ -84,9 +83,35 @@ sessions:
   #                          `workspace_project_rules` and `exclude_content_prefixes`), which is
   #                          merged into this triage configuration at load time.
   triage:
+    enabled: true
+    min_chars: 600
+    gray_workspace_min_chars: 1500
+    min_turns: 2
+    exclude_filename_prefixes:
+      - "agent-"
+      - "subagent-"
+      - "warmup-"
     exclude_content_prefixes: []
     controlled_write_markers: []
     workspace_project_rules: []
+    project_workspace_patterns:
+      - "projects"
+      - "github"
+      - "repos"
+      - "workspace"
+      - "wiki"
+      - "src"
+      - "ideaprojects"
+    temp_workspace_patterns:
+      - "chat"
+      - "temp"
+      - "tmp"
+      - "scratch"
+      - "desktop"
+      - "downloads"
+    exclude_workspace_patterns:
+      - "node_modules"
+      - ".cache"
 
 # Pluggable knowledge sink (decoupled from flywheel policies)
 knowledge_sink:
@@ -167,7 +192,8 @@ knowledge_sink:
 workflow:
   schedule_enabled: false
   daily_cron: "0 20 * * *"
-  weekly_exception_cron: "0 20 * * 5"
+  # Run the weekly Dream consolidation alongside the daily batch on Fridays.
+  friday_weekly_enabled: true
   # Approval gate after P03: smart | always | auto
   #   smart  - pause only for Skill changes, flagged/deleting/overwriting writes,
   #            or batches above high_write_count_threshold
@@ -240,6 +266,8 @@ runner:
     model: ""
     # Wall-clock limit of one model call, in seconds. 240 is the code default.
     timeout_seconds: 240
+    # Additional HTTP headers forwarded to the OpenAI-compatible endpoint (e.g. proxy routing).
+    extra_headers: {}
     # Reasoning effort sent to an OpenAI-compatible endpoint ("low" | "medium" | "high").
     # Empty (the default) omits the parameter from the request, which keeps the runner
     # portable to endpoints that do not know it. A non-empty value enters the cache key,
@@ -292,9 +320,13 @@ delivery:
   feishu_cli:
     enabled: false
     command: "lark-cli"
+    # Extra argv inserted between the resolved executable and the subcommand.
+    command_args: []
     identity: "bot"
     # Private-chat recipient (open id). Interactive cards require it.
     user_id: ""
+    # Optional group chat id (used for plain-text notices when user_id is empty).
+    chat_id: ""
     notify_on_fyi: false
     # Interactive approval cards (needs lark-cli >= 1.0.64, the Feishu app must
     # subscribe to card callbacks, and `flywheel feishu-check` must pass).
@@ -310,6 +342,8 @@ safety_valves:
   # `cli_execution_enabled` (the older name) decide.
   model_execution_enabled: null
   cli_execution_enabled: true
+  # Gates P04 append-only Skill writes (SKILL.md create/update).
+  skill_write_enabled: true
   # The last word on auto-approval: while this is false, `workflow.approval_mode:
   # auto` runs as `smart` instead of approving on its own.
   auto_approve_writes: false

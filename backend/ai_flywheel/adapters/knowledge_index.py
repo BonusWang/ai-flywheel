@@ -51,11 +51,23 @@ class KnowledgeIndexMixin:
 
     # What the last `sync_fts_index` left, per candidate file (its signature, whether its row is
     # in the index and the fields the ledger was told about it), and the Wiki-schema signature
-    # that sync ran under. Both live in memory: a new process starts with a full rebuild. One
-    # sync at a time per process, because the snapshot and the index are written as a unit.
+    # that sync ran under. Both live in memory per instance: a new process starts with a full
+    # rebuild. One sync at a time per instance, because the snapshot and the index are written
+    # as a unit.
     _fts_snapshot: dict[str, Any] | None = None
     _fts_schema_sig: tuple[bool, int, int] | None = None
-    _fts_sync_lock = threading.RLock()
+    _fts_sync_lock: threading.RLock | None = None
+    _fts_lock_init_guard = threading.Lock()
+
+    def _ensure_fts_sync_lock(self) -> threading.RLock:
+        lock = self.__dict__.get("_fts_sync_lock")
+        if lock is None:
+            with KnowledgeIndexMixin._fts_lock_init_guard:
+                lock = self.__dict__.get("_fts_sync_lock")
+                if lock is None:
+                    lock = threading.RLock()
+                    self._fts_sync_lock = lock
+        return lock
 
     # ---------------- schema-aware indexing surface ----------------
 
@@ -351,7 +363,7 @@ class KnowledgeIndexMixin:
         only their rows are replaced. The freshness ledger is still walked in full each time,
         because a document's dates move with the calendar whether or not its file changed.
         """
-        with self._fts_sync_lock:
+        with self._ensure_fts_sync_lock():
             return self._sync_fts_index()
 
     def _sync_fts_index(self) -> int:

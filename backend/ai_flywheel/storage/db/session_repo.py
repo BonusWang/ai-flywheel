@@ -1,4 +1,4 @@
-"""Sessions, the retro queue, outcomes, preflight receipts and retry counters."""
+"""Sessions, the retro queue, outcomes and preflight receipts."""
 from __future__ import annotations
 
 import json
@@ -37,7 +37,7 @@ class SessionPreflightState:
 
 
 class SessionRepoMixin:
-    """Sessions, the retro queue, outcomes, preflight receipts and retry counters."""
+    """Sessions, the retro queue, outcomes and preflight receipts."""
 
 
     # ---------------- Sessions ----------------
@@ -669,9 +669,9 @@ class SessionRepoMixin:
                 INSERT INTO outcomes (
                     outcome_id, receipt_hash, session_key, client, preflight_receipt_id,
                     origin, status, summary, checks_json, applied_rule_ids_json,
-                    artifacts_json, revalidation_effects_json, used_skills_json,
-                    rule_attributions_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    artifacts_json, revalidation_effects_json, used_knowledge_paths_json,
+                    used_skills_json, rule_attributions_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.outcome_id,
@@ -686,6 +686,7 @@ class SessionRepoMixin:
                     json.dumps(record.applied_rule_ids, ensure_ascii=False),
                     json.dumps(record.artifacts, ensure_ascii=False),
                     json.dumps(record.revalidation_effects, ensure_ascii=False),
+                    json.dumps(record.used_knowledge_paths, ensure_ascii=False),
                     json.dumps(record.used_skills, ensure_ascii=False),
                     json.dumps(record.rule_attributions, ensure_ascii=False),
                     record.created_at,
@@ -703,6 +704,11 @@ class SessionRepoMixin:
             out: list[OutcomeRecord] = []
             for r in rows:
                 keys = set(r.keys())
+                used_knowledge_paths = (
+                    [str(p) for p in _load_json_list(r["used_knowledge_paths_json"]) if str(p or "").strip()]
+                    if "used_knowledge_paths_json" in keys and r["used_knowledge_paths_json"]
+                    else []
+                )
                 used_skills = json.loads(r["used_skills_json"]) if "used_skills_json" in keys and r["used_skills_json"] else []
                 rule_attributions = (
                     json.loads(r["rule_attributions_json"])
@@ -721,6 +727,7 @@ class SessionRepoMixin:
                         summary=r["summary"],
                         checks=[OutcomeCheck.model_validate(c) for c in json.loads(r["checks_json"])],
                         applied_rule_ids=json.loads(r["applied_rule_ids_json"]),
+                        used_knowledge_paths=used_knowledge_paths,
                         used_skills=used_skills,
                         artifacts=json.loads(r["artifacts_json"]),
                         rule_attributions=rule_attributions,

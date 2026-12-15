@@ -13,6 +13,7 @@ the adapter, ``KnowledgeWriteError``, ``DeferredWriteRollback``,
 """
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -74,6 +75,9 @@ class KnowledgeSinkAdapter(KnowledgeIndexMixin, KnowledgeWriteMixin):
         self.cfg = cfg
         self.db = db
         self.wiki_gate = WikiGate(cfg, fts_shortlist_fn=db.search_knowledge_fts_shortlist)
+        self._fts_sync_lock = threading.RLock()
+        self._fts_snapshot: dict[str, Any] | None = None
+        self._fts_schema_sig: tuple[bool, int, int] | None = None
 
     @property
     def root(self) -> Path:

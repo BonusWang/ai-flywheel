@@ -278,23 +278,24 @@ class QueueHandDistilledMixin:
         key = (session_key or "").strip()
         if not key:
             raise ValueError("session_key is required to hand_distilled")
-        session = self._ensure_session(key)  # type: ignore[attr-defined]
-        declared = self._hand_distilled_declaration(key, session)
-        declared_paths = declared["hand_distilled_paths"] if declared is not None else []
-        # The documents of an earlier declaration are as hand-written as the new ones.
-        paths = list(dict.fromkeys([*redact_hand_distilled_paths(wiki_paths), *declared_paths]))
-        meta = dict(session.metadata) if isinstance(session.metadata, dict) else {}
-        session.metadata = {
-            **meta,
-            **_declaration_meta(
-                DISTILL_MODE_SKIPPED, paths, declared_at=str(meta.get("hand_distilled_at") or "")
-            ),
-        }
-        session = self.db.upsert_session(session, preserve_existing_lifecycle=True)
-        return self._apply_hand_distilled_skip(
-            session,
-            paths=paths,
-            channel=IngressChannel.MCP_EXPLICIT,
-            actor=actor,
-            detail="hand-distilled by the client: no further distillation",
-        )
+        with self._session_lock(key):  # type: ignore[attr-defined]
+            session = self._ensure_session(key)  # type: ignore[attr-defined]
+            declared = self._hand_distilled_declaration(key, session)
+            declared_paths = declared["hand_distilled_paths"] if declared is not None else []
+            # The documents of an earlier declaration are as hand-written as the new ones.
+            paths = list(dict.fromkeys([*redact_hand_distilled_paths(wiki_paths), *declared_paths]))
+            meta = dict(session.metadata) if isinstance(session.metadata, dict) else {}
+            session.metadata = {
+                **meta,
+                **_declaration_meta(
+                    DISTILL_MODE_SKIPPED, paths, declared_at=str(meta.get("hand_distilled_at") or "")
+                ),
+            }
+            session = self.db.upsert_session(session, preserve_existing_lifecycle=True)
+            return self._apply_hand_distilled_skip(
+                session,
+                paths=paths,
+                channel=IngressChannel.MCP_EXPLICIT,
+                actor=actor,
+                detail="hand-distilled by the client: no further distillation",
+            )
