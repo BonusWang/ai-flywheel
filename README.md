@@ -88,8 +88,8 @@ AI 工具通过 `http://127.0.0.1:8765/mcp`（Streamable HTTP）或 `flywheel mc
 | `P01_BEGIN` | 独占启动 | 抢占批次独占锁，按预算准入待审会话 |
 | `P02_REVIEW` | 全文审查 | **严格只读**：AI 语义价值闸门过滤闲聊，产出错题与分歧*候选*（不入库） |
 | `P03_ROUTE_PLAN` | 路由与写入计划 | **严格只读**：基于 `.wiki-schema.md` 候选集与证据生成写入计划 |
-| `P04_WRITE_VERIFY` | 受控写入与验收 | **唯一受控写入阶段**：审批通过后执行隐私门 → Schema 门 → 原子写入 → 回读校验 |
-| `P05_SETTLE` | 台账与队列结算 | 幂等结算会话状态、整批仅重建一次 FTS5、刷新派生核心索引卡 |
+| `P04_WRITE_VERIFY` | 受控写入与验收 | **唯一受控写入阶段**：审批通过后执行隐私门 → Schema 门 → 原子写入 → 回读校验，并在整批写完后执行一次增量 FTS5 同步 |
+| `P05_SETTLE` | 台账与队列结算 | 幂等结算会话状态与复盘队列、`weekly/both` 阶段执行每周 Dream 蒸馏、刷新派生核心索引卡 |
 | `P06_REPORT` | 机器报告与摘要 | 生成批次摘要与审计报告，不触碰知识库 |
 | `P07_DELIVER` | 交付与终态释锁 | 推送通知 / 审批卡片，释放独占锁 |
 
@@ -112,7 +112,7 @@ AI 工具通过 `http://127.0.0.1:8765/mcp`（Streamable HTTP）或 `flywheel mc
   - **Antigravity（原生解析 + 静默窗口制）**：原生解析 `transcript.jsonl`（跳过工具噪音与非对象行），默认静默 `900s` 后被动入队，续聊再次静默时自动触发增量版本（`rev + 1`）并继承原有 `opt_out`/`hand_distilled` 声明；
   - **双轨沉淀回调与结构化摘要**：`flywheel_session_intent` 支持一句话声明沉淀（`enqueue`）、手工沉淀回调（`hand_distilled` + `wiki_paths` + `governance_only` 跳过重复写 Wiki 仅提炼错题/规则/分歧/Skill）、永久不沉淀（`opt_out`）与撤回（`withdraw`）；`flywheel_ingest_session` 支持附带 `structured_brief`（统一经过 `core/privacy.py` 深度脱敏并置顶送入 P02）。
 - **高保真上下文保留与保头保尾分片**：队列预算内（默认 24,000 字）原文直传不折损中段事实；超预算时 0-Token 剥离 `tool_result`/`thinking`/`reasoning` 并按轮次边界拆片（上限 4 片，强制保头保尾）；P02 审查默认提供 **16,000 字**保头保尾上下文、多事件拆分（`events`）与分阶段模型/推理强度分层（`review_model`/`plan_model`）。
-- **统一字典表 + 通用状态轨迹 + 权威 DDL**：`sys_dict_items` 统一托管 9 类 55 项内置码值与扩展元数据（`GET /api/site/dicts`）；复用 `audit_events` 承接全系统状态变迁轨迹；权威建模脚本 [`docs/schema.sql`](./docs/schema.sql) 与 [`docs/data-model.md`](./docs/data-model.md) 受架构不变量测试强守护。
+- **统一字典表 + 通用状态轨迹 + 权威 DDL**：`sys_dict_items` 统一托管 9 类 57 项内置码值与扩展元数据（`GET /api/site/dicts`）；复用 `audit_events` 承接全系统状态变迁轨迹；权威建模脚本 [`docs/schema.sql`](./docs/schema.sql) 与 [`docs/data-model.md`](./docs/data-model.md) 受架构不变量测试强守护。
 
 ### 3. 抗熵增进化引擎与高位格规则治理（防记忆投毒、敢做减法、规则可回溯）
 - **两级会话初筛与 P03 零信号短路**：一级 0-Token 规则硬筛自动过滤子代理碎片、无头批处理脚本与空会话；二级 P02 语义价值闸门直接丢弃翻译、闲聊与一次性问答；当 P02 审查结果无可写信号时，P03 直接零成本短路（`short_circuit_empty`），不发多余模型请求。
@@ -120,7 +120,7 @@ AI 工具通过 `http://127.0.0.1:8765/mcp`（Streamable HTTP）或 `flywheel mc
 - **双轨错题观察池 + 实时异常线索闭环**：失误分 `red_silent`（🔴 沉默错误）/ `yellow_caught`（🟡 自查拦截）/ `green_minor`（🟢 轻微）；普通失误按 `root_cause_key` 聚类满 **3 次（事不过三）** 才晋升规则，高危沉默错误支持首次直通试运行；实时异常线索透出「随下次沉淀自动结算 / 无关联待审会话」归属，支持高价值或孤立线索一键「转入错题观察池」（`POST /api/site/retro/promote`）直接沉淀并结案。
 - **分歧反例保留 + 轻量规则双时态沿革**：规则复测失败或出现例外时写入 `dissent_records` 绝不静默覆盖；规则替代与停用自动记录 `supersedes_rule_id`、`effective_from`、`effective_to`（纯 SQLite 幂等迁移，无需图库），完整保留规则演进时间线。
 - **经验卡新鲜度偏自动化保鲜**：按 `volatile`（30 天）/ `evolving`（90 天）/ `evergreen`（180 天）管理有效期；超期自动降权并提示复核，在真实任务中通过 `real` 验证引用时自动续期；同步识别 Wiki 原文 `status: archived`（同步退场且不进入 FTS 召回），每周蒸馏对超期满 30 天且零助益卡片在飞轮台账自动归档，并在阅读弹窗提供纯台账兜底操作（`POST /api/site/knowledge/freshness`，绝不改写 Wiki 源文件）。
-- **周五分层蒸馏 + 反 Skill 表演**：支持只读预览（`GET /api/site/dream` / 控制台一键预览）与自动/手动执行——将超期零命中试运行规则转入 `dormant` / `parked` 盲测、自动归档 30 天低危单次错题与超期零助益经验卡台账、检测触发词重合规则及 21 天零调用或连续失败 Skill。
+- **周五分层蒸馏 + 反 Skill 表演**：支持只读预览（`GET /api/site/dream` / 控制台一键预览）与自动/手动执行——将超期零命中试运行规则转入 `dormant` / `parked` 盲测、自动归档 14 天低危单次错题与超期零助益经验卡台账、检测触发词重合规则及 21 天零调用或连续失败 Skill。
 
 ### 4. 人机可控的资产变更、领域页增量落盘、Git 审计与多通道通知
 - **合同驱动的 Schema 写入门禁、4 类项目领域页增量落盘与受控事故卡**：挂载含 `.wiki-schema.md` 的 Wiki 时，P03 由模型从现场候选集中声明路由并经证据交叉校验（归属不明或冲突绝不写入，记 `planned_doc_unrouted`）；支持数据库表结构、项目配置、架构流程、业务算法 4 类项目领域页的**按章节/按表去重无损增量合并**（含同目标串行锁与前像 SHA-256 并发重合并保护）与独立配额 `workflow.max_domain_writes_per_run`；支持受控路由 `incident` 事故卡（强制人工审批，即使 `auto` 模式亦不可绕过）；支持中性 `postflight_hook_script` 写后校验钩子（向后兼容 `wiki_d2_postflight_script`）。
@@ -142,12 +142,12 @@ AI 工具通过 `http://127.0.0.1:8765/mcp`（Streamable HTTP）或 `flywheel mc
   - **`自动化调度`（`/automations`）**：定时总开关、每日整理与周五精简、后台守护与执行记录；
   - **`规则与进化`（`/rules`）**：避坑规则（`max_active_rules = 15` 上限进度条与超限提醒、只读规则审计汇总与明细、规则卡片审计标签与 `停放` / `恢复`、`why` / `apply_when` / `sunset_condition` 展示）、错题与分歧、Skill 与保鲜、完工验收，以及执行规矩（单层 YAML 策略编辑器：直写 `data/policies/*.yaml` 并实时预览注入文本）；
   - **`接入与设置`（`/settings`）**：连接 AI 工具、目录与模型、模拟测试；
-  - **`关于`（`/about`）**：飞轮流转图（`FlywheelRiver`）、版本与端点总览、MCP 工具清册与 `llms.txt` 入口。
+  - **`关于`（`/about`）**：系统工作流与实时指标概览、版本与端点总览、MCP 工具清册与 `llms.txt` 入口。
 - **同仓 `plugins/` 物理隔离**：可选内置插件（`backend/ai_flywheel/plugins/wiki_schema/` 与 `backend/ai_flywheel/plugins/feishu/`）与内核彻底解耦，经 `plugins/contracts.py` 与 `core/approval_channel.py` 薄协议边界交互，并受 `tests/test_arch_invariants.py` 的 AST 门禁强守护（`storage/` 禁引 `plugins/`、`core/` 禁引 `plugins.feishu`、仅显式装配入口可引用具体插件，零循环依赖）；插件专属测试独立收敛在 `tests/plugins/`。
 - **只读诊断、配置解释与规则审计 CLI**：
   - `flywheel doctor [--json]`：只读环境与配置自检（零写盘）；
   - `flywheel config explain [--json]`：逐项输出核心配置生效值与来源（`default` / `yaml` / `env`，凭据仅报 `configured` / `empty`，不加载数据库与运行时）；
-  - `flywheel audit-rules [--json]`：只读评估全库规则健康度与处置建议（`keep` / `merge` / `demote` / `park` / `graduate`，零写库）；
+  - `flywheel audit-rules [--json]`：只读评估全库规则健康度与处置建议（`keep` / `merge` / `demote_to_card` / `suggest_park` / `graduate_to_code`，零写库）；
   - `flywheel init-client <claude-code|codex|claude-desktop|antigravity> [--apply]`：多端 MCP 配置向导（默认安全 dry-run，应用时自动备份并幂等合并）。
 
 ---
@@ -252,8 +252,8 @@ delivery:
     notify_on_fyi: false
 
 workflow:
-  approval_mode: "smart"                          # smart | always | auto
-  max_domain_writes_per_run: 6                    # 单批项目领域页增量落盘独立配额（受 max_write_set 封顶）
+  approval_mode: "smart"                          # smart | always | auto（代码默认 "always"，此处示例演示 "smart"）
+  max_domain_writes_per_run: 8                    # 单批项目领域页增量落盘独立配额（受 max_write_set 封顶）
   misfire_grace_seconds: 14400                    # 定时批次漏跑宽限窗口（秒，默认 4 小时，支持跨午夜）
   catchup_missed_schedule: true                   # serve 模式宽限期内自动补跑一次
   friday_weekly_enabled: true

@@ -26,14 +26,14 @@
 | `sessions` | 会话主档：身份、优先级、生命周期状态、`opt_out`、最新内容指纹、已消费水位线 | 主键 `session_key` |
 | `distill_queue` | 沉淀工作项库存：同一会话的多 revision 与超大上下文分片 | 主键 `queue_id`；唯一 `(session_key, revision, chunk_index)`；FK `session_key` |
 | `retro_queue` | 复盘信号队列（错题线索、重复报错等） | 主键 `retro_id`；`dedupe_key` 唯一 |
-| `outcomes` | 任务结果与验证证据 | 主键 `outcome_id` |
+| `outcomes` | 任务结果与验证证据（含 `used_skills_json`；注：当前无 `used_knowledge_paths_json` 列，`used_knowledge_paths` 保存在 `data/receipts/outcomes/` 不可变回执中按 `outcome_id`+`receipt_hash` 回读） | 主键 `outcome_id` |
 | `preflight_receipts` | 任务前置检查回执 | 主键 `receipt_id` |
 
 ### 2.2 治理与规则
 
 | 表 | 作用 | 关键约束 |
 |---|---|---|
-| `rules` | 规则主档，含状态、命中统计与双时态血缘（`supersedes_rule_id` / `effective_*`） | 主键 `rule_id` |
+| `rules` | 规则主档，含状态、命中统计、双时态血缘（`supersedes_rule_id` / `effective_*`）与高位格治理字段（`why` / `apply_when` / `sunset_condition` / `parked_at`） | 主键 `rule_id` |
 | `mistake_observations` | 错题观察池 | 主键 `obs_id`；`root_cause_key` 唯一 |
 | `dissent_records` | 规则 / 知识 / Skill 的分歧记录 | 主键 `dissent_id` |
 | `flywheel_metrics_snapshots` | 周期性成长指标快照 | 主键 `snapshot_id`；`period_key` 唯一 |
@@ -44,10 +44,10 @@
 
 | 表 | 作用 | 关键约束 |
 |---|---|---|
-| `workflow_runs` | 批次主档：触发源、阶段、运行器、状态、批次日期与序号 | 主键 `run_id` |
-| `workflow_nodes` | 批次内每个阶段节点的执行记录 | 主键 `id`；唯一 `(run_id, node_id)`；FK `run_id` |
+| `workflow_runs` | 批次主档：触发源、阶段、运行器、状态、批次日期与序号；权威节点快照与写入计划存于 `nodes_json` / `planned_writes_json` | 主键 `run_id` |
+| `workflow_nodes` | **已退役（计划于 Wave 2 迁移移除）**：历史节点镜像表，运行期不再读写，权威快照见 `workflow_runs.nodes_json` | 主键 `id`；唯一 `(run_id, node_id)`；FK `run_id` |
 | `run_sessions` | 批次与获准会话的关联 | 主键 `(run_id, session_key)` |
-| `planned_writes` | 受控写入计划与逐项决策 | 主键 `write_id`；FK `run_id` |
+| `planned_writes` | **已退役（计划于 Wave 2 迁移移除）**：历史写入计划镜像表，运行期不再读写，权威快照见 `workflow_runs.planned_writes_json` | 主键 `write_id`；FK `run_id` |
 | `decision_cards` | 审批 / 询问卡 | 主键 `card_id`；FK `run_id` |
 | `card_deliveries` | 卡片的投递台账（含重试、延后与降级状态） | 主键 `delivery_id`；唯一 `(card_id, channel)` |
 | `workflow_lock` | 单行独占锁 | 主键固定 `lock_id = 1` |
@@ -76,9 +76,7 @@ erDiagram
     SESSIONS ||--o{ DISTILL_QUEUE : "revision and chunk"
     SESSIONS ||--o{ OUTCOMES : "records"
     SESSIONS ||--o{ RETRO_QUEUE : "raises"
-    WORKFLOW_RUNS ||--o{ WORKFLOW_NODES : "stages"
     WORKFLOW_RUNS ||--o{ RUN_SESSIONS : "admits"
-    WORKFLOW_RUNS ||--o{ PLANNED_WRITES : "plans"
     WORKFLOW_RUNS ||--o{ DECISION_CARDS : "asks"
     DECISION_CARDS ||--o{ CARD_DELIVERIES : "delivers"
     RULES ||--o{ DISSENT_RECORDS : "challenged by"
@@ -154,9 +152,9 @@ erDiagram
 | `client_type` | 接入端类型 | `codex`、`claude-code`、`claude`、`antigravity`、`portal-sandbox`、`generic` |
 | `priority_level` | 认领优先级 | `P0_CORE`、`P1_SIGNAL`、`P1_GENERAL`、`P2_META` |
 | `run_status` | 批次状态机 | `PENDING`、`RUNNING`、`AWAITING_APPROVAL`、`PASS`、`PARTIAL`、`CANCELLED`、`FAILED` |
-| `rule_status` | 规则生命周期 | `unverified_active`、`verified_active`、`needs_revision`、`dormant`、`retired` |
+| `rule_status` | 规则生命周期 | `unverified_active`、`verified_active`、`needs_revision`、`dormant`、`parked`、`retired` |
 | `signal_kind` | 复盘信号种类 | `retry_loop`、`high_risk_tool`、`missing_evidence`、`rule_recurrence`、`blocker`、`custom` |
-| `entity_type` | 轨迹实体类型 | `queue_item`、`session`、`workflow_run`、`rule`、`decision_card`、`mistake_observation`、`dissent_record` |
+| `entity_type` | 轨迹实体类型 | 内置种子：`queue_item`、`session`、`workflow_run`、`rule`、`decision_card`、`mistake_observation`、`dissent_record`；运行期活跃类型另含 `policy`、`dream_consolidation`、`knowledge_card`、`retro_queue`、`system_settings` |
 
 字段约定：
 

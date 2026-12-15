@@ -158,3 +158,22 @@
   3. Extract `ConnectClientsTab.tsx` (Tab 1) and `ConnectSandboxTab.tsx` (Tab 3) out of `ConnectPolicyPage.tsx` (shrinking it to 746 LOC, kept mounted with `hidden` so client selection and sandbox inputs/results persist across tab switches).
   4. Lock the rule in `tests/test_arch_invariants.py:test_frontend_has_no_catch_any_or_as_any()`.
 - **Consequences**: Zero `catch (e: any)` and zero `as any` casts across the entire frontend; `any` occurrences reduced by 75% (65 -> 16, only generic JSON map boundaries).
+
+---
+
+## ADR-013: v1.0.0 Plugin Isolation, Pure-File Policy Overrides, High-Order Rule Governance & Post-v1.0 Cleanup Program
+
+- **Status**: Accepted
+- **Context**:
+  1. Through v0.9.0, optional Wiki-schema and Feishu integrations lived inside `adapters/wiki/` and `adapters/channels/feishu/`, mixed with core outbound adapters and tested only inside one undifferentiated pytest suite.
+  2. Local Web-console policy overrides were stored in SQLite (`policy_overrides`), introducing unnecessary DB write contention and requiring a multi-layer form Policy Studio in the frontend.
+  3. Precedent rules lacked a hard active-count ceiling and rationale metadata (`why` / `apply_when` / `sunset_condition`), allowing single-project rules and stale unhit rules to accumulate unchecked.
+  4. `docs/architecture-governance/ARCHITECTURE_MAP.md` remained frozen at v0.9.0 (`620bba8`) with deleted paths, duplicating `AGENTS.md` §2 and creating dual-source architecture drift.
+  5. Post-v1.0.0 audits identified accumulated build/doc artifacts, retired mirror tables (`workflow_nodes`, `planned_writes`), doc/SVG drifts, and remaining cross-module cleanup opportunities.
+- **Decision**:
+  1. **In-repo `plugins/` physical isolation (v1.0.0)**: Isolate optional integrations under `backend/ai_flywheel/plugins/wiki_schema/` and `backend/ai_flywheel/plugins/feishu/` behind the leaf contract module `backend/ai_flywheel/plugins/contracts.py`. Enforce `entry -> runtime -> core -> adapters -> plugins -> storage -> leaf` via AST hard gates in `tests/test_arch_invariants.py` (forbidding `storage/ -> plugins/` and `core/ -> plugins.feishu`, restricting concrete plugin imports to explicit assembly points), isolate plugin test suites under `tests/plugins/`, and support `verify_repo.py --core-only` for kernel-only verification.
+  2. **Pure-file YAML policy overrides**: Retire the SQLite `policy_overrides` table and multi-layer form Policy Studio in favor of pure local YAML override files in `data/policies/*.yaml` merged in 3 tiers (`profile/policies/` -> read-only `profile.override_dir` -> local `data/policies/`), backed by a single-layer YAML editor with live injected-text preview.
+  3. **High-order rule governance**: Enforce `governance.max_active_rules = 15`, require rationale fields (`why` / `apply_when` / `sunset_condition`), block single-project rules from the global active set by default (`block_single_project_rules = True`), introduce the `parked` blind-test auto-pruning lifecycle (`park_after_days = 60`, `park_retire_days = 14`), and expose read-only `flywheel audit-rules [--json]` + `/api/site/rules/audit` and `park` / `unpark` endpoints.
+  4. **Single architecture map**: Delete `docs/architecture-governance/ARCHITECTURE_MAP.md` and designate `AGENTS.md` §2 as the sole living architecture map, complemented by `docs/glossary.md` for domain terminology.
+  5. **Post-v1.0 cleanup program (Waves 0–4)**: Execute staged entropy removal across Waves 0–4 — Wave 0 (docs/SVG/OpenSpec/glossary/ADR sync, untracking build artifacts, immediate dead-code & hygiene cleanup) through Waves 1–4 (retiring unused mirror tables `workflow_nodes` / `planned_writes`, simplifying legacy compatibility paths and oversized modules, removing redundant frontend assets, and tightening cross-layer invariant tests). Codify two permanent anti-entropy rules in `AGENTS.md` §4: any replacement path must declare retirement of the old path in the same change, and plugin logic must never be copy-pasted into `core/` or `storage/` to circumvent AST import guards.
+- **Consequences**: Clean physical kernel/plugin boundary verifiable with `--core-only`, zero DB lock contention for local policy edits, bounded high-signal rule inventory, one authoritative architecture map (`AGENTS.md` §2), and an auditable multi-wave path to eliminate post-v1.0 technical debt without regressions.

@@ -15,14 +15,14 @@ context: |
   - 代码图谱：codegraph（.codegraph/ 为本机索引，不入库）
 
   ## 目录与分层
-  - backend/ai_flywheel/core/      领域引擎：orchestrator（薄兼容外观，转导出 core/pipeline/）、pipeline/（P00–P07 状态机：constants/events/helpers/recovery/git_commit/stage_pre_approval/stage_post_approval/coordinator）、queue_service（沉淀队列状态机，配合 queue_compaction、queue_reconcile、queue_hand_distilled、queue_archive_ingress、queue_explicit、queue_lifecycle）、governance（错题/线索/保鲜/技能治理服务）、approval_channel（审批通道契约，编排器与运行时共同依赖）、automation（上海时区热重载调度与守护控制面）、activation（预检/规则，含内存热缓存与单次批量命中计数）、policies（三层纯文件 YAML 合并：profile/ → override_dir → data/policies/*.yaml）、triage（会话初筛与不沉淀/原因码映射）、dream（高位格规则审计、15 条活跃上限、`parked` 盲测淘汰与周五蒸馏预览）、core_card（派生索引卡）、doctor（只读环境体检）、onboarding（init-client MCP 配置合并）、privacy、markdown_utils、receipts、heartbeat、publication、hooks、connect_templates、time_utils（上海时区日期）
+  - backend/ai_flywheel/core/      领域引擎：orchestrator（薄兼容外观，转导出 core/pipeline/）、pipeline/（P00–P07 状态机：constants/events/helpers/recovery/git_commit/stage_pre_approval/stage_post_approval/coordinator）、queue_service（沉淀队列状态机，配合 queue_compaction、queue_reconcile、queue_hand_distilled、queue_archive_ingress、queue_explicit、queue_lifecycle）、governance（错题/线索/保鲜/技能治理服务）、approval_channel（审批通道契约，编排器与运行时共同依赖）、automation（上海时区热重载调度与守护控制面）、activation（预检/规则，含内存热缓存与单次批量命中计数）、policies（三层纯文件 YAML 合并：profile/ → override_dir → data/policies/*.yaml）、triage（会话初筛与不沉淀/原因码映射）、dream（高位格规则审计、15 条活跃上限、`parked` 盲测淘汰与周五蒸馏预览）、core_card（派生索引卡）、doctor（只读环境体检）、onboarding（init-client MCP 配置合并）、privacy、markdown_utils、receipts、heartbeat、publication、hooks、retro_advisory、connect_templates、time_utils（上海时区日期）
   - backend/ai_flywheel/adapters/  内核出站适配：channels/webhook.py（通用脱敏 Webhook）、runners/（dry_run / cli / api 执行器与前缀缓存分段、json_mode、契约、提示词、归一化）、knowledge（知识落点 + 增量 FTS5 同步 + 写入链路）、skills（Skill 追加式写入）、sessions、transcripts、delivery
   - backend/ai_flywheel/plugins/   物理隔离的可选内置插件：contracts.py（薄协议/常量叶子边界）、wiki_schema/（挂载 Wiki 的 schema、routing_models、router、gate、validator、t5_adapter、postflight、domain_pages、practice_index、global_index）、feishu/（card、channel、check、listen、lark_cli）
   - backend/ai_flywheel/storage/   db/（SQLite 存储与 v4 幂等迁移，按仓储拆分：workflow/session/rule/knowledge/asset/audit/dict/queue）、fs_store.py（不可变回执）、outbox.py（受管投递外发箱）、clock.py（可注入时钟）、seed.py
-  - backend/ai_flywheel/           app.py（装配：lifespan 含 recovery 与 archive-sync 守护、MCP 挂载、CORS、SSE、SPA 托管）、routes/（按域拆分的门户 API：overview/governance/runs/automations）、mcp_server.py（7 Tools + 4 Resources）、cli.py（serve / run / doctor / config explain / audit-rules / init-client / hook-forward / feishu-check）、config.py、models.py、runtime.py（依赖容器）
+  - backend/ai_flywheel/           app.py（装配：lifespan 含 recovery 与 archive-sync 守护、MCP 挂载、CORS、SSE、SPA 托管）、routes/（按域拆分的门户 API：overview/governance/runs/automations）、mcp_server.py（7 Tools + 4 Resources）、cli.py（serve / mcp-stdio / run / seed / doctor / config explain / audit-rules / init-client / hook-forward / feishu-check）、config.py、models.py、runtime.py（依赖容器）
   - profile/                       与知识库解耦的内置默认策略（policies/）与品牌模板；本机覆盖存放在 data/policies/*.yaml
-  - frontend/src/                  原版 Editorial Paper 5+1 控制台（暖白纸底 + 青色点缀，支持浅色/深色/跟随系统三态主题）：pages/（HomePage 今日态势、WorkflowsPage 沉淀队列与 P00–P07 流水线、AutomationsPage 自动化调度、RulesRetroPage 规则上限 15/只读审计/停放观察 + 错题/资产/验收 + 单层 YAML 策略编辑器、ConnectPolicyPage 接入/目录与模型/沙箱、AboutPage 关于与 FlywheelRiver）、components/、api.ts、types.ts、lib/{labels,errors,yamlLite,policyPreview}.ts
-  - docs/                          architecture.svg（3+1 通用生态架构图）、schema.sql（权威 SQLite v4 DDL）、data-model.md（全库数据模型、ER 图与字典清册）
+  - frontend/src/                  原版 Editorial Paper 5+1 控制台（暖白纸底 + 青色点缀，支持浅色/深色/跟随系统三态主题）：pages/（HomePage 今日态势、WorkflowsPage 沉淀队列与 P00–P07 流水线、AutomationsPage 自动化调度、RulesRetroPage 规则上限 15/只读审计/停放观察 + 错题/资产/验收 + 单层 YAML 策略编辑器、ConnectPolicyPage 接入/目录与模型/沙箱、AboutPage 关于）、components/、api.ts、types.ts、lib/{labels,errors,yamlLite,policyPreview}.ts
+  - docs/                          architecture.svg（3+1 通用生态架构图）、schema.sql（权威 SQLite v4 DDL）、data-model.md（全库数据模型、ER 图与字典清册）、glossary.md（核心术语表）、architecture-governance/ADR.md（架构决策记录）
   - tests/                         pytest（asyncio auto 模式）；test_arch_invariants.py 固化跨层与 plugins/ AST 隔离不变量；tests/plugins/ 存放 Wiki Schema 与飞书插件专属套件
   - scripts/verify_repo.py         一次性验收闸门：卫生 → openspec 校验 → pytest（支持 --core-only 跳过 tests/plugins）→ 前端构建（--frontend）
   - openspec/                      规格驱动开发：specs/（现行基线）、changes/（进行中与已归档变更）
@@ -31,8 +31,8 @@ context: |
   - P00 准备 / P01 独占启动：只读会话与配置，只写运行记录、审计与独占锁。
   - P02 全文审查：**只读**。错题与分歧只作候选留在节点载荷里，审批通过前不入池、不落库。
   - P03 路由与写入计划：**只读**（对知识/错题/分歧/Skill 而言）。只产出计划，绝不写入。
-  - P04 受控写入与验收：**唯一的受控写入阶段**。写知识文档、规则与 Skill，并首次落库错题与分歧。
-  - P05 台账与队列结算：幂等结算会话状态（已审查 → processed，未审查 → pending）、结算 retro_queue、刷新一次核心索引卡；全文检索索引整批只重建一次。
+  - P04 受控写入与验收：**唯一的受控写入阶段**。写知识文档、规则与 Skill，并首次落库错题与分歧；整批知识写入完成后执行一次增量 FTS5 同步。
+  - P05 台账与队列结算：幂等结算会话状态（已审查 → processed，未审查 → pending）、结算 retro_queue、在 phase 为 weekly/both 时执行每周 Dream 蒸馏（更新规则/错题/分歧/Skill/卡片指标）、刷新一次核心索引卡（增量 FTS5 同步已在 P04 完成）。
   - P06 机器报告 / P07 交付与终态释锁：报告、投递与终态；独占锁在 P07 释放，不得提前。
   - 失败契约：失败节点下游显式 SKIPPED，准入会话回到 pending，独占锁必须释放；审批被拒的终态是 CANCELLED，不是 PARTIAL。
 

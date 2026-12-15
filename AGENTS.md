@@ -38,27 +38,27 @@ imported only at explicit assembly points (`runtime.py`, `adapters/delivery.py`,
 
 | Path | Owns |
 |---|---|
-| `backend/ai_flywheel/` | Entry points & assembly: `app.py` (lifespan daemons, MCP mount, CORS, SSE, SPA hosting), `routes/` (`overview`, `governance`, `runs`, `automations`), `mcp_server.py` (7 tools, 4 resources), `cli.py` (`serve`, `run`, `doctor`, `config explain`, `audit-rules`, `init-client`, `hook-forward`, `feishu-check`), `config.py`, `models.py`, `runtime.py` (dependency container) |
-| `core/` | Domain engine: `pipeline/` (P00–P07 state machine; `orchestrator.py` is its compatibility facade and monkeypatch seam), `queue_service` + `queue_{compaction,reconcile,hand_distilled,archive_ingress,explicit,lifecycle}`, `governance`, `automation`, `activation`, `policies` (3-tier YAML merge with local overrides in `data/policies/*.yaml`), `triage`, `dream` (high-order rule audit, 15 active-rule cap, `parked` blind-test auto-pruning), `core_card`, `doctor`, `onboarding`, `approval_channel`, `privacy`, `receipts`, `time_utils` |
+| `backend/ai_flywheel/` | Entry points & assembly: `app.py` (lifespan daemons, MCP mount, CORS, SSE, SPA hosting), `routes/` (`overview`, `governance`, `runs`, `automations`), `mcp_server.py` (7 tools, 4 resources), `cli.py` (`serve`, `mcp-stdio`, `run`, `seed`, `doctor`, `config explain`, `audit-rules`, `init-client`, `hook-forward`, `feishu-check`), `config.py`, `models.py`, `runtime.py` (dependency container) |
+| `core/` | Domain engine: `pipeline/` (P00–P07 state machine; `orchestrator.py` is its compatibility facade and monkeypatch seam), `queue_service` + `queue_{compaction,reconcile,hand_distilled,archive_ingress,explicit,lifecycle}`, `governance`, `automation`, `activation`, `policies` (3-tier YAML merge with local overrides in `data/policies/*.yaml`), `triage`, `dream` (high-order rule audit, 15 active-rule cap, `parked` blind-test auto-pruning), `core_card`, `doctor`, `onboarding`, `hooks`, `publication`, `retro_advisory`, `connect_templates`, `heartbeat`, `approval_channel`, `privacy`, `markdown_utils`, `receipts`, `time_utils` |
 | `adapters/` | Core adapters: `channels/webhook.py` (vendor-neutral sanitized Webhook), `runners/` (CLI & OpenAI-compatible clients with prefix-cache prompt split and `json_mode`, prompts, normalizers, outcomes), `knowledge.py` (facade over `knowledge_{types,fs,index,write}` with incremental FTS5 sync), `skills.py` (append-only), `sessions.py` / `transcripts.py`, `delivery.py` |
 | `plugins/` | Physically isolated optional plugins: `contracts.py` (leaf boundary constants & errors), `wiki_schema/` (`.wiki-schema.md` contract, router, gate, postflight, index/domain page helpers), `feishu/` (`card`, `channel`, `check`, `listen`, `lark_cli`) |
 | `storage/` | `db/` (SQLite v4 split per repository: `workflow`, `session`, `rule`, `knowledge`, `asset`, `audit`, `dict`, `queue`), `fs_store` (immutable receipts), `outbox`, `clock`, `seed` |
-| `frontend/src/` | Editorial Paper 5+1 console (warm paper + teal accent, light / dark / system theme): `pages/` (`HomePage`, `WorkflowsPage` — Queue Inventory + Batches, `AutomationsPage`, `RulesRetroPage` — Rules + Clues + Assets + Outcomes + single-layer YAML policy editor, `ConnectPolicyPage` — Connect / Storage / Sandbox, `AboutPage` + `FlywheelRiver`), `components/`, `api.ts`, `types.ts`, `lib/{labels,errors,yamlLite,policyPreview}.ts` |
-| `profile/` · `docs/` · `openspec/` · `tests/` · `scripts/` | Bundled default policies & branding · `architecture.svg`, authoritative `schema.sql`, `data-model.md` · spec baseline & changes · pytest (`tests/test_arch_invariants.py` pins cross-layer & plugin AST contracts; `tests/plugins/` holds Wiki-schema & Feishu suites) · `verify_repo.py` |
+| `frontend/src/` | Editorial Paper 5+1 console (warm paper + teal accent, light / dark / system theme): `pages/` (`HomePage`, `WorkflowsPage` — Queue Inventory + Batches, `AutomationsPage`, `RulesRetroPage` — Rules + Clues + Assets + Outcomes + single-layer YAML policy editor, `ConnectPolicyPage` — Connect / Storage / Sandbox, `AboutPage`), `components/`, `api.ts`, `types.ts`, `lib/{labels,errors,yamlLite,policyPreview}.ts` |
+| `profile/` · `docs/` · `openspec/` · `tests/` · `scripts/` | Bundled default policies & branding · `architecture.svg`, authoritative `schema.sql`, `data-model.md`, `glossary.md`, `architecture-governance/ADR.md` · spec baseline & changes · pytest (`tests/test_arch_invariants.py` pins cross-layer & plugin AST contracts; `tests/plugins/` holds Wiki-schema & Feishu suites) · `verify_repo.py` |
 
 **Single sources of truth**
 
 | Question | The one place to look |
 |---|---|
-| What version is this? | `ai_flywheel.__version__` — portal, `/health`, `/llms.txt` and MCP all read it there |
+| What version is this? | `ai_flywheel.__version__` — portal, `/health`, `/llms.txt` and MCP all read it there; parity-verified across 4 manifests (`__init__.py`, `pyproject.toml`, `profile/site.yaml`, `frontend/package.json`) |
 | Which runner will a batch use? | `adapters/runners/clients.py` → `resolve_runner_mode(cfg)` (`api:<model>` / `cli` / `dry_run`) |
-| Is this write sensitive? | `models.is_sensitive_write()` — portal, approval gate and Feishu card all call it |
+| Is this write sensitive? | `models.is_sensitive_write()` — approval gate, Feishu card and Webhook all call it |
 | What does the mounted wiki allow? | `plugins/wiki_schema/schema.py` → `WikiSchemaLoader` (`.wiki-schema.md`, cached per file revision; filename constant in `plugins/contracts.py`) |
 | Where do local policy overrides live? | `data/policies/*.yaml` (3-tier pure-file merge in `core/policies.py`: bundled `profile/policies/` → read-only `profile.override_dir` → local `data/policies/`) |
 | How are high-order rules governed? | `config.py` (`governance.max_active_rules = 15`, `park_after_days`, `park_retire_days`), `models.py` (`why`, `apply_when`, `RuleStatus.PARKED`), `core/dream.py` (`audit_rules_readonly`) |
 | What date is "today"? | `core/time_utils.py` — every product-facing date is a Shanghai date, never a host date |
 | What counts as a secret? | `core/privacy.py` → `SECRET_PATTERNS` — one set shared by write gate, receipt store and card renderer |
-| What does the run look like? | `workflow_runs` plus `workflow_nodes`, `planned_writes`, `run_sessions`, `decision_cards` — portal, API and MCP read the same projection |
+| What does the run look like? | `workflow_runs` (authoritative JSON snapshots) plus `run_sessions`, `decision_cards` — portal, API and MCP read the same projection |
 | Which node ids exist? | `core/pipeline/constants.py` → `NODE_TEMPLATES` (re-exported by `core/orchestrator.py`; frontend labels cover exactly these ids) |
 
 If two layers disagree, one is wrong — `tests/test_arch_invariants.py` says which.
@@ -74,8 +74,8 @@ something the contract does not list is a bug, even when the batch still ends `P
 | `P01_BEGIN` | 独占启动 | sessions, budget | the workflow lock | One exclusive lock per run; the admission budget is decided here |
 | `P02_REVIEW` | 全文审查 | the admitted sessions | **the run record only** | **Read-only**: mistakes and dissents are *candidates* in the node payload until approval |
 | `P03_ROUTE_PLAN` | 路由与写入计划 | rules, skills, the wiki contract | **the run record only** | **Read-only** for knowledge / observations / dissents / skills: it produces a *plan*, never a write |
-| `P04_WRITE_VERIFY` | 受控写入与验收 | the plan | **the one controlled write stage** | Writes knowledge documents, rules and Skills, and the first to persist mistake observations and dissent records after approval. With `knowledge_sink.auto_git_commit` on it also commits exactly the written files locally (never a push; Git failure is audited, never fatal) |
-| `P05_SETTLE` | 台账与队列结算 | the run record | session status, `retro_queue`, the core card | Idempotent: reviewed sessions become `processed`, unreviewed ones return to `pending`; one core-card refresh; FTS rebuilt **once per batch** |
+| `P04_WRITE_VERIFY` | 受控写入与验收 | the plan | **the one controlled write stage** | Writes knowledge documents, rules and Skills, and the first to persist mistake observations and dissent records after approval; runs incremental FTS5 sync (`sync_fts_index`) **once per batch** after knowledge writes. With `knowledge_sink.auto_git_commit` on it also commits exactly the written files locally (never a push; Git failure is audited, never fatal) |
+| `P05_SETTLE` | 台账与队列结算 | the run record | session status, `retro_queue`, the core card; when `phase in {"weekly", "both"}`, weekly Dream consolidation also updates rules, observations, dissents, skills and card metrics | Idempotent: reviewed sessions become `processed`, unreviewed ones return to `pending`; runs weekly Dream consolidation when `phase in {"weekly", "both"}` (updating rules/observations/dissents/skills/card metrics); refreshes the core card once (incremental FTS5 sync runs in P04, not P05) |
 | `P06_REPORT` | 机器报告与摘要 | everything so far | the run digest | Read-only for the knowledge base |
 | `P07_DELIVER` | 交付与终态释锁 | the digest | delivery records, the ask card, the lock | Terminal state: the exclusive lock is released here, never earlier |
 
@@ -111,12 +111,17 @@ the next.
 **Why:** concurrent edits to the same state machine or write path create conflicts no test can
 resolve, and an unarchived change leaves the next author guessing which contract is live.
 
+**Anti-entropy rules.**
+
+- **Declare retirement with every replacement.** Introducing a replacement path (new table, storage backend, UI flow, or helper) MUST declare the retirement or removal plan of the old path in the same change — never leave silent dual-write/dual-read shells behind. **Why:** parallel paths drift apart and double the surface every future change has to audit.
+- **Never copy-paste plugin logic into `core/` or `storage/` to bypass AST import guards.** If the kernel genuinely needs a contract from a plugin, lift a narrow interface or constant into `plugins/contracts.py` or `core/approval_channel.py` instead of duplicating plugin rules inside core/storage. **Why:** duplicated plugin logic silently violates isolation while fooling the AST boundary tests.
+
 **Cross-layer checklist.** A change is done only when every layer that knows about it agrees:
 
 - [ ] Backend model / enum changed → frontend `types.ts` and `lib/labels.ts` changed too
 - [ ] New config key → `config.py` **and** `flywheel.yaml.example`
 - [ ] New node / stage → `NODE_TEMPLATES`, the stage matrix above, and the frontend labels
-- [ ] New write target → `is_sensitive_write`, the approval gate and the card agree
+- [ ] New write target → `is_sensitive_write`, the approval gate, the Feishu card and Webhook agree
 - [ ] New secret shape → `core/privacy.py` `SECRET_PATTERNS` (one set, every surface)
 - [ ] New stage side effect → the matrix above and a test that pins it
 - [ ] New public text artifact kind → `verify_repo.py` `SCAN_SUFFIXES` scans it (SVG included)

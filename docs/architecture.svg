@@ -379,8 +379,8 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
         <text data-detail="context" x="458.5" y="494" class="t-muted" font-size="10.5" text-anchor="middle">错题池 · 规则沿革 · 不可变回执</text>
         </g>
 
-        <g id="node-console-channels" data-node-id="console-channels" data-node-label="5+1 控制台与审批通道" aria-label="聚焦5+1 控制台与审批通道，策略工作台 · 飞书卡片 · Webhook, 内核 ① · AI Flywheel 治理与进化引擎（Decision SSOT）" data-node-kind="frontend" data-node-sublabel="策略工作台 · 飞书卡片 · Webhook" data-node-context="内核 ① · AI Flywheel 治理与进化引擎（Decision SSOT）">
-          <title>5+1 控制台与审批通道 · 策略工作台 · 飞书卡片 · Webhook · 内核 ① · AI Flywheel 治理与进化引擎（Decision SSOT）</title>
+        <g id="node-console-channels" data-node-id="console-channels" data-node-label="5+1 控制台与审批通道" aria-label="聚焦5+1 控制台与审批通道，单层 YAML 策略 · 飞书卡片 · Webhook, 内核 ① · AI Flywheel 治理与进化引擎（Decision SSOT）" data-node-kind="frontend" data-node-sublabel="单层 YAML 策略 · 飞书卡片 · Webhook" data-node-context="内核 ① · AI Flywheel 治理与进化引擎（Decision SSOT）">
+          <title>5+1 控制台与审批通道 · 单层 YAML 策略 · 飞书卡片 · Webhook · 内核 ① · AI Flywheel 治理与进化引擎（Decision SSOT）</title>
           <rect x="60" y="640" width="204" height="60" rx="8" class="c-mask"/>
           <rect x="60" y="640" width="204" height="60" rx="8" class="c-frontend" data-animate="node" style="--step:4" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(66 646) scale(0.6875)">
@@ -390,7 +390,7 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
             <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
           </g>
           <text data-node-label="" data-detail-anchor="" x="162" y="668" class="t-primary" font-size="13" font-weight="600" text-anchor="middle">5+1 控制台与审批通道</text>
-        <text data-detail="context" x="162" y="684" class="t-muted" font-size="10.5" text-anchor="middle">策略工作台 · 飞书卡片 · Webhook</text>
+        <text data-detail="context" x="162" y="684" class="t-muted" font-size="9.8" text-anchor="middle">单层 YAML 策略 · 飞书卡片 · Webhook</text>
         </g>
 
         <g id="node-profile-override" data-node-id="profile-override" data-node-label="策略覆盖包" aria-label="聚焦策略覆盖包，profile.override_dir · 触发器, 内核 ② · 外部策略与装备仓（可选覆盖 · 只读挂载）" data-node-kind="backend" data-node-sublabel="profile.override_dir · 触发器" data-node-context="内核 ② · 外部策略与装备仓（可选覆盖 · 只读挂载）">
@@ -404,14 +404,14 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
         <text data-detail="context" x="1075.5" y="494" class="t-muted" font-size="10.5" text-anchor="middle">profile.override_dir · 触发器</text>
         </g>
 
-        <g id="node-skills-agents" data-node-id="skills-agents" data-node-label="装备目录 · skills / agents" aria-label="聚焦装备目录 · skills / agents，SKILL.md 仅追加式更新, 内核 ② · 外部策略与装备仓（可选覆盖 · 只读挂载）" data-node-kind="backend" data-node-sublabel="SKILL.md 仅追加式更新" data-node-context="内核 ② · 外部策略与装备仓（可选覆盖 · 只读挂载）">
-          <title>装备目录 · skills / agents · SKILL.md 仅追加式更新 · 内核 ② · 外部策略与装备仓（可选覆盖 · 只读挂载）</title>
+        <g id="node-skills-agents" data-node-id="skills-agents" data-node-label="装备目录 · skills" aria-label="聚焦装备目录 · skills，SKILL.md 仅追加式更新, 内核 ② · 外部策略与装备仓（可选覆盖 · 只读挂载）" data-node-kind="backend" data-node-sublabel="SKILL.md 仅追加式更新" data-node-context="内核 ② · 外部策略与装备仓（可选覆盖 · 只读挂载）">
+          <title>装备目录 · skills · SKILL.md 仅追加式更新 · 内核 ② · 外部策略与装备仓（可选覆盖 · 只读挂载）</title>
           <rect x="980" y="220" width="236" height="60" rx="8" class="c-mask"/>
           <rect x="980" y="220" width="236" height="60" rx="8" class="c-backend" data-animate="node" style="--step:10" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(986 226) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="1098" y="248" class="t-primary" font-size="12" font-weight="600" text-anchor="middle">装备目录 · skills / agents</text>
+          <text data-node-label="" data-detail-anchor="" x="1098" y="248" class="t-primary" font-size="12" font-weight="600" text-anchor="middle">装备目录 · skills</text>
         <text data-detail="context" x="1098" y="264" class="t-muted" font-size="10.5" text-anchor="middle">SKILL.md 仅追加式更新</text>
         </g>
 
@@ -533,21 +533,13 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
             <rect x="220" y="993" width="16" height="10" rx="2.5" class="c-database" stroke-width="1"/>
             <text x="242" y="1002" class="t-muted" font-size="10" font-weight="500">数据库</text>
           </g>
-          <g data-legend-semantic-kind="cloud" data-legend-kind="cloud" data-legend-label="云服务" data-legend-x="323" data-legend-baseline="1002" data-legend-width="81">
-            <rect x="323" y="993" width="16" height="10" rx="2.5" class="c-cloud" stroke-width="1"/>
-            <text x="345" y="1002" class="t-muted" font-size="10" font-weight="500">云服务</text>
+          <g data-legend-semantic-kind="security" data-legend-kind="security" data-legend-label="安全" data-legend-x="323" data-legend-baseline="1002" data-legend-width="68">
+            <rect x="323" y="993" width="16" height="10" rx="2.5" class="c-security" stroke-width="1"/>
+            <text x="345" y="1002" class="t-muted" font-size="10" font-weight="500">安全</text>
           </g>
-          <g data-legend-semantic-kind="security" data-legend-kind="security" data-legend-label="安全" data-legend-x="426" data-legend-baseline="1002" data-legend-width="68">
-            <rect x="426" y="993" width="16" height="10" rx="2.5" class="c-security" stroke-width="1"/>
-            <text x="448" y="1002" class="t-muted" font-size="10" font-weight="500">安全</text>
-          </g>
-          <g data-legend-semantic-kind="messagebus" data-legend-kind="messagebus" data-legend-label="消息总线" data-legend-x="516" data-legend-baseline="1002" data-legend-width="93">
-            <rect x="516" y="993" width="16" height="10" rx="2.5" class="c-messagebus" stroke-width="1"/>
-            <text x="538" y="1002" class="t-muted" font-size="10" font-weight="500">消息总线</text>
-          </g>
-          <g data-legend-semantic-kind="external" data-legend-kind="external" data-legend-label="外部系统" data-legend-x="631" data-legend-baseline="1002" data-legend-width="93">
-            <rect x="631" y="993" width="16" height="10" rx="2.5" class="c-external" stroke-width="1"/>
-            <text x="653" y="1002" class="t-muted" font-size="10" font-weight="500">外部系统</text>
+          <g data-legend-semantic-kind="external" data-legend-kind="external" data-legend-label="外部系统" data-legend-x="413" data-legend-baseline="1002" data-legend-width="93">
+            <rect x="413" y="993" width="16" height="10" rx="2.5" class="c-external" stroke-width="1"/>
+            <text x="435" y="1002" class="t-muted" font-size="10" font-weight="500">外部系统</text>
           </g>
         </g>
       <metadata id="archify-software-notices">NOTICE
