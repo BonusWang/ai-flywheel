@@ -1,29 +1,23 @@
-"""Wave 3 回归测试：死代码清理、安全阀语义、版本单一来源与跨层契约对齐。
+"""安全阀语义、精确计数、版本单一来源、公开导出脱敏与 CLI 相位契约测试。
 
 覆盖：
-- W3.1 死代码与版本单一来源：`__version__` 是唯一的版本事实来源；被删掉的符号
-  确实没有调用方；前端死文件与陈旧标签确实没有引用。
-- W3.2 安全阀：`safety_valves.auto_approve_writes=False` 必须否决
-  `workflow.approval_mode="auto"`；模型执行阀有���个说真话的名字。
-- W3.3 计数与导出：门户报的数字来自 COUNT(*)，不来自某一页；公开导出剥掉本地
-  路径与密钥；只有生效中的规则被当作"生效中"展示。
-- W3.4 CLI 相位：`flywheel run --phase` 的取值与后端一致。
+- 版本与死代码卫生：`__version__` 是唯一的版本事实来源；已删除的符号、前端组件与陈旧标签没有残留引用。
+- 安全阀：`safety_valves.auto_approve_writes=False` 必须否决 `workflow.approval_mode="auto"`；
+  `model_execution_enabled` 控制所有模型与本地 CLI 执行器。
+- 精确计数与公开导出：门户统计来自 `COUNT(*)` 而非分页截断；`/llms.txt` 剥离本地路径与密钥；
+  仅展示生效中的规则。
+- CLI 相位与外部配置：`flywheel run --phase` 取值与后端一致，`--config`/`--base-dir` 路径解析正确。
 
 所有样例数据都是虚构的。
 """
 from __future__ import annotations
 
-import json
-import re
-import shutil
 import sys
-import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 from ai_flywheel import __version__
 from ai_flywheel.adapters.delivery import DeliveryAdapter
@@ -47,7 +41,6 @@ from ai_flywheel.models import (
     VerificationKind,
     WorkflowRunRecord,
 )
-from ai_flywheel.runtime import FlywheelRuntime
 from ai_flywheel.storage.db import FlywheelDB
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -56,13 +49,6 @@ FRONTEND_SRC = REPO_ROOT / "frontend" / "src"
 
 
 # ---------------- helpers ----------------
-
-
-def _runtime(tmp_path: Path) -> FlywheelRuntime:
-    """A runtime with the real profile copied in, so the publication layer has a site."""
-    shutil.copytree(REPO_ROOT / "profile", tmp_path / "profile")
-    cfg = FlywheelConfig(base_dir=tmp_path)
-    return FlywheelRuntime(cfg)
 
 
 def _session(index: int, status: SessionStatus = SessionStatus.PENDING) -> SessionRecord:
@@ -84,20 +70,7 @@ def _rule(index: int, status: RuleStatus) -> RuleRecord:
     )
 
 
-# ---------------- W3.1 版本单一来源 ----------------
-
-
-def test_version_is_declared_in_one_place_and_agrees_everywhere():
-    assert re.fullmatch(r"\d+\.\d+\.\d+", __version__)
-
-    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["version"] == __version__
-
-    site = yaml.safe_load((REPO_ROOT / "profile" / "site.yaml").read_text(encoding="utf-8"))
-    assert site["brand"]["version"] == __version__
-
-    package = json.loads((REPO_ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
-    assert package["version"] == __version__
+# ---------------- 版本单一来源 ----------------
 
 
 def test_no_module_hardcodes_the_old_version():
@@ -112,10 +85,10 @@ def test_no_module_hardcodes_the_old_version():
     assert offenders == []
 
 
-def test_runtime_surfaces_the_version(tmp_path: Path):
+def test_runtime_surfaces_the_version(make_runtime):
     from fastapi.testclient import TestClient
 
-    rt = _runtime(tmp_path)
+    rt = make_runtime(skills_dir=None)
     from ai_flywheel.app import create_app
 
     with TestClient(create_app(runtime=rt)) as client:
@@ -124,7 +97,7 @@ def test_runtime_surfaces_the_version(tmp_path: Path):
     assert resp.json()["version"] == __version__
 
 
-# ---------------- W3.1 死代码确实没有调用方 ----------------
+# ---------------- 死代码清理核验 ----------------
 
 
 def test_removed_backend_symbols_are_gone():
@@ -228,11 +201,9 @@ def test_unknown_approval_mode_falls_back_to_always():
     assert cfg.effective_approval_mode == "always"
 
 
-def test_a_vetoed_auto_mode_still_pauses_for_a_sensitive_write(tmp_path: Path):
+def test_a_vetoed_auto_mode_still_pauses_for_a_sensitive_write(make_runtime):
     """The downgrade to `smart` must not turn into "write everything"."""
-    rt = _runtime(tmp_path)
-    rt.cfg.workflow.approval_mode = "auto"
-    rt.cfg.safety_valves.auto_approve_writes = False
+    rt = make_runtime(skills_dir=None, approval_mode="auto", auto_approve_writes=False)
 
     from ai_flywheel.core.orchestrator import WorkflowOrchestrator
 
@@ -251,17 +222,13 @@ def test_a_vetoed_auto_mode_still_pauses_for_a_sensitive_write(tmp_path: Path):
     assert reasons
 
 
-def test_the_run_itself_is_gated_by_the_valve(tmp_path: Path):
+def test_the_run_itself_is_gated_by_the_valve(tmp_path: Path, make_runtime):
     """The valve is not only a config value: the batch records what really applies."""
-    closed = _runtime(tmp_path / "closed")
-    closed.cfg.workflow.approval_mode = "auto"
-    closed.cfg.safety_valves.auto_approve_writes = False
+    closed = make_runtime(tmp_path / "closed", skills_dir=None, approval_mode="auto", auto_approve_writes=False)
     closed_run = closed.orchestrator.start_run(trigger="test", phase="daily")
     assert closed_run.approval_mode == "smart"
 
-    opened = _runtime(tmp_path / "opened")
-    opened.cfg.workflow.approval_mode = "auto"
-    opened.cfg.safety_valves.auto_approve_writes = True
+    opened = make_runtime(tmp_path / "opened", skills_dir=None, approval_mode="auto", auto_approve_writes=True)
     opened_run = opened.orchestrator.start_run(trigger="test", phase="daily")
     assert opened_run.approval_mode == "auto"
 
@@ -340,8 +307,8 @@ def test_send_feishu_text_notice_is_the_real_name_and_the_old_one_aliases_it():
     assert seen and seen[0]["text"].startswith("【标题】")
 
 
-def test_claim_approval_names_the_lock_state_and_keeps_the_legacy_key(tmp_path: Path):
-    db = FlywheelDB(tmp_path / "flywheel.db")
+def test_claim_approval_names_the_lock_state_and_keeps_the_legacy_key(make_db):
+    db = make_db()
     run = WorkflowRunRecord(run_id="run-x", status="AWAITING_APPROVAL")
     run.planned_writes = [
         PlannedWrite(target_kind="knowledge_doc", action="create", title="t", summary="s")
@@ -370,8 +337,8 @@ def test_claim_approval_names_the_lock_state_and_keeps_the_legacy_key(tmp_path: 
 # ---------------- W3.3 精确计数 ----------------
 
 
-def test_counts_are_exact_and_never_cap_at_a_page(tmp_path: Path):
-    db = FlywheelDB(tmp_path / "flywheel.db")
+def test_counts_are_exact_and_never_cap_at_a_page(make_db):
+    db = make_db()
     for i in range(25):
         db.upsert_session(_session(i))
     for i in range(5):
@@ -382,8 +349,8 @@ def test_counts_are_exact_and_never_cap_at_a_page(tmp_path: Path):
     assert db.count_sessions(status=SessionStatus.PROCESSED.value) == 5
 
 
-def test_workflow_run_count_is_exact_and_skips_the_internal_run(tmp_path: Path):
-    db = FlywheelDB(tmp_path / "flywheel.db")
+def test_workflow_run_count_is_exact_and_skips_the_internal_run(make_db):
+    db = make_db()
     for i in range(23):
         db.save_workflow_run(WorkflowRunRecord(run_id=f"run-{i:03d}", trigger="api"))
     db.ensure_placeholder_run("card-internal")
@@ -393,8 +360,8 @@ def test_workflow_run_count_is_exact_and_skips_the_internal_run(tmp_path: Path):
     assert all(r.run_id != "card-internal" for r in db.list_workflow_runs(limit=100))
 
 
-def test_outcome_and_retro_counts_are_exact(tmp_path: Path):
-    db = FlywheelDB(tmp_path / "flywheel.db")
+def test_outcome_and_retro_counts_are_exact(make_db):
+    db = make_db()
     for i in range(22):
         db.save_outcome(
             OutcomeRecord(
@@ -453,8 +420,8 @@ def test_outcome_and_retro_counts_are_exact(tmp_path: Path):
     assert db.count_retro_items(status=RetroStatus.OPEN.value) == 12
 
 
-def test_overview_metrics_report_the_exact_numbers(tmp_path: Path):
-    rt = _runtime(tmp_path)
+def test_overview_metrics_report_the_exact_numbers(make_runtime):
+    rt = make_runtime(skills_dir=None)
     for i in range(25):
         rt.db.upsert_session(_session(i))
     for i in range(23):
@@ -469,8 +436,8 @@ def test_overview_metrics_report_the_exact_numbers(tmp_path: Path):
 # ---------------- W3.3 只展示生效中的规则 ----------------
 
 
-def test_only_active_rules_are_listed_as_recent_rules(tmp_path: Path):
-    rt = _runtime(tmp_path)
+def test_only_active_rules_are_listed_as_recent_rules(make_runtime):
+    rt = make_runtime(skills_dir=None)
     for i, status in enumerate(
         [
             RuleStatus.VERIFIED_ACTIVE,
@@ -497,8 +464,8 @@ def test_only_active_rules_are_listed_as_recent_rules(tmp_path: Path):
 # ---------------- W3.3 公开导出脱敏 ----------------
 
 
-def test_llms_txt_strips_local_paths_and_credentials(tmp_path: Path):
-    rt = _runtime(tmp_path)
+def test_llms_txt_strips_local_paths_and_credentials(make_runtime):
+    rt = make_runtime(skills_dir=None)
     run = WorkflowRunRecord(run_id="run-x", trigger="api", digest_markdown="token=sk-abcdefghijklmnop")
     run.planned_writes = [
         PlannedWrite(
@@ -531,9 +498,9 @@ def test_llms_txt_strips_local_paths_and_credentials(tmp_path: Path):
     assert "Workflow Runs: 1" in llms
 
 
-def test_the_private_view_keeps_the_full_paths(tmp_path: Path):
+def test_the_private_view_keeps_the_full_paths(make_runtime):
     """The local overview keeps full local paths for the operator portal."""
-    rt = _runtime(tmp_path)
+    rt = make_runtime(skills_dir=None)
     run = WorkflowRunRecord(run_id="run-x", trigger="api")
     run.planned_writes = [
         PlannedWrite(

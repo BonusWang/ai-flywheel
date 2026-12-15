@@ -1,4 +1,4 @@
-"""Regression tests for Wave 0 static audit fixes and dead config/code cleanup."""
+"""Storage, session/FTS locking, clock consistency, config hygiene, and targeted regression tests."""
 from __future__ import annotations
 
 import contextlib
@@ -42,7 +42,6 @@ from ai_flywheel.models import (
 from ai_flywheel.plugins.feishu.channel import FeishuChannel
 from ai_flywheel.plugins.feishu.listen import MAX_SEEN_EVENT_IDS, FeishuClickListener
 from ai_flywheel.plugins.wiki_schema import t5_adapter
-from ai_flywheel.runtime import FlywheelRuntime
 from ai_flywheel.storage.clock import FakeClock
 from ai_flywheel.storage.db import FlywheelDB
 from ai_flywheel.storage.outbox import OutboxDB
@@ -50,22 +49,11 @@ from ai_flywheel.storage.outbox import OutboxDB
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-def _runtime(tmp_path: Path, *, clock: FakeClock | None = None) -> FlywheelRuntime:
-    cfg = FlywheelConfig(base_dir=tmp_path)
-    cfg.server.data_dir = str(tmp_path / "data")
-    cfg.knowledge_sink.type = "builtin_kb"
-    cfg.knowledge_sink.root = str(tmp_path / "data" / "knowledge")
-    cfg.sessions.scan_sources = []
-    cfg.workflow.schedule_enabled = False
-    cfg.runner.mode = "dry_run"
-    return FlywheelRuntime(cfg, skip_fts_sync=True, process_role="cli", clock=clock)
-
-
 # ---------------------------------------------------------------- 1. outcomes.used_knowledge_paths
 
 
-def test_outcomes_used_knowledge_paths_sqlite_roundtrip_and_fallback(tmp_path: Path) -> None:
-    rt = _runtime(tmp_path)
+def test_outcomes_used_knowledge_paths_sqlite_roundtrip_and_fallback(make_runtime) -> None:
+    rt = make_runtime(copy_profile=False, skills_dir=False, runner_mode="dry_run", skip_fts_sync=True)
     session_key = "codex:s-paths"
     paths = ["lessons/2026-12-01-alpha.md", "topics/cache-guard.md"]
 
@@ -169,9 +157,9 @@ def test_migration_idempotently_adds_used_knowledge_paths_column(tmp_path: Path)
 
 
 def test_on_opt_out_and_on_hand_distilled_skip_acquire_session_lock(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_runtime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rt = _runtime(tmp_path)
+    rt = make_runtime(copy_profile=False, skills_dir=False, runner_mode="dry_run", skip_fts_sync=True)
     locked_keys: list[str] = []
     original_lock = rt.queue._session_lock
 
@@ -198,9 +186,9 @@ def test_on_opt_out_and_on_hand_distilled_skip_acquire_session_lock(
 # ---------------------------------------------------------------- 3. per-instance _fts_sync_lock
 
 
-def test_knowledge_adapter_uses_per_instance_fts_sync_lock(tmp_path: Path) -> None:
-    rt_a = _runtime(tmp_path / "a")
-    rt_b = _runtime(tmp_path / "b")
+def test_knowledge_adapter_uses_per_instance_fts_sync_lock(tmp_path: Path, make_runtime) -> None:
+    rt_a = make_runtime(tmp_path / "a", copy_profile=False, skills_dir=False, runner_mode="dry_run", skip_fts_sync=True)
+    rt_b = make_runtime(tmp_path / "b", copy_profile=False, skills_dir=False, runner_mode="dry_run", skip_fts_sync=True)
 
     assert isinstance(rt_a.knowledge, KnowledgeSinkAdapter)
     assert isinstance(rt_b.knowledge, KnowledgeSinkAdapter)
@@ -267,10 +255,12 @@ def test_flywheel_yaml_example_covers_all_config_keys_and_drops_dead_keys() -> N
 
 
 def test_compute_live_growth_metrics_excludes_superseded_and_accepts_stale_skill_days(
-    tmp_path: Path,
+    make_runtime,
 ) -> None:
     now = datetime(2026, 12, 15, 12, 0, 0, tzinfo=timezone.utc)
-    rt = _runtime(tmp_path, clock=FakeClock(now))
+    rt = make_runtime(
+        copy_profile=False, skills_dir=False, runner_mode="dry_run", skip_fts_sync=True, clock=FakeClock(now)
+    )
 
     # Cards with valid_until in the past across all four freshness states.
     rt.db.upsert_knowledge_freshness(
@@ -327,10 +317,10 @@ def test_compute_live_growth_metrics_excludes_superseded_and_accepts_stale_skill
 # ---------------------------------------------------------------- 6. clock consistency
 
 
-def test_activation_and_dream_honor_injected_clock(tmp_path: Path) -> None:
+def test_activation_and_dream_honor_injected_clock(make_runtime) -> None:
     t0 = datetime(2026, 6, 1, 8, 0, 0, tzinfo=timezone.utc)
     clock = FakeClock(t0)
-    rt = _runtime(tmp_path, clock=clock)
+    rt = make_runtime(copy_profile=False, skills_dir=False, runner_mode="dry_run", skip_fts_sync=True, clock=clock)
 
     rule = rt.activation.register_rule(
         CreateRuleRequest(
@@ -427,9 +417,9 @@ def test_feishu_listener_bounds_seen_event_ids() -> None:
 
 
 def test_feishu_channel_routine_click_builds_card_writes_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_runtime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rt = _runtime(tmp_path)
+    rt = make_runtime(copy_profile=False, skills_dir=False, runner_mode="dry_run", skip_fts_sync=True)
     rt.cfg.delivery.feishu_cli.enabled = True
     rt.cfg.delivery.feishu_cli.user_id = "ou_approver"
     outbox = OutboxDB(rt.db)
@@ -507,8 +497,8 @@ def test_feishu_channel_routine_click_builds_card_writes_once(
     assert approved_calls and approved_calls[0]["approved_indices"] == [0, 2]
 
 
-def test_site_list_dicts_queries_db_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    rt = _runtime(tmp_path)
+def test_site_list_dicts_queries_db_once(make_runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    rt = make_runtime(copy_profile=False, skills_dir=False, runner_mode="dry_run", skip_fts_sync=True)
     list_calls = 0
     grouped_calls = 0
     orig_list = rt.db.list_dicts

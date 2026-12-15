@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import inspect
-import shutil
 from pathlib import Path
 
 import pytest
@@ -29,7 +28,6 @@ from ai_flywheel.app import create_app
 from ai_flywheel.config import FeishuCliConfig, FlywheelConfig
 from ai_flywheel.core.approval_channel import ApprovalBusyError, ApprovalChannel
 from ai_flywheel.core.orchestrator import ApprovalLockBusy, WorkflowOrchestrator
-from ai_flywheel.runtime import FlywheelRuntime
 from ai_flywheel.storage.db import FlywheelDB
 from ai_flywheel.storage.outbox import OutboxDB
 
@@ -109,11 +107,6 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
 
 
 # ---------------------------------------------------------------- helpers
-
-
-def _runtime(tmp_path: Path) -> FlywheelRuntime:
-    shutil.copytree(REPO_ROOT / "profile", tmp_path / "profile")
-    return FlywheelRuntime(FlywheelConfig(base_dir=tmp_path), skip_fts_sync=True)
 
 
 def _channel(tmp_path: Path) -> AdapterFeishuChannel:
@@ -213,15 +206,15 @@ def test_approval_lock_busy_is_a_contract_busy_error():
 # ---------------------------------------------------------------- 4. 路由表
 
 
-def test_every_application_route_survives_the_split(tmp_path: Path):
-    app = create_app(runtime=_runtime(tmp_path), process_role="cli")
+def test_every_application_route_survives_the_split(make_runtime):
+    app = create_app(runtime=make_runtime(skills_dir=None, skip_fts_sync=True), process_role="cli")
     registered = _registered_routes(app)
     assert registered == set(EXPECTED_ROUTES)
     assert len(EXPECTED_ROUTES) == 66
 
 
-def test_mcp_stays_mounted_and_the_spa_catch_all_stays_last(tmp_path: Path):
-    app = create_app(runtime=_runtime(tmp_path), process_role="cli")
+def test_mcp_stays_mounted_and_the_spa_catch_all_stays_last(make_runtime):
+    app = create_app(runtime=make_runtime(skills_dir=None, skip_fts_sync=True), process_role="cli")
     mounts = [route.path for route in app.routes if route.__class__.__name__ == "Mount"]
     assert "/mcp" in mounts
     if "/{full_path:path}" in [getattr(route, "path", "") for route in app.routes]:
@@ -229,8 +222,8 @@ def test_mcp_stays_mounted_and_the_spa_catch_all_stays_last(tmp_path: Path):
         assert paths[-1] == "/{full_path:path}"
 
 
-def test_the_split_keeps_the_http_contract(tmp_path: Path):
-    app = create_app(runtime=_runtime(tmp_path), process_role="cli")
+def test_the_split_keeps_the_http_contract(make_runtime):
+    app = create_app(runtime=make_runtime(skills_dir=None, skip_fts_sync=True), process_role="cli")
     with TestClient(app) as client:
         health = client.get("/health")
         assert health.status_code == 200 and health.json()["status"] == "ok"

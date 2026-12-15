@@ -1,5 +1,6 @@
-"""Stage 3 cleanup: what was removed stays removed, and what replaced it holds.
+"""Config explain CLI, retired config/table cleanup, and public-export removal contract tests.
 
+Covers:
 1. ``flywheel config explain`` reports the value in force, where it came from, and
    never a credential;
 2. a ``flywheel.yaml`` written before v1.0 (it still names ``git_closure``) loads and

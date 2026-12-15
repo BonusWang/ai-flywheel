@@ -1,4 +1,4 @@
-"""feat-feishu-approval-card-loop 第 2-5 组测试：清洗、渲染、发件箱、通道与点击受理。"""
+"""飞书审批闭环插件测试：文本清洗、交互卡片渲染、发件箱队列、通道投递与点击受理。"""
 from __future__ import annotations
 
 import json
@@ -285,7 +285,7 @@ def test_click_answer_paths(db: FlywheelDB):
     kinds = [e["event_type"] for e in db.list_audit_events(entity_type="decision_card", entity_id="card-run-x")]
     assert "answer_denied" in kinds
     # 重复事件按 event_id 去重（监听层已测；此处验证同一 event 不重复执行）
-    # 去重发生在监听层（event_id），通道层见 tests/test_feishu_group1.py
+    # 去重发生在监听层（event_id），通道层见 tests/plugins/test_feishu_cli_and_listener.py
 
 
 def test_click_busy_hint_and_late(db: FlywheelDB):

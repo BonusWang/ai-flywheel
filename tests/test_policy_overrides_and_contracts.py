@@ -1,11 +1,9 @@
-"""Policy Studio v2 and the collaboration contract.
+"""Policy overrides, editable contracts, preference/hard-gate rendering, and collaboration invariants.
 
-Covers the public-repo half of one read-only audit (P0-01, P1-02 .. P1-07, P2-01 .. P2-03)
-and the independent final review that followed it (B1, M1 .. M7):
-
+Covers:
 1. the public overview is a field whitelist over the built-in defaults, never the local view;
-2. a web override is a typed, sparse patch that follows later YAML changes instead of masking them,
-   validated against one editable contract, migrated, written and reset on a single transaction;
+2. a policy override is a typed, sparse patch that follows later YAML changes instead of masking them,
+   validated against one editable contract, migrated, written and reset cleanly;
 3. the preferences card carries three dimensions and is re-injected when its content changes;
 4. the hard gates consume what they claim to consume, and their fixed invariants stay fixed;
 5. retro advice is graded by signal kind and evidence fields, never by a keyword;

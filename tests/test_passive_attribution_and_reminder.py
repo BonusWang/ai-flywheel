@@ -14,13 +14,10 @@
 from __future__ import annotations
 
 import json
-import shutil
-from pathlib import Path
 
 import pytest
 
 from ai_flywheel.adapters.runners import OpenAICompatibleRunner
-from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.pipeline.helpers import extract_cited_knowledge_paths
 from ai_flywheel.models import (
     CreateRuleRequest,
@@ -32,8 +29,6 @@ from ai_flywheel.models import (
     WorkflowRunRecord,
 )
 from ai_flywheel.runtime import FlywheelRuntime
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
 
 SESSION_ID = "s-passive"
 SESSION_KEY = f"codex:{SESSION_ID}"
@@ -95,18 +90,6 @@ def test_hits_keep_the_surfaced_order_and_collapse_duplicates() -> None:
 
 
 # ---------------------------------------------------------------- runtime fixture
-
-
-def _runtime(tmp_path: Path) -> FlywheelRuntime:
-    shutil.copytree(REPO_ROOT / "profile", tmp_path / "profile")
-    skills = tmp_path / "skills"
-    skills.mkdir()
-    cfg = FlywheelConfig(base_dir=tmp_path)
-    cfg.capabilities.skills_dirs = [str(skills)]
-    cfg.runner.mode = "api"
-    cfg.runner.api.base_url = "http://127.0.0.1:9999/v1"
-    cfg.runner.api.model = "mock-model"
-    return FlywheelRuntime(cfg)
 
 
 def _content() -> str:
@@ -209,9 +192,9 @@ def _passive_audit_count(rt: FlywheelRuntime) -> int:
 
 
 def test_repo_helpers_read_surfaced_pointers_and_explicit_outcome_paths(
-    tmp_path: Path,
+    make_runtime,
 ) -> None:
-    rt = _runtime(tmp_path)
+    rt = make_runtime(runner_mode="api")
     _register_and_enqueue(rt)
     first = "wiki-知识库/a/2026-11-20-alpha.md"
     second = "wiki-知识库/b/2026-11-20-beta.md"
@@ -255,9 +238,9 @@ def test_repo_helpers_read_surfaced_pointers_and_explicit_outcome_paths(
 
 
 def test_p05_passively_attributes_cited_cards_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_runtime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rt = _runtime(tmp_path)
+    rt = make_runtime(runner_mode="api")
     _register_and_enqueue(rt)
     _save_preflight(rt, [CARD], "pf-passive")
     monkeypatch.setattr(OpenAICompatibleRunner, "_call_chat_completion", _FakeModel(SESSION_KEY))
@@ -292,9 +275,9 @@ def test_p05_passively_attributes_cited_cards_once(
 
 
 def test_p05_does_not_double_count_explicit_outcome_paths(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_runtime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rt = _runtime(tmp_path)
+    rt = make_runtime(runner_mode="api")
     _register_and_enqueue(rt)
     receipt_id = _save_preflight(rt, [CARD], "pf-explicit")
     rt.receipts.record_outcome(
@@ -338,9 +321,9 @@ def _rule(rt: FlywheelRuntime) -> str:
 
 
 def test_reminder_is_appended_only_for_execution_with_matched_rules(
-    tmp_path: Path,
+    make_runtime,
 ) -> None:
-    rt = _runtime(tmp_path)
+    rt = make_runtime(runner_mode="api")
     rule_id = _rule(rt)
 
     execution = rt.activation.preflight_activate(

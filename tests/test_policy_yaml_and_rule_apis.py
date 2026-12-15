@@ -1,7 +1,6 @@
-"""Stage 4a tests: pure-file local YAML policy overrides + rule audit/park/unpark HTTP APIs."""
+"""Pure-file local YAML policy overrides (3-tier merge/preview) and rule audit/park/unpark HTTP API tests."""
 from __future__ import annotations
 
-import shutil
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -11,21 +10,8 @@ import yaml
 from fastapi.testclient import TestClient
 
 from ai_flywheel.app import create_app
-from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.models import CreateRuleRequest, RuleStatus
-from ai_flywheel.runtime import FlywheelRuntime
 from ai_flywheel.storage.db import FlywheelDB
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-PROFILE_DIR = REPO_ROOT / "profile"
-
-
-def _make_runtime(tmp_path: Path, *, override_dir: Path | None = None) -> FlywheelRuntime:
-    shutil.copytree(PROFILE_DIR, tmp_path / "profile")
-    cfg = FlywheelConfig(base_dir=tmp_path)
-    if override_dir is not None:
-        cfg.profile.override_dir = str(override_dir)
-    return FlywheelRuntime(cfg)
 
 
 def _seed_external_override(tmp_path: Path) -> Path:
@@ -58,10 +44,10 @@ def _snapshot_tree(root: Path) -> dict[str, bytes]:
 # ---------------------------------------------------------------- 1. Policy pure-file YAML overrides
 
 
-def test_three_tier_pure_file_merge_and_readonly_override_dir(tmp_path: Path):
+def test_three_tier_pure_file_merge_and_readonly_override_dir(tmp_path: Path, make_runtime):
     override_dir = _seed_external_override(tmp_path)
     before_override = _snapshot_tree(override_dir)
-    rt = _make_runtime(tmp_path, override_dir=override_dir)
+    rt = make_runtime(skills_dir=None, override_dir=override_dir)
 
     with TestClient(create_app(runtime=rt, process_role="cli")) as client:
         listed = client.get("/api/site/policies")
@@ -114,8 +100,8 @@ def test_three_tier_pure_file_merge_and_readonly_override_dir(tmp_path: Path):
     assert _snapshot_tree(override_dir) == before_override
 
 
-def test_put_policy_accepts_raw_yaml_only_and_rejects_legacy_json_variants(tmp_path: Path):
-    rt = _make_runtime(tmp_path)
+def test_put_policy_accepts_raw_yaml_only_and_rejects_legacy_json_variants(tmp_path: Path, make_runtime):
+    rt = make_runtime(skills_dir=None)
     with TestClient(create_app(runtime=rt, process_role="cli")) as client:
         # Variant 1: PUT /api/site/policies/{id} with {"raw_yaml": "..."}
         r1 = client.put(
@@ -159,8 +145,8 @@ def test_put_policy_accepts_raw_yaml_only_and_rejects_legacy_json_variants(tmp_p
         assert client.post("/api/site/policies/hard_gates/reset").status_code in {404, 405}
 
 
-def test_yaml_validation_schema_and_privacy_gate_reject_invalid_writes(tmp_path: Path):
-    rt = _make_runtime(tmp_path)
+def test_yaml_validation_schema_and_privacy_gate_reject_invalid_writes(tmp_path: Path, make_runtime):
+    rt = make_runtime(skills_dir=None)
     with TestClient(create_app(runtime=rt, process_role="cli")) as client:
         # 1. Invalid YAML syntax
         bad_syntax = client.put(
@@ -226,10 +212,10 @@ def test_yaml_validation_schema_and_privacy_gate_reject_invalid_writes(tmp_path:
     assert rt.db.list_audit_events(entity_type="policy") == []
 
 
-def test_preview_policy_yaml_endpoint_validates_renders_and_is_strictly_readonly(tmp_path: Path):
+def test_preview_policy_yaml_endpoint_validates_renders_and_is_strictly_readonly(tmp_path: Path, make_runtime):
     override_dir = _seed_external_override(tmp_path)
     before_override = _snapshot_tree(override_dir)
-    rt = _make_runtime(tmp_path, override_dir=override_dir)
+    rt = make_runtime(skills_dir=None, override_dir=override_dir)
 
     with TestClient(create_app(runtime=rt, process_role="cli")) as client:
         # 1. Valid sparse override merges onto lower layers and renders real card text
@@ -326,8 +312,8 @@ def test_preview_policy_yaml_endpoint_validates_renders_and_is_strictly_readonly
         assert _snapshot_tree(override_dir) == before_override
 
 
-def test_growth_metrics_route_forwards_configured_stale_skill_days(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    rt = _make_runtime(tmp_path)
+def test_growth_metrics_route_forwards_configured_stale_skill_days(make_runtime, monkeypatch: pytest.MonkeyPatch):
+    rt = make_runtime(skills_dir=None)
     rt.cfg.governance.stale_skill_days = 45
     captured: list[int] = []
     real_fn = rt.db.compute_live_growth_metrics
@@ -343,13 +329,13 @@ def test_growth_metrics_route_forwards_configured_stale_skill_days(tmp_path: Pat
     assert captured == [45]
 
 
-def test_refuses_writing_when_data_dir_points_inside_override_dir(tmp_path: Path):
+def test_refuses_writing_when_data_dir_points_inside_override_dir(tmp_path: Path, make_runtime):
     override_dir = _seed_external_override(tmp_path)
-    shutil.copytree(PROFILE_DIR, tmp_path / "profile")
-    cfg = FlywheelConfig(base_dir=tmp_path)
-    cfg.profile.override_dir = str(override_dir)
-    cfg.server.data_dir = str(override_dir / "nested-data")
-    rt = FlywheelRuntime(cfg)
+    rt = make_runtime(
+        skills_dir=None,
+        override_dir=override_dir,
+        configure=lambda cfg: setattr(cfg.server, "data_dir", str(override_dir / "nested-data")),
+    )
     with pytest.raises(ValueError, match="profile.override_dir"):
         rt.policies.update_policy_yaml("user_preferences", "address_as: ShouldFail\n")
 
@@ -378,8 +364,8 @@ def test_legacy_sqlite_policy_overrides_table_is_dropped_on_startup(tmp_path: Pa
 # ---------------------------------------------------------------- 2. Rule audit / park / unpark APIs
 
 
-def test_rules_create_list_audit_park_and_unpark_apis(tmp_path: Path):
-    rt = _make_runtime(tmp_path)
+def test_rules_create_list_audit_park_and_unpark_apis(tmp_path: Path, make_runtime):
+    rt = make_runtime(skills_dir=None)
     with TestClient(create_app(runtime=rt, process_role="cli")) as client:
         # 1. Create rule with high-order metadata fields
         created = client.post(

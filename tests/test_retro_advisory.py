@@ -1,13 +1,9 @@
 """Tests for hook noise filtering, normalized retro grouping, and evidence-graded advisory."""
 from __future__ import annotations
 
-import shutil
-from pathlib import Path
-
 from fastapi.testclient import TestClient
 
 from ai_flywheel.app import create_app
-from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.retro_advisory import (
     advise_retro_item,
     build_retro_group_key,
@@ -16,15 +12,6 @@ from ai_flywheel.core.retro_advisory import (
     normalize_retro_summary,
 )
 from ai_flywheel.models import ReportSignalRequest, RetroItem, SignalKind
-from ai_flywheel.runtime import FlywheelRuntime
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
-
-def _runtime(tmp_path: Path) -> FlywheelRuntime:
-    shutil.copytree(REPO_ROOT / "profile", tmp_path / "profile")
-    cfg = FlywheelConfig(base_dir=tmp_path)
-    return FlywheelRuntime(cfg)
 
 
 def test_retry_loop_normalization_merges_attempt_3_and_attempt_4():
@@ -135,8 +122,8 @@ def test_advisory_classifies_noise_vs_high_risk_and_grades_by_signal_kind():
     assert advise_retro_item(bare_recurrence.model_copy(update={"rule_id": "rule-demo"}))["verdict"] == "keep"
 
 
-def test_pre_tool_hook_suppresses_benign_tools_and_text_edit_high_risk(tmp_path: Path):
-    rt = _runtime(tmp_path)
+def test_pre_tool_hook_suppresses_benign_tools_and_text_edit_high_risk(make_runtime):
+    rt = make_runtime(skills_dir=None)
 
     # 1. Benign MCP plan/list tools never trigger retry_loop even after 5 identical calls
     for _ in range(5):
@@ -183,8 +170,8 @@ def test_pre_tool_hook_suppresses_benign_tools_and_text_edit_high_risk(tmp_path:
     assert len(rt.db.list_retro_items()) == 1
 
 
-def test_site_retro_endpoint_attaches_profile_advisory(tmp_path: Path):
-    rt = _runtime(tmp_path)
+def test_site_retro_endpoint_attaches_profile_advisory(make_runtime):
+    rt = make_runtime(skills_dir=None)
     rt.receipts.report_signal(
         ReportSignalRequest(
             client="claude-code",
@@ -210,9 +197,9 @@ def test_site_retro_endpoint_attaches_profile_advisory(tmp_path: Path):
         assert adv["matched_preference"] == ""
 
 
-def test_retry_loop_attempts_in_same_turn_deduplicate_to_single_retro_item(tmp_path: Path):
+def test_retry_loop_attempts_in_same_turn_deduplicate_to_single_retro_item(make_runtime):
     """Attempts 3, 4, 5 of the same Bash command in one turn still warn the client, but create only 1 retro row."""
-    rt = _runtime(tmp_path)
+    rt = make_runtime(skills_dir=None)
     warnings_seen = 0
     for _ in range(5):
         res = rt.hooks.handle(
@@ -234,9 +221,9 @@ def test_retry_loop_attempts_in_same_turn_deduplicate_to_single_retro_item(tmp_p
     assert items[0].tool_name == "Bash"
 
 
-def test_benign_orchestration_tools_exempt_from_retry_loop(tmp_path: Path):
+def test_benign_orchestration_tools_exempt_from_retry_loop(make_runtime):
     """Goal-tracking, agent-wait, and tool-discovery tools must not trip retry_loop alerts."""
-    rt = _runtime(tmp_path)
+    rt = make_runtime(skills_dir=None)
     for tool_name in ("update_goal", "multi_agent_v1wait_agent", "ListAgents", "ToolSearch"):
         assert is_benign_tool(tool_name)
         for _ in range(4):

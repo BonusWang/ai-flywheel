@@ -1,4 +1,4 @@
-"""Wave 2 storage truth convergence & cleanup regression tests.
+"""Storage schema migrations, system settings, and one-shot repair regression tests.
 
 Covers:
 1. `SCHEMA_SQL` alone produces the exact same tables, columns, and indexes as
@@ -17,14 +17,13 @@ Covers:
 """
 from __future__ import annotations
 
-import shutil
 import sqlite3
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from ai_flywheel.config import FeishuCliConfig, FlywheelConfig, load_config
+from ai_flywheel.config import FeishuCliConfig, FlywheelConfig
 from ai_flywheel.core.automation import FIRE_CLAIMS_KEY
 from ai_flywheel.mcp_server import build_mcp_server
 from ai_flywheel.models import (
@@ -41,17 +40,6 @@ from ai_flywheel.plugins.feishu.check import CHECK_SETTING_KEY, FeishuCheckServi
 from ai_flywheel.runtime import FlywheelRuntime
 from ai_flywheel.storage.db import FlywheelDB
 from ai_flywheel.storage.db.schema import SCHEMA_SQL
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
-
-def _make_runtime(tmp_path: Path) -> FlywheelRuntime:
-    shutil.copytree(REPO_ROOT / "profile", tmp_path / "profile")
-    skills_dir = tmp_path / "skills"
-    skills_dir.mkdir(exist_ok=True)
-    cfg = load_config(base_dir=tmp_path)
-    cfg.capabilities.skills_dirs = [str(skills_dir)]
-    return FlywheelRuntime(cfg, skip_fts_sync=True)
 
 
 def _schema_detail(db_path: Path) -> tuple[dict[str, set[str]], set[str]]:
@@ -78,7 +66,7 @@ def _schema_detail(db_path: Path) -> tuple[dict[str, set[str]], set[str]]:
         conn.close()
 
 
-def test_schema_sql_alone_matches_docs_schema_sql_and_runtime_1_to_1(tmp_path: Path):
+def test_schema_sql_alone_matches_docs_schema_sql_and_runtime_1_to_1(tmp_path: Path, repo_root: Path):
     """A fresh DB created from `SCHEMA_SQL` alone matches `docs/schema.sql` and `FlywheelDB` 1:1."""
     raw_db = tmp_path / "raw_schema_sql.db"
     conn = sqlite3.connect(str(raw_db))
@@ -88,7 +76,7 @@ def test_schema_sql_alone_matches_docs_schema_sql_and_runtime_1_to_1(tmp_path: P
         conn.close()
 
     doc_db = tmp_path / "docs_schema_sql.db"
-    ddl = (REPO_ROOT / "docs" / "schema.sql").read_text(encoding="utf-8")
+    ddl = (repo_root / "docs" / "schema.sql").read_text(encoding="utf-8")
     conn = sqlite3.connect(str(doc_db))
     try:
         conn.executescript(ddl)
@@ -203,9 +191,11 @@ def test_preexisting_db_drops_zombie_workflow_tables_without_losing_runs(tmp_pat
     assert reopened_again.get_workflow_run("run-legacy-keep") is not None
 
 
-def test_get_system_setting_and_config_update_no_longer_mirrors_into_system_settings(tmp_path: Path):
+def test_get_system_setting_and_config_update_no_longer_mirrors_into_system_settings(
+    tmp_path: Path, make_runtime
+):
     """Keyed `get_system_setting` works directly, and `update_runtime_config` writes zero config mirror rows."""
-    rt = _make_runtime(tmp_path)
+    rt = make_runtime(use_load_config=True, skip_fts_sync=True)
 
     # Missing key -> None
     assert rt.db.get_system_setting("nonexistent.key") is None
@@ -276,7 +266,7 @@ def test_get_system_setting_and_config_update_no_longer_mirrors_into_system_sett
 
 
 def test_one_shot_repair_migrations_v5_and_v6_record_and_skip_subsequent_opens(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_runtime, monkeypatch: pytest.MonkeyPatch
 ):
     """Fresh DBs record v5/v6 without scanning; preexisting pre-v5/v6 DBs repair once and skip thereafter."""
     calls: list[str] = []
@@ -295,7 +285,7 @@ def test_one_shot_repair_migrations_v5_and_v6_record_and_skip_subsequent_opens(
     monkeypatch.setattr(FlywheelDB, "_run_reconcile_ghost_observing_mistakes", _spy_v6)
 
     # 1. Fresh DB: records versions 5 & 6 and runs ZERO scan passes.
-    rt = _make_runtime(tmp_path)
+    rt = make_runtime(use_load_config=True, skip_fts_sync=True)
     assert calls == []
     with rt.db.connect() as conn:
         rows = {
@@ -357,9 +347,9 @@ def test_one_shot_repair_migrations_v5_and_v6_record_and_skip_subsequent_opens(
 
 
 @pytest.mark.asyncio
-async def test_mcp_session_tool_docstrings_and_retired_increment_rule_hit(tmp_path: Path):
+async def test_mcp_session_tool_docstrings_and_retired_increment_rule_hit(make_runtime):
     """MCP session tool descriptions stay truthful and legacy `increment_rule_hit` is retired."""
-    rt = _make_runtime(tmp_path)
+    rt = make_runtime(use_load_config=True, skip_fts_sync=True)
     assert not hasattr(rt.db, "increment_rule_hit")
     assert hasattr(rt.db, "increment_rule_hits")
 

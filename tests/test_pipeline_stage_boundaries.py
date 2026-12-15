@@ -1,18 +1,17 @@
-"""Wave 1A（W1.2）回归测试：流水线副作用边界、缓存时机、隐私前置门与写入校验。
+"""P02–P04 流水线副作用边界、缓存时机、隐私前置门与写入校验契约测试。
 
 覆盖：
-- W1.2.1 P02 只读：错题候选与分歧候选留在 P02 载荷里，审批通过后才在 P04 落库；
-  P03 失败、用户取消、审批挂起时，错题池与分歧表必须零改动。
-- W1.2.2 缓存时机：只有通过语义校验的回复才写缓存；磁盘上已有的坏缓存仍要指名。
-- W1.2.3 P03 隐私前置门（`<private>` 脱敏、密钥整项丢弃）、配额按"留下的写入数"计、
-  提示词按配置上限截断、P04 对非法写入项显式报错并留下部分写入回执、整批只重建一次索引。
+- P02 只读：错题候选与分歧候选留在 P02 载荷里，审批通过后才在 P04 落库；
+  P03 失败、用户取消、审批挂起时，错题池与分歧表保持零改动。
+- 缓存时机：只有通过语义校验的回复才写缓存；磁盘上已有的坏缓存仍显式报出。
+- P03 隐私前置门与配额：`<private>` 脱敏、密钥整项丢弃、配额按保留写入数计、
+  提示词按配置上限截断、P04 对非法写入项显式报错并记录部分写入回执、整批只重建一次索引。
 
 模型回复、文档正文与项目名全部是虚构示例。
 """
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -28,47 +27,14 @@ from ai_flywheel.models import (
     CreateRuleRequest,
     NodeExecution,
     NodeStatus,
-    RegisterSessionRequest,
     RunStatus,
     SessionStatus,
     WorkflowRunRecord,
 )
-from ai_flywheel.runtime import FlywheelRuntime
 from ai_flywheel.storage.fs_store import ImmutableFileStore
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 # ---------------------------------------------------------------- helpers
-
-
-def _runtime(tmp_path: Path, *, approval_mode: str = "auto") -> FlywheelRuntime:
-    shutil.copytree(REPO_ROOT / "profile", tmp_path / "profile")
-    skills = tmp_path / "skills"
-    skills.mkdir(exist_ok=True)
-    cfg = FlywheelConfig(base_dir=tmp_path)
-    cfg.capabilities.skills_dirs = [str(skills)]
-    cfg.workflow.approval_mode = approval_mode
-    # `auto` only takes effect with the safety valve open: the valve has the
-    # last word, so a closed valve would run the batch as `smart`.
-    cfg.safety_valves.auto_approve_writes = approval_mode == "auto"
-    cfg.runner.mode = "api"
-    cfg.runner.api.base_url = "http://127.0.0.1:9999/v1"
-    cfg.runner.api.model = "mock-model"
-    return FlywheelRuntime(cfg)
-
-
-def _register(rt: FlywheelRuntime, session_id: str = "s1") -> None:
-    rt.register_session(
-        RegisterSessionRequest(
-            client="codex",
-            session_id=session_id,
-            title="接口超时排查",
-            project="demo",
-            summary="记录接口超时的根因",
-            content="用户：接口联调报错了怎么办。助手：先看日志，再核对连接池上限。",
-        )
-    )
 
 
 def _node(run: WorkflowRunRecord, node_id: str) -> NodeExecution:
@@ -165,10 +131,12 @@ class _FakeModel:
 # ---------------------------------------------------------------- W1.2.1 P02 只读
 
 
-def test_p02_keeps_the_candidates_in_its_payload_without_writing_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """W1.2.1: P02 只产出候选，候选列表写进 P02 载荷（审批挂起/重启后仍在）。"""
-    rt = _runtime(tmp_path, approval_mode="always")
-    _register(rt)
+def test_p02_keeps_the_candidates_in_its_payload_without_writing_them(
+    make_runtime, register_sample_session, monkeypatch: pytest.MonkeyPatch
+):
+    """P02 只产出候选，候选列表写进 P02 载荷（审批挂起/重启后仍在）。"""
+    rt = make_runtime(runner_mode="api", approval_mode="always")
+    register_sample_session(rt)
     monkeypatch.setattr(
         OpenAICompatibleRunner,
         "_call_chat_completion",
@@ -196,11 +164,11 @@ def test_p02_keeps_the_candidates_in_its_payload_without_writing_them(tmp_path: 
 
 
 def test_a_p03_failure_leaves_the_mistake_pool_and_dissent_table_untouched(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_runtime, register_sample_session, monkeypatch: pytest.MonkeyPatch
 ):
-    """W1.2.1: P03 失败时整批零改动。"""
-    rt = _runtime(tmp_path)
-    _register(rt)
+    """P03 失败时整批零改动。"""
+    rt = make_runtime(runner_mode="api", approval_mode="auto")
+    register_sample_session(rt)
     model = _FakeModel(_review(mistakes=[_mistake()], dissents=[_dissent()]), planned_writes=[])
     model.p03_raw = "这次没有返回结构化内容。"
     monkeypatch.setattr(OpenAICompatibleRunner, "_call_chat_completion", model)
@@ -214,11 +182,11 @@ def test_a_p03_failure_leaves_the_mistake_pool_and_dissent_table_untouched(
 
 
 def test_a_rejected_batch_leaves_the_mistake_pool_and_dissent_table_untouched(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_runtime, register_sample_session, monkeypatch: pytest.MonkeyPatch
 ):
-    """W1.2.1: 用户取消放行时整批零改动。"""
-    rt = _runtime(tmp_path, approval_mode="always")
-    _register(rt)
+    """用户取消放行时整批零改动。"""
+    rt = make_runtime(runner_mode="api", approval_mode="always")
+    register_sample_session(rt)
     monkeypatch.setattr(
         OpenAICompatibleRunner,
         "_call_chat_completion",
@@ -236,11 +204,11 @@ def test_a_rejected_batch_leaves_the_mistake_pool_and_dissent_table_untouched(
 
 
 def test_p04_persists_the_candidate_mistakes_and_dissents_after_approval(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_runtime, register_sample_session, monkeypatch: pytest.MonkeyPatch
 ):
-    """W1.2.1: 审批通过后，P04 才把候选写进错题观察池与分歧表。"""
-    rt = _runtime(tmp_path)
-    _register(rt)
+    """审批通过后，P04 才把候选写进错题观察池与分歧表。"""
+    rt = make_runtime(runner_mode="api", approval_mode="auto")
+    register_sample_session(rt)
     # The dissent is about a rule, so that rule has to exist: P04 never persists an orphan `rule:*` dissent.
     rt.activation.register_rule(
         CreateRuleRequest(
@@ -276,11 +244,11 @@ def test_p04_persists_the_candidate_mistakes_and_dissents_after_approval(
 
 
 def test_a_rule_promotes_the_observation_with_the_same_root_cause_key(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_runtime, register_sample_session, monkeypatch: pytest.MonkeyPatch
 ):
-    """W1.2.1: 新注册的规则按根因键回连观察池，并把观察置为 promoted。"""
-    rt = _runtime(tmp_path)
-    _register(rt)
+    """新注册的规则按根因键回连观察池，并把观察置为 promoted。"""
+    rt = make_runtime(runner_mode="api", approval_mode="auto")
+    register_sample_session(rt)
     rule_item = {
         "target_kind": "flywheel_rule",
         "action": "register_rule",
@@ -394,11 +362,11 @@ def test_an_unusable_cli_plan_leaves_no_cache_file(tmp_path: Path):
 
 
 def test_a_plan_item_with_a_credential_is_dropped_before_anything_is_written(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_runtime, register_sample_session, monkeypatch: pytest.MonkeyPatch
 ):
-    """W1.2.3: 计划项里的密钥整项丢弃，并留痕在 plan_items_dropped。"""
-    rt = _runtime(tmp_path)
-    _register(rt)
+    """计划项里的密钥整项丢弃，并留痕在 plan_items_dropped。"""
+    rt = make_runtime(runner_mode="api", approval_mode="auto")
+    register_sample_session(rt)
     poisoned = _doc("接口超时排查复盘", slug="api-timeout")
     poisoned["content_preview"] = (
         "---\ntitle: 接口超时排查复盘\n---\n\n"
@@ -421,10 +389,12 @@ def test_a_plan_item_with_a_credential_is_dropped_before_anything_is_written(
     assert not list((rt.cfg.knowledge_root_path).rglob("*.md"))
 
 
-def test_private_spans_are_redacted_in_the_approval_preview(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """W1.2.3: `<private>...</private>` 在进入 SQLite 与审批预览之前就被脱敏。"""
-    rt = _runtime(tmp_path)
-    _register(rt)
+def test_private_spans_are_redacted_in_the_approval_preview(
+    make_runtime, register_sample_session, monkeypatch: pytest.MonkeyPatch
+):
+    """`<private>...</private>` 在进入 SQLite 与审批预览之前就被脱敏。"""
+    rt = make_runtime(runner_mode="api", approval_mode="auto")
+    register_sample_session(rt)
     doc = _doc("接口超时排查复盘", slug="api-timeout")
     doc["content_preview"] = (
         "---\ntitle: 接口超时排查复盘\n---\n\n"
@@ -514,10 +484,12 @@ def test_the_p03_prompt_caps_the_items_at_the_configured_quota():
 # ---------------------------------------------------------------- W1.2.3 P04 写入校验
 
 
-def test_p04_raises_on_a_knowledge_doc_without_a_relative_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """W1.2.3: 缺 relative_path 的知识文档必须显式报错，不得静默跳过。"""
-    rt = _runtime(tmp_path)
-    _register(rt)
+def test_p04_raises_on_a_knowledge_doc_without_a_relative_path(
+    make_runtime, register_sample_session, monkeypatch: pytest.MonkeyPatch
+):
+    """缺 relative_path 的知识文档必须显式报错，不得静默跳过。"""
+    rt = make_runtime(runner_mode="api", approval_mode="auto")
+    register_sample_session(rt)
     monkeypatch.setattr(
         OpenAICompatibleRunner,
         "_call_chat_completion",
@@ -541,10 +513,12 @@ def test_p04_raises_on_a_knowledge_doc_without_a_relative_path(tmp_path: Path, m
     assert "relative_path" in (p04.error or "")
 
 
-def test_p04_raises_on_an_unknown_target_kind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """W1.2.3: 未知的写入目标类型必须显式报错。"""
-    rt = _runtime(tmp_path)
-    _register(rt)
+def test_p04_raises_on_an_unknown_target_kind(
+    make_runtime, register_sample_session, monkeypatch: pytest.MonkeyPatch
+):
+    """未知的写入目标类型必须显式报错。"""
+    rt = make_runtime(runner_mode="api", approval_mode="auto")
+    register_sample_session(rt)
     monkeypatch.setattr(
         OpenAICompatibleRunner,
         "_call_chat_completion",
@@ -580,10 +554,12 @@ def test_p04_raises_on_an_unknown_target_kind(tmp_path: Path, monkeypatch: pytes
     assert "wiki_page" in (p04.error or "")
 
 
-def test_p04_records_partial_write_receipts_when_a_write_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """W1.2.3: 中途失败时，已经写下的部分回执必须留在 P04 载荷里。"""
-    rt = _runtime(tmp_path)
-    _register(rt)
+def test_p04_records_partial_write_receipts_when_a_write_fails(
+    make_runtime, register_sample_session, monkeypatch: pytest.MonkeyPatch
+):
+    """中途失败时，已经写下的部分回执必须留在 P04 载荷里。"""
+    rt = make_runtime(runner_mode="api", approval_mode="auto")
+    register_sample_session(rt)
     monkeypatch.setattr(
         OpenAICompatibleRunner,
         "_call_chat_completion",
@@ -611,10 +587,12 @@ def test_p04_records_partial_write_receipts_when_a_write_fails(tmp_path: Path, m
     assert "磁盘写满" in str(payload.get("partial_write_error"))
 
 
-def test_p04_rebuilds_the_search_index_once_for_the_whole_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """W1.2.3: 整批只重建一次索引，不是每篇文档一次。"""
-    rt = _runtime(tmp_path)
-    _register(rt)
+def test_p04_rebuilds_the_search_index_once_for_the_whole_batch(
+    make_runtime, register_sample_session, monkeypatch: pytest.MonkeyPatch
+):
+    """整批只重建一次索引，不是每篇文档一次。"""
+    rt = make_runtime(runner_mode="api", approval_mode="auto")
+    register_sample_session(rt)
     monkeypatch.setattr(
         OpenAICompatibleRunner,
         "_call_chat_completion",
@@ -636,10 +614,12 @@ def test_p04_rebuilds_the_search_index_once_for_the_whole_batch(tmp_path: Path, 
     assert syncs["n"] == 1
 
 
-def test_p04_fails_loudly_when_the_index_rebuild_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """W1.2.3: 索引重建失败不得被吞掉，也不得盖掉真正的写入失败。"""
-    rt = _runtime(tmp_path)
-    _register(rt)
+def test_p04_fails_loudly_when_the_index_rebuild_fails(
+    make_runtime, register_sample_session, monkeypatch: pytest.MonkeyPatch
+):
+    """索引重建失败不得被吞掉，也不得盖掉真正的写入失败。"""
+    rt = make_runtime(runner_mode="api", approval_mode="auto")
+    register_sample_session(rt)
     monkeypatch.setattr(
         OpenAICompatibleRunner,
         "_call_chat_completion",

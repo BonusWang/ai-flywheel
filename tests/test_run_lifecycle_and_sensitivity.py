@@ -1,13 +1,12 @@
-"""Wave 2B（服务层）回归测试：取消态、敏感情项唯一来源、后台触发、配置深合并与只读核心卡。
+"""运行生命周期、敏感情项判定、后台触发、配置深合并与只读核心卡测试。
 
 覆盖：
-- W2.3 终态：拒绝放行把运行置为 `CANCELLED`，不再借用 `PARTIAL`；对账把取消的提问卡关掉。
-- W2.3 敏感情项：`is_sensitive_write` 是选项、审批门禁与卡片渲染共用的唯一判定。
-- W2.5 服务层：后台触发先答后跑、配置深合并、核心卡只读、观测升级下沉到引擎。
+- 终态语义：拒绝放行将运行置为 `CANCELLED` 而非 `PARTIAL`，对账同步关闭取消态的提问卡。
+- 敏感情项：`is_sensitive_write` 是审批门禁、选项与卡片渲染共用的唯一判定来源。
+- 服务层能力：后台触发先答后跑、配置深合并与脱敏保护、核心卡只读、观测晋升与心跳线程安全。
 """
 from __future__ import annotations
 
-import shutil
 import threading
 import time
 from pathlib import Path
@@ -15,7 +14,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from ai_flywheel.app import create_app
-from ai_flywheel.config import FlywheelConfig, load_config
+from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.core_card import MAX_LINES, core_card_path
 from ai_flywheel.models import (
     CreateRuleRequest,
@@ -28,16 +27,8 @@ from ai_flywheel.models import (
 )
 from ai_flywheel.runtime import FlywheelRuntime
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 
-
-def _runtime(tmp_path: Path) -> FlywheelRuntime:
-    shutil.copytree(REPO_ROOT / "profile", tmp_path / "profile")
-    cfg = load_config(base_dir=tmp_path)
-    return FlywheelRuntime(cfg)
-
-
-def _seed_session(rt: FlywheelRuntime, key: str = "claude:wave2b-01") -> None:
+def _seed_session(rt: FlywheelRuntime, key: str = "claude:run-lifecycle-01") -> None:
     rt.register_session(
         RegisterSessionRequest(
             client=key.split(":")[0],
@@ -105,8 +96,8 @@ def test_the_approval_gate_uses_the_same_sensitivity_predicate():
 # ---------------- W2.3 取消态 ----------------
 
 
-def test_a_rejected_run_is_cancelled_not_partial(tmp_path: Path):
-    rt = _runtime(tmp_path)
+def test_a_rejected_run_is_cancelled_not_partial(make_runtime):
+    rt = make_runtime(skills_dir=None, use_load_config=True)
     _seed_session(rt)
     run = rt.orchestrator.start_run(trigger="test", phase="daily")
     assert run.status == RunStatus.AWAITING_APPROVAL
@@ -117,8 +108,8 @@ def test_a_rejected_run_is_cancelled_not_partial(tmp_path: Path):
     assert rt.db.get_workflow_run(run.run_id).status == RunStatus.CANCELLED
 
 
-def test_the_reconciliation_closes_the_card_of_a_cancelled_run(tmp_path: Path):
-    rt = _runtime(tmp_path)
+def test_the_reconciliation_closes_the_card_of_a_cancelled_run(make_runtime):
+    rt = make_runtime(skills_dir=None, use_load_config=True)
     _seed_session(rt)
     run = rt.orchestrator.start_run(trigger="test", phase="daily")
     rt.orchestrator.reject_run(run.run_id, reason="用户取消本次写入")
@@ -200,8 +191,8 @@ def test_the_v2_backfill_survives_a_restart_on_an_older_database(tmp_path: Path)
 # ---------------- W2.5 后台触发与批准 ----------------
 
 
-def test_the_background_trigger_answers_before_the_pipeline_finishes(tmp_path: Path):
-    rt = _runtime(tmp_path)
+def test_the_background_trigger_answers_before_the_pipeline_finishes(make_runtime):
+    rt = make_runtime(skills_dir=None, use_load_config=True)
     _seed_session(rt)
     app = create_app(runtime=rt, process_role="cli")
     with TestClient(app) as client:
@@ -217,8 +208,8 @@ def test_the_background_trigger_answers_before_the_pipeline_finishes(tmp_path: P
     assert stored is not None and stored.status == RunStatus.AWAITING_APPROVAL
 
 
-def test_the_background_trigger_reports_a_busy_lock_before_it_answers(tmp_path: Path):
-    rt = _runtime(tmp_path)
+def test_the_background_trigger_reports_a_busy_lock_before_it_answers(make_runtime):
+    rt = make_runtime(skills_dir=None, use_load_config=True)
     assert rt.db.acquire_workflow_lock("run-other") is True
     app = create_app(runtime=rt, process_role="cli")
     with TestClient(app) as client:
@@ -229,8 +220,8 @@ def test_the_background_trigger_reports_a_busy_lock_before_it_answers(tmp_path: 
     assert rt.db.get_workflow_lock()["run_id"] == "run-other"
 
 
-def test_the_background_approval_claims_before_it_answers(tmp_path: Path):
-    rt = _runtime(tmp_path)
+def test_the_background_approval_claims_before_it_answers(make_runtime):
+    rt = make_runtime(skills_dir=None, use_load_config=True)
     _seed_session(rt)
     run = rt.orchestrator.start_run(trigger="test", phase="daily")
     app = create_app(runtime=rt, process_role="cli")
@@ -248,9 +239,9 @@ def test_the_background_approval_claims_before_it_answers(tmp_path: Path):
     assert stored is not None and stored.status == RunStatus.PASS
 
 
-def test_the_synchronous_trigger_still_answers_with_the_run(tmp_path: Path):
+def test_the_synchronous_trigger_still_answers_with_the_run(make_runtime):
     """默认仍是同步：没有 background 参数时，响应里带着完整的运行记录。"""
-    rt = _runtime(tmp_path)
+    rt = make_runtime(skills_dir=None, use_load_config=True)
     _seed_session(rt)
     app = create_app(runtime=rt, process_role="cli")
     with TestClient(app) as client:
@@ -264,8 +255,8 @@ def test_the_synchronous_trigger_still_answers_with_the_run(tmp_path: Path):
 # ---------------- W2.5 配置深合并 ----------------
 
 
-def test_a_nested_config_patch_keeps_its_siblings(tmp_path: Path):
-    rt = _runtime(tmp_path)
+def test_a_nested_config_patch_keeps_its_siblings(make_runtime):
+    rt = make_runtime(skills_dir=None, use_load_config=True)
     rt.update_runtime_config({"sessions": {"triage": {"min_chars": 1234}}})
     assert rt.cfg.sessions.triage.min_chars == 1234
     # 同级字段没被覆盖。
@@ -273,8 +264,8 @@ def test_a_nested_config_patch_keeps_its_siblings(tmp_path: Path):
     assert rt.cfg.sessions.triage.min_turns == 2
 
 
-def test_the_redacted_api_key_never_overwrites_the_configured_one(tmp_path: Path):
-    rt = _runtime(tmp_path)
+def test_the_redacted_api_key_never_overwrites_the_configured_one(make_runtime):
+    rt = make_runtime(skills_dir=None, use_load_config=True)
     rt.update_runtime_config({"runner": {"api": {"api_key": "sk-configured", "model": "m1"}}})
     assert rt.cfg.runner.api.api_key == "sk-configured"
 
@@ -283,8 +274,8 @@ def test_the_redacted_api_key_never_overwrites_the_configured_one(tmp_path: Path
     assert rt.cfg.runner.api.model == "m2"
 
 
-def test_the_config_update_reports_the_settings_that_need_a_restart(tmp_path: Path):
-    rt = _runtime(tmp_path)
+def test_the_config_update_reports_the_settings_that_need_a_restart(make_runtime):
+    rt = make_runtime(skills_dir=None, use_load_config=True)
     result = rt.update_runtime_config({"sessions": {"triage": {"min_chars": 999}}})
     assert result["restart_required"] is False
     assert result["restart_reasons"] == []
@@ -303,8 +294,8 @@ def test_the_config_update_reports_the_settings_that_need_a_restart(tmp_path: Pa
     assert "delivery.feishu_cli.identity" in result["restart_reasons"]
 
 
-def test_the_config_endpoint_reports_the_restart_metadata(tmp_path: Path):
-    rt = _runtime(tmp_path)
+def test_the_config_endpoint_reports_the_restart_metadata(make_runtime):
+    rt = make_runtime(skills_dir=None, use_load_config=True)
     app = create_app(runtime=rt, process_role="cli")
     with TestClient(app) as client:
         resp = client.put("/api/site/config", json={"delivery": {"feishu_cli": {"identity": "user"}}})
@@ -317,8 +308,8 @@ def test_the_config_endpoint_reports_the_restart_metadata(tmp_path: Path):
 # ---------------- W2.5 核心卡只读 ----------------
 
 
-def test_reading_the_core_card_does_not_rewrite_it(tmp_path: Path):
-    rt = _runtime(tmp_path)
+def test_reading_the_core_card_does_not_rewrite_it(make_runtime):
+    rt = make_runtime(skills_dir=None, use_load_config=True)
     path = core_card_path(rt.cfg)
     assert path.exists()
     stamp = path.stat().st_mtime_ns
@@ -339,8 +330,8 @@ def test_reading_the_core_card_does_not_rewrite_it(tmp_path: Path):
         assert refreshed.json()["lines"] <= MAX_LINES
 
 
-def test_a_signal_refreshes_the_derived_core_card(tmp_path: Path):
-    rt = _runtime(tmp_path)
+def test_a_signal_refreshes_the_derived_core_card(make_runtime):
+    rt = make_runtime(skills_dir=None, use_load_config=True)
     rule = rt.activation.register_rule(
         CreateRuleRequest(
             title="避坑规则：先验证再写",
@@ -371,8 +362,8 @@ def test_a_signal_refreshes_the_derived_core_card(tmp_path: Path):
 # ---------------- W2.5 观测升级下沉到引擎 ----------------
 
 
-def test_the_observation_promotion_lives_in_the_engine(tmp_path: Path):
-    rt = _runtime(tmp_path)
+def test_the_observation_promotion_lives_in_the_engine(make_runtime):
+    rt = make_runtime(skills_dir=None, use_load_config=True)
     obs, created = rt.db.upsert_mistake_observation(
         root_cause_key="cache-invalidation",
         title="构建缓存失效导致部署报错",

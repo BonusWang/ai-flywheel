@@ -1,6 +1,6 @@
+"""Flywheel evolution, v3 migration, privacy gate, mistake promotion, dissent preservation, Friday Dream, and core card tests."""
 from __future__ import annotations
 
-import shutil
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from ai_flywheel.adapters.runners import OpenAICompatibleRunner, _clean_title
 from ai_flywheel.app import create_app
-from ai_flywheel.config import FlywheelConfig, load_config
+from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.core_card import MAX_BYTES, MAX_LINES, rebuild_core_card
 from ai_flywheel.core.dream import run_dream_consolidation
 from ai_flywheel.core.privacy import SecretLeakError
@@ -33,18 +33,9 @@ from ai_flywheel.runtime import FlywheelRuntime
 from ai_flywheel.storage.db import FlywheelDB
 
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-
-
 @pytest.fixture()
-def rt(tmp_path: Path) -> FlywheelRuntime:
-    shutil.copytree(REPO_ROOT / "profile", tmp_path / "profile")
-    cfg = load_config(base_dir=tmp_path)
-    cfg.workflow.approval_mode = "auto"
-    # `auto` only takes effect with the safety valve open: the valve has
-    # the last word, so a closed valve would run the batch as `smart`.
-    cfg.safety_valves.auto_approve_writes = True
-    return FlywheelRuntime(cfg)
+def rt(make_runtime) -> FlywheelRuntime:
+    return make_runtime(skills_dir=None, approval_mode="auto", use_load_config=True)
 
 
 def test_v2_to_v3_migration_auto_backup_and_audit_columns(tmp_path: Path):

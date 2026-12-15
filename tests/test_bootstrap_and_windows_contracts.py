@@ -1,10 +1,10 @@
-"""Wave 0（P0 稳定化）回归测试：启动引导、路径与行尾、SQLite 并发、门禁与公开性。
+"""启动引导、Windows 路径与 LF 行尾、SQLite 并发锁、Wiki 门禁与错误脱敏契约测试。
 
 覆盖：
-- W0.1 启动引导：默认初始化 FTS、登记本地 Skill、生成 FLYWHEEL-CORE.md；skip_fts_sync=True 时全部跳过。
-- W0.2 Windows 路径分段与 LF 行尾：反斜杠工作区按目录精确匹配；写入永远是 LF；BOM 显式识别。
-- W0.3 SQLite 并发：WAL + busy_timeout + BEGIN IMMEDIATE 下并发认领只有一个赢家，且没有 "database is locked"。
-- W0.5 门禁与公开性：bash 解析、Hook 只读判定、读侧护栏、模型错误脱敏。
+- 启动引导：默认初始化 FTS、登记本地 Skill、生成 FLYWHEEL-CORE.md；`skip_fts_sync=True` 时跳过。
+- Windows 路径分段与 LF 行尾：反斜杠工作区按目录精确匹配；写入文档统一使用 LF；显式识别 UTF-8 BOM。
+- SQLite 并发：WAL + busy_timeout + BEGIN IMMEDIATE 下并发认领仅有一个赢家且无 `database is locked`。
+- 门禁与脱敏：bash 解析、Hook 只读判定、读侧护栏与模型错误脱敏。
 """
 from __future__ import annotations
 

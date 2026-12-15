@@ -1,4 +1,4 @@
-"""feat-feishu-approval-card-loop 第 1 组测试：配置、lark-cli 调用层、自检、监听分类。
+"""飞书审批闭环插件测试：配置校验、lark-cli 调用层、自检卡片与事件监听故障分类。
 
 进程级调用用假 runner / 假 PATH 目录；不启动真实 lark-cli（event consume 会创建服务端订阅）。
 """

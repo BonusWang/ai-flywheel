@@ -1,5 +1,5 @@
-"""Stage 2 acceptance tests: high-order rule governance, pstack gates, parked blind-test pruning,
-read-only `flywheel audit-rules`, and `preflight_receipts` session index."""
+"""High-order rule governance, pstack gates, parked blind-test auto-pruning,
+read-only `flywheel audit-rules`, and `preflight_receipts` session index tests."""
 from __future__ import annotations
 
 import hashlib

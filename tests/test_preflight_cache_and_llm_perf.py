@@ -1,4 +1,4 @@
-"""Stage 1 unit tests: preflight hot-path caching, P02/P03 LLM savings, and incremental FTS5 sync."""
+"""Preflight hot-path caching, P02/P03 LLM token & prefix-cache savings, and incremental FTS5 sync tests."""
 from __future__ import annotations
 
 import json

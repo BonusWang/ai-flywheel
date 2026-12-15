@@ -1,30 +1,16 @@
+"""Schema v2 audit columns, rule payload normalization, smart approval, and Friday phase resolution tests."""
 from __future__ import annotations
 
-import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
 from ai_flywheel.adapters.runners import normalize_rule_payload
-from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.orchestrator import WorkflowOrchestrator
 from ai_flywheel.models import PlannedWrite, RegisterSessionRequest, RunStatus
-from ai_flywheel.runtime import FlywheelRuntime
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _make_runtime(tmp_path: Path, *, approval_mode: str = "smart") -> FlywheelRuntime:
-    shutil.copytree(REPO_ROOT / "profile", tmp_path / "profile")
-    skills_dir = tmp_path / "skills"
-    skills_dir.mkdir()
-    cfg = FlywheelConfig(base_dir=tmp_path)
-    cfg.capabilities.skills_dirs = [str(skills_dir)]
-    cfg.workflow.approval_mode = approval_mode
-    return FlywheelRuntime(cfg)
-
-
-def test_v2_schema_audit_columns_and_normalized_tables(tmp_path: Path):
-    rt = _make_runtime(tmp_path)
+def test_v2_schema_audit_columns_and_normalized_tables(make_runtime):
+    rt = make_runtime(approval_mode="smart")
     with rt.db.connect() as conn:
         mig = conn.execute("SELECT version FROM schema_migrations WHERE version = 2").fetchone()
         assert mig is not None
@@ -69,8 +55,8 @@ def test_p04_malformed_llm_rule_payload_never_crashes(tmp_path: Path):
     assert len(normalized["triggers"]) >= 1
 
 
-def test_smart_approval_auto_passes_routine_and_dry_run_defers_skill_candidates(tmp_path: Path):
-    rt = _make_runtime(tmp_path, approval_mode="smart")
+def test_smart_approval_auto_passes_routine_and_dry_run_defers_skill_candidates(tmp_path: Path, make_runtime):
+    rt = make_runtime(approval_mode="smart")
 
     # 1. Routine session (note + rule, NO skill workflow) -> auto-passes in smart mode!
     rt.register_session(

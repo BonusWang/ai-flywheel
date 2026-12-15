@@ -1,4 +1,4 @@
-"""Wave 3A regression tests: unified primitives, split rule_audit, _TTLCache, and composed DistillQueueService."""
+"""Shared leaf primitives, rule_audit split, _TTLCache, and composed DistillQueueService tests."""
 from __future__ import annotations
 
 import inspect
@@ -10,7 +10,7 @@ import pytest
 
 from ai_flywheel.adapters.sessions import SessionAdapter
 from ai_flywheel.adapters.transcripts import resolve_project_from_workspace
-from ai_flywheel.config import FlywheelConfig, ScanSourceConfig
+from ai_flywheel.config import ScanSourceConfig
 from ai_flywheel.core import dream, hooks, markdown_utils, privacy, queue_service, rule_audit, triage
 from ai_flywheel.core.queue_archive_ingress import ArchiveIngressHandler
 from ai_flywheel.core.queue_compaction import QueueContext
@@ -19,21 +19,9 @@ from ai_flywheel.core.queue_hand_distilled import HandDistilledPolicy
 from ai_flywheel.core.queue_lifecycle import QueueLifecycleHandler
 from ai_flywheel.core.queue_reconcile import QueueReconciler
 from ai_flywheel.core.queue_service import DistillQueueService
-from ai_flywheel.models import CreateRuleRequest, RuleStatus, declares_private_page
+from ai_flywheel.models import CreateRuleRequest, declares_private_page
 from ai_flywheel.plugins.wiki_schema import practice_dedup
-from ai_flywheel.runtime import FlywheelRuntime
 from ai_flywheel.storage.db.rule_repo import row_to_rule
-
-
-def _runtime(tmp_path: Path) -> FlywheelRuntime:
-    cfg = FlywheelConfig(base_dir=tmp_path)
-    cfg.server.data_dir = str(tmp_path / "data")
-    cfg.knowledge_sink.type = "builtin_kb"
-    cfg.knowledge_sink.root = str(tmp_path / "data" / "knowledge")
-    cfg.sessions.scan_sources = []
-    cfg.workflow.schedule_enabled = False
-    cfg.runner.mode = "dry_run"
-    return FlywheelRuntime(cfg, skip_fts_sync=True, process_role="cli")
 
 
 # ---------------------------------------------------------------- 1. Unified sensitivity primitive
@@ -108,8 +96,8 @@ def test_shared_markdown_shingle_primitives_and_frontmatter_only_reader(tmp_path
 # ---------------------------------------------------------------- 3. Split rule_audit + row_to_rule + dream plan
 
 
-def test_rule_audit_split_reexports_and_row_to_rule_reuse(tmp_path: Path) -> None:
-    rt = _runtime(tmp_path)
+def test_rule_audit_split_reexports_and_row_to_rule_reuse(make_runtime) -> None:
+    rt = make_runtime(copy_profile=False, skills_dir=False, runner_mode="dry_run", skip_fts_sync=True)
     created = rt.activation.register_rule(
         CreateRuleRequest(
             rule_id="rule-shared-row",
@@ -145,7 +133,7 @@ def test_rule_audit_split_reexports_and_row_to_rule_reuse(tmp_path: Path) -> Non
 # ---------------------------------------------------------------- 4. Unified workspace -> project resolver + _TTLCache
 
 
-def test_resolve_project_from_workspace_unified_across_layers(tmp_path: Path) -> None:
+def test_resolve_project_from_workspace_unified_across_layers(tmp_path: Path, make_runtime) -> None:
     rules = [{"project": "alpha-app", "patterns": ["demo-service", "alpha-sdk"]}]
     assert triage.resolve_project_from_workspace is resolve_project_from_workspace
     assert resolve_project_from_workspace(r"D:\work\demo-service\api", rules) == "alpha-app"
@@ -160,7 +148,7 @@ def test_resolve_project_from_workspace_unified_across_layers(tmp_path: Path) ->
     assert triage.resolve_workspace_project(r"D:\work\other-repo", rules) == ""
 
     # SessionAdapter.reconcile_scan_sources uses configured mapping and keeps unknown workspaces as generic
-    rt = _runtime(tmp_path)
+    rt = make_runtime(copy_profile=False, skills_dir=False, runner_mode="dry_run", skip_fts_sync=True)
     rt.cfg.sessions.triage.workspace_project_rules = rules
     scan_dir = tmp_path / "scan"
     scan_dir.mkdir()
@@ -217,7 +205,7 @@ def test_hooks_ttl_cache_bounds_and_expiry(monkeypatch: pytest.MonkeyPatch) -> N
 # ---------------------------------------------------------------- 5. De-mixed composed DistillQueueService
 
 
-def test_distill_queue_service_uses_composition_not_mixins(tmp_path: Path) -> None:
+def test_distill_queue_service_uses_composition_not_mixins(make_runtime) -> None:
     assert DistillQueueService.__mro__ == (DistillQueueService, object)
 
     # Zero `# type: ignore[attr-defined]` left across queue_* modules
@@ -226,7 +214,7 @@ def test_distill_queue_service_uses_composition_not_mixins(tmp_path: Path) -> No
         text = path.read_text(encoding="utf-8")
         assert "type: ignore[attr-defined]" not in text, path.name
 
-    rt = _runtime(tmp_path)
+    rt = make_runtime(copy_profile=False, skills_dir=False, runner_mode="dry_run", skip_fts_sync=True)
     assert isinstance(rt.queue._ctx, QueueContext)
     assert isinstance(rt.queue._hand_distilled, HandDistilledPolicy)
     assert isinstance(rt.queue._explicit, ExplicitIngressHandler)

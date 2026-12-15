@@ -6,7 +6,6 @@ upgrade path is exercised exactly as an existing installation would hit it.
 from __future__ import annotations
 
 import json
-import shutil
 import sqlite3
 from pathlib import Path
 
@@ -14,7 +13,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ai_flywheel.app import create_app
-from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.models import (
     DictItem,
     DistillQueueItem,
@@ -25,10 +23,7 @@ from ai_flywheel.models import (
     SessionRecord,
     SignalKind,
 )
-from ai_flywheel.runtime import FlywheelRuntime
 from ai_flywheel.storage.db import BUILTIN_DICT_SEEDS, FlywheelDB
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
 
 EXPECTED_DICT_TYPES = {
     "queue_status",
@@ -56,15 +51,6 @@ AUDIT_TRANSITION_COLUMNS = {"from_status", "to_status", "reason_code"}
 
 def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
-
-
-def _make_runtime(tmp_path: Path) -> FlywheelRuntime:
-    shutil.copytree(REPO_ROOT / "profile", tmp_path / "profile")
-    skills = tmp_path / "skills"
-    skills.mkdir()
-    cfg = FlywheelConfig(base_dir=tmp_path)
-    cfg.capabilities.skills_dirs = [str(skills)]
-    return FlywheelRuntime(cfg)
 
 
 def _seed_session(db: FlywheelDB, session_key: str = "codex:session-1") -> None:
@@ -484,8 +470,8 @@ def test_the_session_profile_persists_opt_out_and_watermarks(tmp_path: Path):
 # ------------------------------------------------------------------ dicts API
 
 
-def test_the_dicts_api_returns_grouped_and_flat_payloads(tmp_path: Path):
-    rt = _make_runtime(tmp_path)
+def test_the_dicts_api_returns_grouped_and_flat_payloads(make_runtime):
+    rt = make_runtime()
     client = TestClient(create_app(runtime=rt))
 
     response = client.get("/api/site/dicts")

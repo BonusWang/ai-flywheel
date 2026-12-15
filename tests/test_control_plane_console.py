@@ -7,24 +7,11 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from ai_flywheel.app import create_app
-from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.models import CreateRuleRequest, RuleStatus
-from ai_flywheel.runtime import FlywheelRuntime
 
 
-def _make_runtime(tmp_path: Path) -> FlywheelRuntime:
-    cfg = FlywheelConfig(base_dir=tmp_path)
-    cfg.server.data_dir = str(tmp_path / "data")
-    cfg.knowledge_sink.type = "builtin_kb"
-    cfg.knowledge_sink.root = str(tmp_path / "data" / "knowledge")
-    cfg.sessions.scan_sources = []
-    cfg.workflow.schedule_enabled = False
-    cfg.runner.mode = "dry_run"
-    return FlywheelRuntime(cfg, skip_fts_sync=True, process_role="cli")
-
-
-def test_site_skills_and_knowledge_freshness_enrichment(tmp_path: Path):
-    rt = _make_runtime(tmp_path)
+def test_site_skills_and_knowledge_freshness_enrichment(tmp_path: Path, make_runtime):
+    rt = make_runtime(copy_profile=False, skills_dir=False, runner_mode="dry_run", skip_fts_sync=True)
 
     # Seed one skill asset and record usage (1 pass + 3 fails -> failing health_state)
     rt.db.upsert_skill_asset(
@@ -77,8 +64,8 @@ def test_site_skills_and_knowledge_freshness_enrichment(tmp_path: Path):
         assert card["helped_count"] == 0
 
 
-def test_dream_preview_is_strictly_read_only_and_explicit_run_persists(tmp_path: Path):
-    rt = _make_runtime(tmp_path)
+def test_dream_preview_is_strictly_read_only_and_explicit_run_persists(make_runtime):
+    rt = make_runtime(copy_profile=False, skills_dir=False, runner_mode="dry_run", skip_fts_sync=True)
 
     # Create a stale trial rule (20 days old, 0 hits) and an expired card
     rule = rt.activation.register_rule(

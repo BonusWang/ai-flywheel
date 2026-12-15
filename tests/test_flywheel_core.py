@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from ai_flywheel.app import create_app
-from ai_flywheel.config import FlywheelConfig, load_config
 from ai_flywheel.core.receipts import OutcomeGateError
 from ai_flywheel.mcp_server import build_mcp_server
 from ai_flywheel.models import (
@@ -29,18 +27,12 @@ from ai_flywheel.models import (
 from ai_flywheel.runtime import FlywheelRuntime
 
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-
-
 @pytest.fixture()
-def isolated_runtime(tmp_path: Path) -> FlywheelRuntime:
-    shutil.copytree(REPO_ROOT / "profile", tmp_path / "profile")
-    cfg = load_config(base_dir=tmp_path)
-    return FlywheelRuntime(cfg)
+def isolated_runtime(make_runtime) -> FlywheelRuntime:
+    return make_runtime(skills_dir=None, use_load_config=True)
 
 
-def test_policy_decoupling_and_three_tier_override(tmp_path: Path):
-    shutil.copytree(REPO_ROOT / "profile", tmp_path / "profile")
+def test_policy_decoupling_and_three_tier_override(tmp_path: Path, make_runtime):
     home_override = tmp_path / "home-repo-profile"
     home_override.mkdir()
     (home_override / "user_preferences.yaml").write_text(
@@ -48,9 +40,7 @@ def test_policy_decoupling_and_three_tier_override(tmp_path: Path):
         encoding="utf-8",
     )
 
-    cfg = FlywheelConfig(base_dir=tmp_path)
-    cfg.profile.override_dir = str(home_override)
-    rt = FlywheelRuntime(cfg)
+    rt = make_runtime(skills_dir=None, override_dir=home_override)
 
     prefs = rt.policies.get_policy("user_preferences")
     assert prefs is not None

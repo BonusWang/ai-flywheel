@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -17,11 +16,8 @@ import pytest
 from ai_flywheel.adapters import runners
 from ai_flywheel.adapters.runners import OpenAICompatibleRunner
 from ai_flywheel.config import FlywheelConfig
-from ai_flywheel.models import RegisterSessionRequest, RunStatus
-from ai_flywheel.runtime import FlywheelRuntime
+from ai_flywheel.models import RunStatus
 from ai_flywheel.storage.fs_store import ImmutableFileStore
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
 
 GATEWAY_URL = "http://private-gateway.invalid/v1/chat/completions"
 
@@ -226,22 +222,6 @@ def test_a_stubbed_call_leaves_no_telemetry_and_does_not_break_the_runner(tmp_pa
 # ---------------------------------------------------------------- the node payloads
 
 
-def _runtime(tmp_path: Path) -> FlywheelRuntime:
-    shutil.copytree(REPO_ROOT / "profile", tmp_path / "profile")
-    skills_dir = tmp_path / "skills"
-    skills_dir.mkdir()
-    cfg = FlywheelConfig(base_dir=tmp_path)
-    cfg.capabilities.skills_dirs = [str(skills_dir)]
-    cfg.runner.mode = "api"
-    cfg.runner.api.base_url = "http://127.0.0.1:9999/v1"
-    cfg.runner.api.model = "mock-model"
-    cfg.workflow.approval_mode = "auto"
-    # `auto` only takes effect with the safety valve open: the valve has
-    # the last word, so a closed valve would run the batch as `smart`.
-    cfg.safety_valves.auto_approve_writes = True
-    return FlywheelRuntime(cfg)
-
-
 _P02_REVIEW = json.dumps(
     {
         "findings": [
@@ -290,22 +270,11 @@ class _RoutingGateway:
         )
 
 
-def _register(rt: FlywheelRuntime) -> None:
-    rt.register_session(
-        RegisterSessionRequest(
-            client="codex",
-            session_id="s-1",
-            title="接口超时排查",
-            project="demo",
-            summary="记录接口超时的根因",
-            content="用户：接口超时怎么排查。助手：先看连接池上限。",
-        )
-    )
-
-
-def test_the_p02_and_p03_payloads_carry_the_call_telemetry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    rt = _runtime(tmp_path)
-    _register(rt)
+def test_the_p02_and_p03_payloads_carry_the_call_telemetry(
+    make_runtime, register_sample_session, monkeypatch: pytest.MonkeyPatch
+):
+    rt = make_runtime(runner_mode="api", approval_mode="auto")
+    register_sample_session(rt, "s-1", content="用户：接口超时怎么排查。助手：先看连接池上限。")
     gateway = _RoutingGateway()
     monkeypatch.setattr(runners.httpx, "post", gateway)
 
@@ -323,10 +292,10 @@ def test_the_p02_and_p03_payloads_carry_the_call_telemetry(tmp_path: Path, monke
 
 
 def test_a_transport_failure_leaves_a_sanitized_summary_and_no_gateway_address(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_runtime, register_sample_session, monkeypatch: pytest.MonkeyPatch
 ):
-    rt = _runtime(tmp_path)
-    _register(rt)
+    rt = make_runtime(runner_mode="api", approval_mode="auto")
+    register_sample_session(rt, "s-1", content="用户：接口超时怎么排查。助手：先看连接池上限。")
     gateway = _Gateway([_timeout()])
     monkeypatch.setattr(runners.httpx, "post", gateway)
 
