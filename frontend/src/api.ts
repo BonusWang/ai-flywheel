@@ -14,7 +14,6 @@ import type {
   FeishuCheckStatus,
   GrowthMetricsPayload,
   KnowledgeDocSummary,
-  KnowledgeFreshnessAction,
   KnowledgeFreshnessUpdateRequest,
   KnowledgeFreshnessUpdateResponse,
   MistakeObservation,
@@ -138,7 +137,7 @@ export const api = {
   rejectRun: (runId: string, reason?: string) =>
     req<{ run: WorkflowRunRecord }>(`/api/site/runs/${runId}/reject`, {
       method: 'POST',
-      body: JSON.stringify({ reason: reason || '用户在画布中取消放行' }),
+      body: JSON.stringify({ reason: reason || '用户在控制台中取消放行' }),
     }),
 
   listSessions: () => req<{ sessions: SessionRecord[] }>('/api/site/sessions'),

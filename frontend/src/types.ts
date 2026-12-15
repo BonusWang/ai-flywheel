@@ -621,15 +621,13 @@ export interface OutcomeCheckItem {
   required?: boolean
   rule_id?: string | null
   evidence?: string[]
-  notes?: string
+  note?: string
 }
 
 export interface OutcomeRecord {
   outcome_id: string
   session_key: string
   client: string
-  session_id: string
-  turn_id: string
   preflight_receipt_id?: string | null
   origin: string
   status: 'success' | 'partial' | 'failed' | 'unverified'

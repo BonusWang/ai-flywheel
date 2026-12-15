@@ -17,17 +17,11 @@ export const APPROVAL_MODE_LABELS: Record<string, string> = {
   auto: '全部自动',
 }
 
-export const RUNNER_MODE_LABELS: Record<string, string> = {
-  api: 'AI 模型整理',
-  cli: '本地命令行',
-  dry_run: '本地快速演练',
-}
-
 /**
  * The runner mode a run used, spelled out.
  *
  * The recorded mode is `api:<model>` when a model did the work, so the plain
- * mode table alone would show nothing useful: the model is the part worth
+ * mode name alone would show nothing useful: the model is the part worth
  * naming. `api` / `cli` / `dry_run` keep their own labels.
  */
 export function formatRunnerMode(mode: string): string {
@@ -37,7 +31,10 @@ export function formatRunnerMode(mode: string): string {
     const model = raw.slice('api:'.length).trim()
     return model ? `API 模型 · ${model}` : 'API 模型整理'
   }
-  return RUNNER_MODE_LABELS[raw] ?? raw
+  if (raw === 'api') return 'AI 模型整理'
+  if (raw === 'cli') return '本地命令行'
+  if (raw === 'dry_run') return '本地快速演练'
+  return raw
 }
 
 export const RETRO_KIND_LABELS: Record<string, string> = {
@@ -51,12 +48,12 @@ export const RETRO_KIND_LABELS: Record<string, string> = {
 
 /** Fallback labels for every distill-queue status, used when no dictionary is loaded. */
 export const QUEUE_STATUS_LABELS: Record<string, string> = {
-  queued: '待整理',
+  queued: '排队中',
   processing: '处理中',
   processed: '已回顾结算',
-  excluded: '已移出',
+  excluded: '已排除',
   withdrawn: '已撤回',
-  dead_letter: '处理失败',
+  dead_letter: '死信',
 }
 
 /** Fallback labels for every ingress channel, used when no dictionary is loaded. */
@@ -79,6 +76,7 @@ export const CLIENT_LABELS: Record<string, string> = {
   codex: 'Codex',
   'claude-code': 'Claude Code',
   claude: 'Claude Desktop',
+  antigravity: 'Antigravity',
   'portal-sandbox': '自测模拟',
   generic: '通用',
 }
@@ -117,12 +115,6 @@ export const FRESHNESS_TIER_SHORT: Record<string, string> = {
   volatile: '30天',
   evolving: '90天',
   evergreen: '180天',
-}
-
-export const FRESHNESS_TIER_LABELS: Record<string, string> = {
-  volatile: '30天保鲜',
-  evolving: '90天保鲜',
-  evergreen: '180天保鲜',
 }
 
 /** Unified rule status labels across cards, filters, and badges. */
@@ -176,6 +168,7 @@ export const OUTCOME_STATUS_LABELS: Record<string, string> = {
   success: '已通过',
   partial: '部分完成',
   failed: '未通过',
+  unverified: '未验证',
 }
 
 export const DOMAIN_LABELS: Record<string, string> = {

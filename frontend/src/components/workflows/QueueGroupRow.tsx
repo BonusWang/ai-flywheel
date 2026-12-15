@@ -1,15 +1,9 @@
 import React, { useMemo } from 'react'
-import {
-  Ban,
-  Check,
-  ChevronDown,
-  UserX,
-  Zap,
-} from 'lucide-react'
-import { formatRelativeTime, labelOf } from '../../lib/labels'
+import { Ban, ChevronDown, Zap } from 'lucide-react'
+import { labelOf } from '../../lib/labels'
 import type { AuditEventRecord, DistillQueueItem, QueueAction } from '../../types'
 import { Collapse } from '../ui/Collapse'
-import { ACTION_LABELS, Badge, QueueRow, priorityTone } from './QueueRow'
+import { Badge, QueueRow } from './QueueRow'
 
 export interface QueueGroup {
   rootKey: string

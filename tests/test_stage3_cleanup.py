@@ -6,7 +6,7 @@
    starts, and loses the retired keys at the next save;
 3. ``retry_counters`` is in no new store and leaves an old one on the next start;
 4. the unused public-snapshot showcase exports and their helpers are gone (while
-   the standalone About page, FlywheelRiver and ``/api/site/about`` remain available).
+   the standalone About page and ``/api/site/about`` remain available).
 """
 from __future__ import annotations
 
@@ -329,11 +329,12 @@ def test_the_showcase_exports_and_dead_helpers_are_gone(capsys):
     for path in ("/api/v1/about", "/api/v1/public-snapshot"):
         assert path not in routes
 
-    # The local About page, FlywheelRiver and `/api/site/about` stay wired for the 5+1 console.
+    # The local About page and `/api/site/about` stay wired for the 5+1 console;
+    # the synthetic PRNG `FlywheelRiver.tsx` canvas has been retired.
     assert hasattr(PublicationLayer, "get_about_payload")
     assert "/api/site/about" in routes
     assert (FRONTEND_SRC / "pages" / "AboutPage.tsx").exists()
-    assert (FRONTEND_SRC / "components" / "FlywheelRiver.tsx").exists()
+    assert not (FRONTEND_SRC / "components" / "FlywheelRiver.tsx").exists()
     assert "/api/site/about" in (FRONTEND_SRC / "api.ts").read_text(encoding="utf-8")
     app = (FRONTEND_SRC / "App.tsx").read_text(encoding="utf-8").replace("\r\n", "\n")
     assert "about: '/about'" in app

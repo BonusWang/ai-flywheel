@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react'
 import { Loader2 } from 'lucide-react'
+import { dictLabel, useDicts } from '../../lib/DictsContext'
 import { CLIENT_LABELS } from '../../lib/labels'
 
 export interface ManualSessionInput {
@@ -8,7 +9,7 @@ export interface ManualSessionInput {
   summary: string
 }
 
-const CLIENT_OPTIONS = ['codex', 'claude-code', 'claude', 'generic'] as const
+const CLIENT_OPTIONS = ['codex', 'claude-code', 'claude', 'antigravity', 'generic'] as const
 
 /**
  * The manual session quick-entry form.
@@ -37,6 +38,7 @@ export const ManualSessionModal: React.FC<{
   onClose,
   onSubmit,
 }) => {
+  const dicts = useDicts()
   const titleRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -71,7 +73,7 @@ export const ManualSessionModal: React.FC<{
         >
           {CLIENT_OPTIONS.map((key) => (
             <option key={key} value={key}>
-              {CLIENT_LABELS[key] || key}
+              {dictLabel(dicts, 'client_type', key, CLIENT_LABELS[key] || key)}
             </option>
           ))}
         </select>

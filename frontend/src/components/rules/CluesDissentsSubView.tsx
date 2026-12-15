@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react'
 import { ChevronRight, GitBranch } from 'lucide-react'
-import { DISSENT_STATUS_LABELS, formatDateYMD, labelOf } from '../../lib/labels'
+import { dictLabel, useDicts } from '../../lib/DictsContext'
+import { DISSENT_STATUS_LABELS, formatDateYMD } from '../../lib/labels'
 import type { DissentRecord } from '../../types'
 import { ListToolbar, PaginationBar, usePagination } from '../ListControls'
-import { StatusBadge } from '../StatusBadge'
 import { Collapse } from '../ui/Collapse'
 import { DISSENT_TARGET_LABELS, byCreatedDesc } from './cluesUtils'
 
@@ -24,6 +24,7 @@ export const CluesDissentsSubView: React.FC<Props> = ({
   onDissentStatus: handleDissentStatus,
   onBulkDissents: onBulkDissentsProp,
 }) => {
+  const dicts = useDicts()
   const [query, setQuery] = useState('')
   const [dissentStatus, setDissentStatus] = useState<string>('open')
   const [selectedDissents, setSelectedDissents] = useState<string[]>([])
@@ -170,8 +171,13 @@ export const CluesDissentsSubView: React.FC<Props> = ({
                           {DISSENT_STATUS_LABELS[d.status] || d.status}
                         </span>
                         <span className="chip truncate max-w-[300px]">
-                          {DISSENT_TARGET_LABELS[d.target_type] || d.target_type}：
-                          {d.target_title || d.target_id}
+                          {dictLabel(
+                            dicts,
+                            'entity_type',
+                            d.target_type,
+                            DISSENT_TARGET_LABELS[d.target_type] || d.target_type
+                          )}
+                          ：{d.target_title || d.target_id}
                         </span>
                         <span className="num text-[11.5px] text-ink-4">
                           {formatDateYMD(d.created_at)}

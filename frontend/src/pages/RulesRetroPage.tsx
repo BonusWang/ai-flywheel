@@ -12,6 +12,7 @@ import { RulesListTab } from '../components/rules/RulesListTab'
 import { AnimatedNumber } from '../components/ui/AnimatedNumber'
 import { Collapse } from '../components/ui/Collapse'
 import { useToast } from '../components/ui/Toast'
+import { dictLabel, useDicts } from '../lib/DictsContext'
 import { errorMessage } from '../lib/errors'
 import { RULE_AUDIT_ACTION_LABELS, RULE_STATUS_LABELS } from '../lib/labels'
 import type {
@@ -63,6 +64,7 @@ export const RulesRetroPage: React.FC<Props> = ({
   intent,
 }) => {
   const toast = useToast()
+  const dicts = useDicts()
   const [tab, setTab] = useState<RulesTabKey>(intent?.rulesTab || 'rules')
   const [loadedOnce, setLoadedOnce] = useState(false)
   const [rules, setRules] = useState<RuleRecord[]>([])
@@ -364,7 +366,8 @@ export const RulesRetroPage: React.FC<Props> = ({
         {tab === 'rules' && rules.length > 0 && (
           <div className="flex flex-wrap gap-1.5 text-[12px]">
             {visibleStatusFilters.map((k) => {
-              const label = k === 'all' ? '全部' : RULE_STATUS_LABELS[k] || k
+              const label =
+                k === 'all' ? '全部' : dictLabel(dicts, 'rule_status', k, RULE_STATUS_LABELS[k] || k)
               const count = statusCounts[k] || 0
               const active = filter === k
               return (

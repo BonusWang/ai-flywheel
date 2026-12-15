@@ -12,6 +12,7 @@ import { api } from './api'
 import { ThemeCycleButton, ThemeSwitch } from './components/ThemeSwitch'
 import { BackToTop } from './components/ui/BackToTop'
 import { ToastProvider } from './components/ui/Toast'
+import { DictsProvider } from './lib/DictsContext'
 import { formatShanghaiToday } from './lib/labels'
 import { AboutPage } from './pages/AboutPage'
 import { AutomationsPage } from './pages/AutomationsPage'
@@ -403,9 +404,7 @@ function AppShell() {
 
         <main className="flex-1 px-4 pb-24 pt-5 lg:px-10 lg:pb-10 lg:pt-8">
           <div key={page} className="animate-page-enter">
-            {page === 'home' && (
-              <HomePage overview={overview} onNavigate={navigate} onRefresh={refreshAll} />
-            )}
+            {page === 'home' && <HomePage overview={overview} onNavigate={navigate} />}
             {page === 'runs' && (
               <WorkflowsPage
                 refreshToken={runsRefreshToken}
@@ -493,7 +492,9 @@ function AppShell() {
 export function App() {
   return (
     <ToastProvider>
-      <AppShell />
+      <DictsProvider>
+        <AppShell />
+      </DictsProvider>
     </ToastProvider>
   )
 }

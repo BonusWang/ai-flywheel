@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Loader2, Pause, RefreshCcw } from 'lucide-react'
 import { api } from '../../api'
+import { dictLabel, useDicts } from '../../lib/DictsContext'
 import { errorMessage } from '../../lib/errors'
-import { formatShanghaiTimestamp } from '../../lib/labels'
+import { RULE_STATUS_LABELS, formatShanghaiTimestamp } from '../../lib/labels'
 import { ListToolbar, PaginationBar, usePagination } from '../ListControls'
 import { StatusBadge } from '../StatusBadge'
 import { Collapse } from '../ui/Collapse'
@@ -46,6 +47,7 @@ export const RulesListTab: React.FC<{
   onResetStatusFilter,
 }) => {
   const toast = useToast()
+  const dicts = useDicts()
   const [title, setTitle] = useState('')
   const [triggers, setTriggers] = useState('')
   const [checklist, setChecklist] = useState('')
@@ -88,12 +90,11 @@ export const RulesListTab: React.FC<{
     try {
       await api.transitionRule(rule.rule_id, nextStatus, '人工调整规则状态')
       await onChanged()
+      const statusLabel = dictLabel(dicts, 'rule_status', nextStatus, RULE_STATUS_LABELS[nextStatus])
       const msg =
         nextStatus === 'retired'
           ? `已停用规则：「${rule.title}」`
-          : nextStatus === 'verified_active'
-            ? `已设为正式生效：「${rule.title}」`
-            : `已重新启用并进入试运行：「${rule.title}」`
+          : `已设为「${statusLabel}」：「${rule.title}」`
       toast.push({
         message: msg,
         onUndo: async () => {
@@ -342,7 +343,7 @@ export const RulesListTab: React.FC<{
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-[13.5px] font-semibold text-ink">{rule.title}</h2>
-                      <StatusBadge status={rule.status} />
+                      <StatusBadge status={rule.status} dictType="rule_status" />
                       {audit && audit.action !== 'keep' && (
                         <span className={`chip ${AUDIT_CLASS[audit.action] ?? ''}`}>
                           审计：{audit.action_label}
@@ -582,7 +583,7 @@ export const RulesListTab: React.FC<{
                         className="pressable inline-flex items-center gap-1 h-7 px-2.5 rounded-[var(--radius-mark)] bg-ok-soft text-ok-ink font-medium hover:opacity-90 disabled:opacity-50"
                       >
                         <CheckCircle2 className="w-3 h-3" />
-                        设为已生效
+                        设为{dictLabel(dicts, 'rule_status', 'verified_active', RULE_STATUS_LABELS.verified_active)}
                       </button>
                     )}
                     {rule.status !== 'retired' && (

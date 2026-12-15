@@ -1,4 +1,5 @@
 import React from 'react'
+import { dictLabel, useDicts } from '../lib/DictsContext'
 import {
   DISSENT_STATUS_LABELS,
   OUTCOME_STATUS_LABELS,
@@ -19,6 +20,7 @@ const STATUS_STYLES: Record<string, string> = {
 
   AWAITING_APPROVAL: 'bg-amber-soft text-amber-ink border-amber/35',
   unverified_active: 'bg-amber-soft text-amber-ink border-amber/30',
+  unverified: 'bg-amber-soft text-amber-ink border-amber/30',
   PARTIAL: 'bg-amber-soft text-amber-ink border-amber/30',
   partial: 'bg-amber-soft text-amber-ink border-amber/30',
   CANCELLED: 'bg-bg-sunk text-ink-3 border-line-strong',
@@ -70,6 +72,7 @@ const LABELS: Record<string, string> = {
   in_progress: '整理中',
   processed: '已回顾结算',
   open: '待处理',
+  in_review: '复核中',
   resolved: '已处理',
   dismissed: '已忽略',
 }
@@ -80,12 +83,27 @@ const SEVERITY_DOT: Record<string, string> = {
   green_minor: 'bg-ok',
 }
 
-export const StatusBadge: React.FC<{ status: string; className?: string }> = ({
-  status,
-  className = '',
-}) => {
+export const StatusBadge: React.FC<{
+  status: string
+  dictType?: string
+  className?: string
+}> = ({ status, dictType, className = '' }) => {
+  const dicts = useDicts()
   const style = STATUS_STYLES[status] || 'bg-bg-sunk text-ink-3 border-line'
-  const label = LABELS[status] || status
+  const fallback = LABELS[status] || status
+  const label = dictType
+    ? dictLabel(dicts, dictType, status, fallback)
+    : dictLabel(
+        dicts,
+        'rule_status',
+        status,
+        dictLabel(
+          dicts,
+          'run_status',
+          status,
+          dictLabel(dicts, 'queue_status', status, fallback)
+        )
+      )
   const dotColor = SEVERITY_DOT[status]
   const isLive = status === 'RUNNING' || status === 'in_progress'
 

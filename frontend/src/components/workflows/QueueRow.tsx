@@ -1,13 +1,10 @@
 import React, { useMemo } from 'react'
 import {
   Ban,
-  Check,
   ChevronDown,
-  Loader2,
   RotateCcw,
   UserCheck,
   UserX,
-  X,
   Zap,
 } from 'lucide-react'
 import { formatRelativeTime, labelOf } from '../../lib/labels'

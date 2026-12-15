@@ -6,12 +6,12 @@ import {
   Loader2,
   RotateCcw,
   UserCheck,
-  UserX,
   Wand2,
   X,
   Zap,
 } from 'lucide-react'
 import { api } from '../../api'
+import { useDicts } from '../../lib/DictsContext'
 import { errorMessage } from '../../lib/errors'
 import {
   CLIENT_LABELS,
@@ -22,7 +22,6 @@ import {
 } from '../../lib/labels'
 import type {
   AuditEventRecord,
-  DictItem,
   DistillQueueItem,
   QueueAction,
   QueueReTriageChange,
@@ -34,7 +33,6 @@ import { useToast } from '../ui/Toast'
 import { QueueGroupRow, type QueueGroup } from './QueueGroupRow'
 import {
   ACTION_LABELS,
-  Badge,
   QueueRow,
   STATUS_COLOR_FALLBACK,
   STATUS_TONE,
@@ -42,7 +40,6 @@ import {
 
 export const QueueInventoryPanel: React.FC<{
   items: DistillQueueItem[]
-  dicts: Record<string, DictItem[]>
   statusFilter: string
   onStatusFilterChange: (status: string) => void
   busy: boolean
@@ -51,7 +48,6 @@ export const QueueInventoryPanel: React.FC<{
   onJumpToRun: (runId: string) => void
 }> = ({
   items,
-  dicts,
   statusFilter,
   onStatusFilterChange,
   busy,
@@ -60,6 +56,7 @@ export const QueueInventoryPanel: React.FC<{
   onJumpToRun,
 }) => {
   const toast = useToast()
+  const dicts = useDicts()
   const [query, setQuery] = useState('')
   const [clientFilter, setClientFilter] = useState('all')
   const [channelFilter, setChannelFilter] = useState('all')

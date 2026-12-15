@@ -5,7 +5,6 @@ import type { MistakeObservation } from '../../types'
 import { ListToolbar, PaginationBar, usePagination } from '../ListControls'
 import { StatusBadge } from '../StatusBadge'
 import { Collapse } from '../ui/Collapse'
-import { ConfirmButton } from '../ui/ConfirmButton'
 import { byCreatedDesc } from './cluesUtils'
 
 interface Props {

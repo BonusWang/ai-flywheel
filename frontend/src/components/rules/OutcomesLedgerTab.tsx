@@ -1,22 +1,26 @@
 import React, { useMemo, useState } from 'react'
 import { ListToolbar, PaginationBar, usePagination } from '../ListControls'
 import { StatusBadge } from '../StatusBadge'
-import { CLIENT_LABELS, formatDateYMD, labelOf } from '../../lib/labels'
+import { dictLabel, useDicts } from '../../lib/DictsContext'
+import { CLIENT_LABELS, OUTCOME_STATUS_LABELS, formatDateYMD, labelOf } from '../../lib/labels'
 import type { OutcomeRecord } from '../../types'
 
 const CHECK_KIND_LABELS: Record<string, string> = {
   real: '实测',
   test: '单测',
   static: '静态',
+  unknown: '未知',
 }
 
 const CHECK_RESULT_LABELS: Record<string, string> = {
   pass: '通过',
   fail: '失败',
-  skip: '跳过',
+  skipped: '跳过',
+  unknown: '未知',
 }
 
 export const OutcomesLedgerTab: React.FC<{ outcomes: OutcomeRecord[] }> = ({ outcomes }) => {
+  const dicts = useDicts()
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [clientFilter, setClientFilter] = useState('all')
@@ -83,9 +87,10 @@ export const OutcomesLedgerTab: React.FC<{ outcomes: OutcomeRecord[] }> = ({ out
             className="field-input h-8 px-2.5 text-[12px]"
           >
             <option value="all">全部状态</option>
-            <option value="success">已通过</option>
-            <option value="partial">部分完成</option>
-            <option value="failed">未通过</option>
+            <option value="success">{OUTCOME_STATUS_LABELS.success}</option>
+            <option value="partial">{OUTCOME_STATUS_LABELS.partial}</option>
+            <option value="failed">{OUTCOME_STATUS_LABELS.failed}</option>
+            <option value="unverified">{OUTCOME_STATUS_LABELS.unverified}</option>
           </select>
           {clients.length > 1 && (
             <select
@@ -100,7 +105,7 @@ export const OutcomesLedgerTab: React.FC<{ outcomes: OutcomeRecord[] }> = ({ out
               <option value="all">全部工具</option>
               {clients.map((c) => (
                 <option key={c} value={c}>
-                  {labelOf(CLIENT_LABELS, c)}
+                  {dictLabel(dicts, 'client_type', c, labelOf(CLIENT_LABELS, c))}
                 </option>
               ))}
             </select>
@@ -121,7 +126,9 @@ export const OutcomesLedgerTab: React.FC<{ outcomes: OutcomeRecord[] }> = ({ out
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <StatusBadge status={o.status} />
-                  <span className="chip">{labelOf(CLIENT_LABELS, o.client)}</span>
+                  <span className="chip">
+                    {dictLabel(dicts, 'client_type', o.client, labelOf(CLIENT_LABELS, o.client))}
+                  </span>
                   <span className="chip">{o.origin === 'natural' ? '真实任务' : o.origin}</span>
                   <span className="mono text-[11px] text-ink-4">{o.outcome_id}</span>
                 </div>
@@ -135,6 +142,7 @@ export const OutcomesLedgerTab: React.FC<{ outcomes: OutcomeRecord[] }> = ({ out
                   {o.checks.map((chk, idx) => (
                     <span
                       key={idx}
+                      title={chk.note || undefined}
                       className={`text-[11px] px-2 py-0.5 rounded-[var(--radius-mark)] border ${
                         chk.result === 'pass'
                           ? 'bg-ok-soft/70 text-ok-ink border-ok/25'
@@ -145,6 +153,7 @@ export const OutcomesLedgerTab: React.FC<{ outcomes: OutcomeRecord[] }> = ({ out
                     >
                       [{CHECK_KIND_LABELS[chk.kind] || chk.kind}] {chk.name}：
                       {CHECK_RESULT_LABELS[chk.result] || chk.result}
+                      {chk.note && <span className="ml-1 opacity-75">· {chk.note}</span>}
                     </span>
                   ))}
                 </div>

@@ -280,11 +280,13 @@ export const AutomationsPage: React.FC<Props> = ({
     try {
       const res = await api.runDream(dryRun)
       setDreamResult(res.result)
+      const parkedCount = res.result.auto_parked_rules?.length || 0
+      const retiredParkedCount = res.result.auto_retired_parked_rules?.length || 0
       const retiredCount = res.result.auto_archived_cards?.length || 0
       toast.push(
         dryRun
-          ? `预览完成：待休眠 ${res.result.auto_dormant_rules.length} 条零命中规则，${retiredCount > 0 ? `待自动退场 ${retiredCount} 篇超期零助益笔记，` : ''}待复核 ${res.result.expired_cards.length} 篇笔记（未改动数据）`
-          : `精简完成：已休眠 ${res.result.auto_dormant_rules.length} 条零命中规则，${retiredCount > 0 ? `已自动归档 ${retiredCount} 篇超期零助益笔记，` : ''}标记 ${res.result.expired_cards.length} 篇待复核笔记`
+          ? `预览完成：待休眠 ${res.result.auto_dormant_rules.length} 条零命中规则，${parkedCount > 0 ? `待停放 ${parkedCount} 条规则，` : ''}${retiredParkedCount > 0 ? `待盲测停用 ${retiredParkedCount} 条规则，` : ''}${retiredCount > 0 ? `待自动退场 ${retiredCount} 篇超期零助益笔记，` : ''}待复核 ${res.result.expired_cards.length} 篇笔记（未改动数据）`
+          : `精简完成：已休眠 ${res.result.auto_dormant_rules.length} 条零命中规则，${parkedCount > 0 ? `已停放 ${parkedCount} 条规则，` : ''}${retiredParkedCount > 0 ? `已盲测停用 ${retiredParkedCount} 条规则，` : ''}${retiredCount > 0 ? `已自动归档 ${retiredCount} 篇超期零助益笔记，` : ''}标记 ${res.result.expired_cards.length} 篇待复核笔记`
       )
       await load(false)
       if (!dryRun) onGlobalRefresh()
@@ -776,6 +778,9 @@ export const AutomationsPage: React.FC<Props> = ({
         {(() => {
           const activeDream = dreamResult || dreamStatus?.preview
           const latestEv = dreamStatus?.latest_event
+          const autoParked = activeDream?.auto_parked_rules ?? []
+          const autoRetiredParked = activeDream?.auto_retired_parked_rules ?? []
+          const isPreview = Boolean(activeDream?.dry_run)
           return (
             <div className="rounded-[var(--radius-tile)] bg-bg-sunk/40 p-4 space-y-3 sm:p-5 dark:border dark:border-line-soft">
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -783,10 +788,10 @@ export const AutomationsPage: React.FC<Props> = ({
                   <div className="flex items-center gap-2">
                     <Sparkles className="w-4 h-4 text-accent" />
                     <h3 className="text-[14px] font-semibold text-ink">周五定期精简</h3>
-                    {activeDream?.dry_run && <span className="chip text-[11px]">预览结果</span>}
+                    {isPreview && <span className="chip text-[11px]">预览结果</span>}
                   </div>
                   <p className="mt-1 text-[12px] text-ink-3">
-                    自动休眠 14 天零命中的试运行规则、扫描过保鲜期的笔记，并找出重复规则与长期未用的 Skill。
+                    自动休眠 14 天零命中的试运行规则、停放长期未命中的已生效规则并盲测退场、扫描过保鲜期的笔记，并找出重复规则与长期未用的 Skill。
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -822,7 +827,22 @@ export const AutomationsPage: React.FC<Props> = ({
                 <div className="flex flex-wrap gap-3 text-[12px] text-ink-2 num">
                   <span>周期：{activeDream.period_key}</span>
                   <span>·</span>
-                  <span>待休眠规则：{activeDream.auto_dormant_rules.length} 条</span>
+                  <span>
+                    {isPreview ? '待休眠规则' : '已休眠规则'}：{activeDream.auto_dormant_rules.length}{' '}
+                    条
+                  </span>
+                  <span>·</span>
+                  <span className={autoParked.length > 0 ? 'text-amber-ink font-medium' : undefined}>
+                    {isPreview ? '待停放观察' : '已停放观察'}：{autoParked.length} 条
+                  </span>
+                  <span>·</span>
+                  <span
+                    className={
+                      autoRetiredParked.length > 0 ? 'text-amber-ink font-medium' : undefined
+                    }
+                  >
+                    {isPreview ? '待盲测停用' : '已盲测停用'}：{autoRetiredParked.length} 条
+                  </span>
                   {activeDream.auto_archived_cards && activeDream.auto_archived_cards.length > 0 && (
                     <>
                       <span>·</span>
@@ -839,6 +859,44 @@ export const AutomationsPage: React.FC<Props> = ({
                   <span>Skill 提醒：{activeDream.skill_alerts.length} 个</span>
                   <span>·</span>
                   <span>待处理分歧：{activeDream.open_dissents_count} 条</span>
+                </div>
+              )}
+
+              {(autoParked.length > 0 || autoRetiredParked.length > 0) && (
+                <div className="space-y-1.5 rounded-[var(--radius-control)] border border-line-soft bg-surface/75 px-3 py-2.5 text-[12px]">
+                  {autoParked.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-amber-ink">
+                        {isPreview ? '拟自动停放观察' : '已自动停放观察'}（{autoParked.length}）：
+                      </span>
+                      {autoParked.map((rule) => (
+                        <span
+                          key={rule.rule_id}
+                          title={`${rule.rule_id}${rule.last_hit_at ? ` · 最近命中 ${rule.last_hit_at.slice(0, 10)}` : ''}`}
+                          className="chip max-w-[280px] border-amber/35 bg-amber-soft/60 text-amber-ink"
+                        >
+                          <span className="truncate">{rule.title}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {autoRetiredParked.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-ink-2">
+                        {isPreview ? '拟盲测期满停用' : '已盲测期满停用'}（
+                        {autoRetiredParked.length}）：
+                      </span>
+                      {autoRetiredParked.map((rule) => (
+                        <span
+                          key={rule.rule_id}
+                          title={`${rule.rule_id}${rule.parked_at ? ` · 停放于 ${rule.parked_at.slice(0, 10)}` : ''}`}
+                          className="chip max-w-[280px] text-ink-2"
+                        >
+                          <span className="truncate">{rule.title}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 

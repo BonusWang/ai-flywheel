@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import { ArrowUpRight, CheckCheck, ChevronRight, EyeOff, Radar } from 'lucide-react'
+import { dictLabel, useDicts } from '../../lib/DictsContext'
 import { CLIENT_LABELS, RETRO_KIND_LABELS, formatDateYMD, labelOf } from '../../lib/labels'
 import type { RetroItem } from '../../types'
 import { ListToolbar, PaginationBar, usePagination } from '../ListControls'
@@ -27,6 +28,7 @@ export const CluesRetrosSubView: React.FC<Props> = ({
   onBulkPromoteGroups,
   onGroupStatus,
 }) => {
+  const dicts = useDicts()
   const [query, setQuery] = useState('')
   const [retroStatus, setRetroStatus] = useState<string>('open')
   const [selectedRetroKeys, setSelectedRetroKeys] = useState<string[]>([])
@@ -243,10 +245,12 @@ export const CluesRetrosSubView: React.FC<Props> = ({
                             </span>
                           )
                         )}
-                        <span className="chip">{labelOf(RETRO_KIND_LABELS, item.kind)}</span>
+                        <span className="chip">
+                          {dictLabel(dicts, 'signal_kind', item.kind, labelOf(RETRO_KIND_LABELS, item.kind))}
+                        </span>
                         {group.clients.map((c) => (
                           <span key={c} className="chip">
-                            {labelOf(CLIENT_LABELS, c)}
+                            {dictLabel(dicts, 'client_type', c, labelOf(CLIENT_LABELS, c))}
                           </span>
                         ))}
                         {group.count > 1 && (

@@ -21,6 +21,7 @@ import { CoreCardModal } from '../components/rules/CoreCardModal'
 import { StatusBadge } from '../components/StatusBadge'
 import { AnimatedNumber } from '../components/ui/AnimatedNumber'
 import { DocumentReaderModal } from '../components/ui/DocumentReaderModal'
+import { dictLabel, useDicts } from '../lib/DictsContext'
 import {
   APPROVAL_MODE_LABELS,
   FRESHNESS_TIER_SHORT,
@@ -41,7 +42,6 @@ import type {
 interface Props {
   overview: OverviewResponse | null
   onNavigate: NavigateFn
-  onRefresh: () => void
 }
 
 function HomeSkeleton() {
@@ -86,6 +86,7 @@ function HomeSkeleton() {
 }
 
 export const HomePage: React.FC<Props> = ({ overview, onNavigate }) => {
+  const dicts = useDicts()
   const [docs, setDocs] = useState<KnowledgeDocSummary[]>([])
   const [docsLoaded, setDocsLoaded] = useState(false)
   const [sinkInfo, setSinkInfo] = useState<{ sink_type: string; root: string } | null>(null)
@@ -178,7 +179,9 @@ export const HomePage: React.FC<Props> = ({ overview, onNavigate }) => {
               >
                 <div className="text-[13px] font-medium text-ink leading-snug">{r.title}</div>
                 <div className="mt-1.5 flex items-center justify-between gap-2 text-[11.5px] text-ink-4">
-                  <span className="text-ink-3">{labelOf(RULE_STATUS_LABELS, r.status)}</span>
+                  <span className="text-ink-3">
+                    {dictLabel(dicts, 'rule_status', r.status, labelOf(RULE_STATUS_LABELS, r.status))}
+                  </span>
                   <span className="num">已提醒 {r.hit_count} 次</span>
                 </div>
               </div>

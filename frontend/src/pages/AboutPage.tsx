@@ -1,11 +1,17 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowRight, Wrench } from 'lucide-react'
+import React, { useEffect, useMemo, useState } from 'react'
+import { ArrowRight, ShieldCheck, Wrench } from 'lucide-react'
 import type { NavigateFn } from '../App'
 import { api } from '../api'
 import { CopyButton } from '../components/CodeBlock'
-import { FlywheelRiver } from '../components/FlywheelRiver'
 import { AnimatedNumber } from '../components/ui/AnimatedNumber'
-import { DOMAIN_LABELS, labelOf, RULE_STATUS_LABELS } from '../lib/labels'
+import { dictLabel, useDicts } from '../lib/DictsContext'
+import {
+  CLIENT_LABELS,
+  DOMAIN_LABELS,
+  RULE_STATUS_LABELS,
+  STAGE_PLAIN_NAMES,
+  labelOf,
+} from '../lib/labels'
 import type { AboutPayload, RiverSource, RuleRecord } from '../types'
 
 interface Props {
@@ -20,6 +26,23 @@ const STAGE_CELL = [
   'border-t sm:border-l sm:border-t-0 sm:pl-6 lg:px-6',
   'border-t sm:pr-6 lg:border-l lg:border-t-0 lg:px-6',
   'border-t sm:border-l sm:pl-6 lg:border-t-0 lg:px-6',
+]
+
+const PIPELINE_STAGES: ReadonlyArray<{
+  id: string
+  code: string
+  role: string
+  gate?: boolean
+  stageGroup: number
+}> = [
+  { id: 'P00_PREPARE', code: 'P00', role: '只读对账', stageGroup: 0 },
+  { id: 'P01_BEGIN', code: 'P01', role: '独占锁', stageGroup: 0 },
+  { id: 'P02_REVIEW', code: 'P02', role: '只读审查', stageGroup: 1 },
+  { id: 'P03_ROUTE_PLAN', code: 'P03', role: '只读计划', stageGroup: 2 },
+  { id: 'P04_WRITE_VERIFY', code: 'P04', role: '唯一写门禁', gate: true, stageGroup: 2 },
+  { id: 'P05_SETTLE', code: 'P05', role: '台账结算', stageGroup: 3 },
+  { id: 'P06_REPORT', code: 'P06', role: '摘要报告', stageGroup: 3 },
+  { id: 'P07_DELIVER', code: 'P07', role: '交付释锁', stageGroup: 3 },
 ]
 
 function formatFigure(n: number): { value: string; unit: string } {
@@ -54,30 +77,41 @@ function Kicker({ children }: { children: React.ReactNode }) {
   )
 }
 
-function LatestRule({
+function LatestRuleCard({
   rule,
+  ruleStatusLabel,
+  activeTotal,
   onClick,
-  className = '',
 }: {
   rule: RuleRecord | undefined
+  ruleStatusLabel: string
+  activeTotal: number
   onClick: () => void
-  className?: string
 }) {
-  if (!rule) return null
+  if (!rule) {
+    return (
+      <div className="rounded-[var(--radius-tile)] bg-bg-sunk/60 px-3.5 py-3 text-[12.5px] text-ink-4">
+        尚未沉淀活跃先例规则，完成首个沉淀批次后会在此展示。
+      </div>
+    )
+  }
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`pressable group block text-left ${className}`}
+      className="pressable group flex w-full flex-col justify-between rounded-[var(--radius-tile)] border border-line-soft bg-bg-sunk/50 px-3.5 py-3 text-left hover:border-accent/40 hover:bg-accent-softer"
     >
-      <span className="text-[11px] font-semibold tracking-[0.2em] text-accent">活跃先例规则</span>
-      <span key={rule.rule_id} className="animate-fade-up mt-1.5 block">
-        <span className="line-clamp-2 text-[13.5px] font-semibold leading-[1.55] text-ink transition-colors group-hover:text-accent">
-          {rule.title}
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold tracking-[0.14em] text-accent">
+          近期活跃先例规则
         </span>
-        <span className="mt-1 block truncate text-[12px] text-ink-4">
-          {labelOf(RULE_STATUS_LABELS, rule.status)} · {labelOf(DOMAIN_LABELS, rule.domain, rule.domain)}
-        </span>
+        <span className="num text-[11px] text-ink-4">共 {activeTotal} 条 →</span>
+      </div>
+      <span className="mt-1.5 line-clamp-2 text-[13px] font-semibold leading-[1.5] text-ink transition-colors group-hover:text-accent">
+        {rule.title}
+      </span>
+      <span className="mt-1 block truncate text-[11.5px] text-ink-4">
+        {ruleStatusLabel} · {labelOf(DOMAIN_LABELS, rule.domain, rule.domain)}
       </span>
     </button>
   )
@@ -91,7 +125,7 @@ function AboutSkeleton() {
         <div className="skeleton-block h-12 w-2/3" />
         <div className="skeleton-block h-16 w-4/5" />
       </div>
-      <div className="skeleton-block h-[260px] w-full rounded-[var(--radius-card)]" />
+      <div className="skeleton-block h-[220px] w-full rounded-[var(--radius-card)]" />
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
         {[0, 1, 2, 3].map((i) => (
           <div key={i} className="space-y-3">
@@ -106,10 +140,9 @@ function AboutSkeleton() {
 }
 
 export const AboutPage: React.FC<Props> = ({ onNavigate, refreshToken }) => {
+  const dicts = useDicts()
   const [data, setData] = useState<AboutPayload | null>(null)
   const [focus, setFocus] = useState<number | null>(null)
-  const [at, setAt] = useState(0)
-  const shown = useRef(0)
 
   useEffect(() => {
     api
@@ -119,14 +152,17 @@ export const AboutPage: React.FC<Props> = ({ onNavigate, refreshToken }) => {
   }, [refreshToken])
 
   const sources = useMemo(() => data?.river_sources ?? NO_SOURCES, [data])
-  const rules = data?.recent_rules ?? []
-
-  const onArrive = useCallback(() => {
-    const now = Date.now()
-    if (now - shown.current < 2800 || rules.length < 2) return
-    shown.current = now
-    setAt((i) => (i + 1) % rules.length)
-  }, [rules.length])
+  const sourceBreakdown = useMemo(() => {
+    const counts = new Map<string, { kind: string; total: number; pending: number }>()
+    for (const src of sources) {
+      const key = src.kind || 'generic'
+      const entry = counts.get(key) ?? { kind: key, total: 0, pending: 0 }
+      entry.total += 1
+      if (src.signal_only) entry.pending += 1
+      counts.set(key, entry)
+    }
+    return Array.from(counts.values()).sort((a, b) => b.total - a.total)
+  }, [sources])
 
   if (!data) {
     return <AboutSkeleton />
@@ -134,9 +170,18 @@ export const AboutPage: React.FC<Props> = ({ onNavigate, refreshToken }) => {
 
   const { site, metrics, endpoints, mcp_tools } = data
   const brand = site.brand
+  const rules = data.recent_rules ?? []
   const verifiedRules = metrics.rules_by_status.verified_active || 0
   const unverifiedRules = metrics.rules_by_status.unverified_active || 0
   const activeRules = verifiedRules + unverifiedRules
+  const latestRule = rules[0]
+
+  const formatSourceKind = (kind: string): string => {
+    if (kind === 'rule') return '先例规则'
+    if (kind === 'retro') return '异常线索'
+    if (kind === 'session') return '会话信号'
+    return dictLabel(dicts, 'client_type', kind, labelOf(CLIENT_LABELS, kind, kind))
+  }
 
   const stages = [
     {
@@ -147,7 +192,7 @@ export const AboutPage: React.FC<Props> = ({ onNavigate, refreshToken }) => {
       note:
         metrics.probed_skills_count > 0
           ? `当前已探测 ${metrics.probed_skills_count} 个本地可路由技能`
-          : '支持 Codex、Claude Code、Claude Desktop 统一接入',
+          : '支持 Codex、Claude Code、Antigravity、Claude Desktop 统一接入',
     },
     {
       no: '02',
@@ -213,33 +258,149 @@ export const AboutPage: React.FC<Props> = ({ onNavigate, refreshToken }) => {
         </div>
       </header>
 
-      {/* 2. Interactive Signal River + 4-Stage Real-Time Metrics */}
-      <section aria-labelledby="how-flywheel-works" className="mt-10 xl:mt-14">
+      {/* 2. Real-Data P00–P07 Pipeline Overview Card + 4-Stage Real-Time Metrics */}
+      <section aria-labelledby="how-flywheel-works" className="mt-10 xl:mt-14 space-y-6">
         <h2 id="how-flywheel-works" className="sr-only">
           {brand.name} 怎么工作
         </h2>
-        <FlywheelRiver
-          sources={sources}
-          focus={focus}
-          onArrive={onArrive}
-          className="h-[220px] sm:h-[290px] lg:h-[340px] 2xl:h-[390px]"
-        >
-          <LatestRule
-            rule={rules[at]}
-            onClick={() => onNavigate('rules', { rulesTab: 'rules' })}
-            className="absolute left-[75%] top-[calc(42%+42px)] hidden w-[25%] px-6 lg:block"
-          />
-        </FlywheelRiver>
-        <p className="sr-only">
-          示意图：左侧每条线代表一次 AI 会话、异常信号或先例规则；线汇成复盘簇，经过真实验证闸门，只有带真实运行证据的规律进入右侧活跃防线与知识库。
-        </p>
-        <LatestRule
-          rule={rules[at]}
-          onClick={() => onNavigate('rules', { rulesTab: 'rules' })}
-          className="mt-2 border-t border-line pt-4 lg:hidden"
-        />
 
-        <ol className="mt-4 grid grid-cols-1 border-t border-line-strong sm:grid-cols-2 lg:mt-0 lg:grid-cols-4">
+        <div className="card p-5 sm:p-6 space-y-5">
+          {/* Top bar: pipeline contract + live counters */}
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold tracking-[0.14em] text-accent uppercase">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>P00–P07 受控沉淀流水线</span>
+              </div>
+              <p className="text-[13px] text-ink-3">
+                P02 / P03 严格只读，唯一受控写入经 P04 审批闸门与原子回读核验后落盘。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[12px] num">
+              <span className="chip">
+                <span className="text-ink-4">累计整理</span>
+                <strong className="font-semibold text-ink">{metrics.workflow_runs_total}</strong>
+              </span>
+              <span className="chip">
+                <span className="text-ink-4">待整理会话</span>
+                <strong className="font-semibold text-ink">{metrics.sessions_pending}</strong>
+              </span>
+              <span className="chip">
+                <span className="text-ink-4">活跃规则</span>
+                <strong className="font-semibold text-ink">{activeRules}</strong>
+              </span>
+              {metrics.real_verification_rate !== null && (
+                <span className="chip border-ok/30 bg-ok-soft/60 text-ok-ink">
+                  <span>实测通过率</span>
+                  <strong className="font-semibold">{metrics.real_verification_rate}%</strong>
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* 8-stage rail */}
+          <ol
+            aria-label="P00 至 P07 流水线阶段"
+            className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8"
+          >
+            {PIPELINE_STAGES.map((stage) => {
+              const highlighted = focus === stage.stageGroup
+              return (
+                <li
+                  key={stage.id}
+                  className={`rounded-[var(--radius-tile)] border px-2.5 py-2.5 transition-colors duration-[180ms] ease-[var(--ease-out-quint)] ${
+                    stage.gate
+                      ? 'border-amber/40 bg-amber-soft/55'
+                      : highlighted
+                        ? 'border-accent/45 bg-accent-softer'
+                        : 'border-line-soft bg-bg-sunk/55'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span
+                      className={`mono text-[11px] font-bold ${
+                        stage.gate ? 'text-amber-ink' : 'text-accent'
+                      }`}
+                    >
+                      {stage.code}
+                    </span>
+                    {stage.gate && (
+                      <span className="size-1.5 rounded-full bg-amber shrink-0" aria-hidden="true" />
+                    )}
+                  </div>
+                  <div className="mt-1 text-[12.5px] font-semibold text-ink">
+                    {STAGE_PLAIN_NAMES[stage.id] || stage.code}
+                  </div>
+                  <div
+                    className={`mt-0.5 text-[11px] ${
+                      stage.gate ? 'font-medium text-amber-ink' : 'text-ink-4'
+                    }`}
+                  >
+                    {stage.role}
+                  </div>
+                </li>
+              )
+            })}
+          </ol>
+
+          {/* Real signal breakdown by kind + latest active precedent rule */}
+          <div className="grid gap-4 border-t border-line-soft pt-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] lg:items-center">
+            <div className="space-y-2 min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                <span className="font-semibold text-ink-2">近期入流信号分布</span>
+                <span className="num text-ink-4">
+                  （最近采样 {sources.length} 条 · 累计会话 {metrics.sessions_total} · 完工验收{' '}
+                  {metrics.natural_outcomes_total}）
+                </span>
+              </div>
+              {sourceBreakdown.length === 0 ? (
+                <p className="text-[12.5px] text-ink-4">
+                  当前暂无近期入流信号样本，接入 AI 工具或运行一轮整理后会自动汇总。
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {sourceBreakdown.map((item) => (
+                    <span
+                      key={item.kind}
+                      title={
+                        item.pending > 0
+                          ? `其中 ${item.pending} 条待整理或待验证`
+                          : '全部已完成结算或已验证'
+                      }
+                      className="chip num"
+                    >
+                      <span className="font-medium text-ink-2">
+                        {formatSourceKind(item.kind)}
+                      </span>
+                      <strong className="font-semibold text-ink">{item.total}</strong>
+                      {item.pending > 0 && (
+                        <span className="text-ink-4">· {item.pending} 待处理</span>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <LatestRuleCard
+              rule={latestRule}
+              ruleStatusLabel={
+                latestRule
+                  ? dictLabel(
+                      dicts,
+                      'rule_status',
+                      latestRule.status,
+                      labelOf(RULE_STATUS_LABELS, latestRule.status)
+                    )
+                  : ''
+              }
+              activeTotal={activeRules}
+              onClick={() => onNavigate('rules', { rulesTab: 'rules' })}
+            />
+          </div>
+        </div>
+
+        <ol className="grid grid-cols-1 border-t border-line-strong sm:grid-cols-2 lg:grid-cols-4">
           {stages.map((s, i) => (
             <li
               key={s.no}
@@ -280,7 +441,7 @@ export const AboutPage: React.FC<Props> = ({ onNavigate, refreshToken }) => {
             标准 MCP 接入端点
           </h2>
           <p className="mt-3.5 text-[14.5px] leading-[1.85] text-ink-3">
-            支持 Claude Code、Codex、Claude Desktop、Antigravity 等任意 MCP 客户端旁路接入，通过 Streamable HTTP 或 Stdio CLI 直接调用执行期门禁与后台沉淀能力。
+            支持 Codex、Claude Code、Antigravity、Claude Desktop 等任意 MCP 客户端旁路接入，通过 Streamable HTTP 或 Stdio CLI 直接调用执行期门禁与后台沉淀能力。
           </p>
 
           <div className="mt-6 space-y-2.5">

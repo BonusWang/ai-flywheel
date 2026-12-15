@@ -3,6 +3,7 @@ import { MarkdownView } from '../MarkdownView'
 import { PillTabs } from '../PageLayout'
 import { StatusBadge } from '../StatusBadge'
 import { Collapse } from '../ui/Collapse'
+import { dictLabel, useDicts } from '../../lib/DictsContext'
 import {
   APPROVAL_MODE_LABELS,
   CLIENT_LABELS,
@@ -50,6 +51,7 @@ export const RunDetailPanel: React.FC<{
   onApprove,
   onReject,
 }) => {
+  const dicts = useDicts()
   const isAwaiting = run.status === 'AWAITING_APPROVAL'
   const activeNode =
     run.nodes.find((n) => n.node_id === selectedNodeId) || run.nodes[0] || null
@@ -138,7 +140,7 @@ export const RunDetailPanel: React.FC<{
                         {s.title || s.session_key}
                       </div>
                       <div className="text-[11.5px] text-ink-4">
-                        {labelOf(CLIENT_LABELS, s.client)}
+                        {dictLabel(dicts, 'client_type', s.client, labelOf(CLIENT_LABELS, s.client))}
                         {s.summary ? ` · ${s.summary}` : ''}
                       </div>
                     </div>

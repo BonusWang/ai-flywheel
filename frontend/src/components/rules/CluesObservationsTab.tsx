@@ -1,20 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import {
-  Archive,
-  ArrowUpRight,
-  CheckCheck,
-  ChevronRight,
-  ShieldAlert,
-} from 'lucide-react'
+import { ArrowUpRight, ChevronRight, ShieldAlert } from 'lucide-react'
 import { api } from '../../api'
 import { ListToolbar, PaginationBar, usePagination } from '../ListControls'
 import { PillTabs } from '../PageLayout'
 import { StatusBadge } from '../StatusBadge'
 import { Collapse } from '../ui/Collapse'
-import { ConfirmButton } from '../ui/ConfirmButton'
 import { useToast } from '../ui/Toast'
+import { dictLabel, useDicts } from '../../lib/DictsContext'
 import { errorMessage } from '../../lib/errors'
-import { formatDateYMD, labelOf } from '../../lib/labels'
+import { formatDateYMD } from '../../lib/labels'
 import type { DissentRecord, MistakeObservation, RetroItem } from '../../types'
 import { CluesDissentsSubView } from './CluesDissentsSubView'
 import { CluesObservationsSubView } from './CluesObservationsSubView'
@@ -37,6 +31,7 @@ export const CluesObservationsTab: React.FC<{
   onChanged: () => Promise<void>
 }> = ({ observations, dissents, retros, initialSubView, intentNonce, onChanged }) => {
   const toast = useToast()
+  const dicts = useDicts()
   const [subView, setSubView] = useState<SubViewKey>(initialSubView || 'action')
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
   const [busy, setBusy] = useState(false)
@@ -390,8 +385,13 @@ export const CluesObservationsTab: React.FC<{
                               分歧 · 待处理
                             </span>
                             <span className="chip truncate max-w-[280px]">
-                              {DISSENT_TARGET_LABELS[d.target_type] || d.target_type}：
-                              {d.target_title || d.target_id}
+                              {dictLabel(
+                                dicts,
+                                'entity_type',
+                                d.target_type,
+                                DISSENT_TARGET_LABELS[d.target_type] || d.target_type
+                              )}
+                              ：{d.target_title || d.target_id}
                             </span>
                             <span className="num text-[11.5px] text-ink-4">
                               {formatDateYMD(d.created_at)}

@@ -13,11 +13,13 @@ import {
 import { QueueInventoryPanel } from '../components/workflows/QueueInventoryPanel'
 import { RunPipelineRow } from '../components/workflows/RunPipelineRow'
 import type { WorkflowDetailTab } from '../components/workflows/RunDetailPanel'
+import { dictLabel, useDicts } from '../lib/DictsContext'
 import { errorMessage } from '../lib/errors'
 import {
   CLIENT_LABELS,
   FEISHU_LISTENER_STATE_LABELS,
   PHASE_LABELS,
+  QUEUE_STATUS_LABELS,
   TRIGGER_LABELS,
   dictLabels,
   labelOf,
@@ -25,7 +27,6 @@ import {
 } from '../lib/labels'
 import type {
   AuditEventRecord,
-  DictItem,
   DistillQueueItem,
   QueueSummary,
   SessionRecord,
@@ -47,15 +48,14 @@ const LAST_CLIENT_STORAGE_KEY = 'flywheel-manual-client'
 
 const KPI_STATUSES: Array<{
   status: keyof QueueSummary['by_status']
-  label: string
   dot: string
 }> = [
-  { status: 'queued', label: '待整理', dot: 'bg-accent' },
-  { status: 'processing', label: '处理中', dot: 'bg-amber' },
-  { status: 'processed', label: '已回顾结算', dot: 'bg-ok' },
-  { status: 'excluded', label: '已移出', dot: 'bg-ink-4' },
-  { status: 'withdrawn', label: '已撤回', dot: 'bg-ink-4' },
-  { status: 'dead_letter', label: '处理失败', dot: 'bg-hot' },
+  { status: 'queued', dot: 'bg-accent' },
+  { status: 'processing', dot: 'bg-amber' },
+  { status: 'processed', dot: 'bg-ok' },
+  { status: 'excluded', dot: 'bg-ink-4' },
+  { status: 'withdrawn', dot: 'bg-ink-4' },
+  { status: 'dead_letter', dot: 'bg-hot' },
 ]
 
 const EMPTY_QUEUE_SUMMARY: QueueSummary = {
@@ -81,11 +81,11 @@ const EMPTY_QUEUE_SUMMARY: QueueSummary = {
 
 export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, intent }) => {
   const toast = useToast()
+  const dicts = useDicts()
   const [runs, setRuns] = useState<WorkflowRunRecord[]>([])
   const [sessions, setSessions] = useState<SessionRecord[]>([])
   const [queueItems, setQueueItems] = useState<DistillQueueItem[]>([])
   const [queueSummary, setQueueSummary] = useState<QueueSummary>(EMPTY_QUEUE_SUMMARY)
-  const [dicts, setDicts] = useState<Record<string, DictItem[]>>({})
   const [loadedOnce, setLoadedOnce] = useState(false)
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null)
   const [highlightedRunId, setHighlightedRunId] = useState<string | null>(null)
@@ -172,11 +172,10 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
   }, [refreshToken])
 
   const loadData = useCallback(async () => {
-    const [runsOutcome, sessOutcome, queueOutcome, dictOutcome] = await Promise.allSettled([
+    const [runsOutcome, sessOutcome, queueOutcome] = await Promise.allSettled([
       api.listRuns(),
       api.listSessions(),
       api.listQueue(),
-      api.listDicts(),
     ])
 
     const errors: string[] = []
@@ -205,10 +204,6 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
       } else {
         errors.push(`加载待整理队列失败：${msg || '未知错误'}`)
       }
-    }
-
-    if (dictOutcome.status === 'fulfilled') {
-      setDicts(dictOutcome.value.dicts)
     }
 
     setError(errors.length > 0 ? errors.join('；') : null)
@@ -653,6 +648,12 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
           {KPI_STATUSES.map((kpi) => {
             const count = queueSummary.by_status[kpi.status] ?? 0
             const active = showQueueTab && queueStatusFilter === kpi.status
+            const kpiLabel = dictLabel(
+              dicts,
+              'queue_status',
+              kpi.status,
+              QUEUE_STATUS_LABELS[kpi.status]
+            )
             return (
               <button
                 key={kpi.status}
@@ -662,7 +663,7 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
                   setActiveTab('queue')
                   setQueueStatusFilter((prev) => (prev === kpi.status ? '' : kpi.status))
                 }}
-                title={active ? '再次点击取消筛选' : `筛选「${kpi.label}」`}
+                title={active ? '再次点击取消筛选' : `筛选「${kpiLabel}」`}
                 className={`pressable inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[12px] ${
                   active
                     ? 'border-accent/45 bg-accent-soft font-semibold text-accent-ink'
@@ -670,7 +671,7 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
                 }`}
               >
                 <span className={`size-1.5 rounded-full ${kpi.dot}`} />
-                <span>{kpi.label}</span>
+                <span>{kpiLabel}</span>
                 <AnimatedNumber value={count} className="font-semibold text-ink" />
               </button>
             )
@@ -699,10 +700,14 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
                 <span className="font-medium text-ink-2">
                   {labelOf(clientLabels, client, client)}
                 </span>
-                <span className="text-ink-4">待整理</span>
+                <span className="text-ink-4">
+                  {dictLabel(dicts, 'queue_status', 'queued', QUEUE_STATUS_LABELS.queued)}
+                </span>
                 <span className="font-semibold text-ink">{bucket.queued ?? 0}</span>
                 <span className="text-ink-4">/</span>
-                <span className="text-ink-4">已回顾结算</span>
+                <span className="text-ink-4">
+                  {dictLabel(dicts, 'queue_status', 'processed', QUEUE_STATUS_LABELS.processed)}
+                </span>
                 <span className="font-semibold text-ink">{bucket.processed ?? 0}</span>
               </span>
             ))}
@@ -784,7 +789,6 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
         <div key="queue-panel" className="animate-tab-enter">
           <QueueInventoryPanel
             items={queueItems}
-            dicts={dicts}
             statusFilter={queueStatusFilter}
             onStatusFilterChange={setQueueStatusFilter}
             busy={busy}
@@ -822,12 +826,20 @@ export const WorkflowsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, 
                 className="field-input h-8 px-2.5 text-[12px]"
               >
                 <option value="all">全部状态</option>
-                <option value="AWAITING_APPROVAL">待审批</option>
-                <option value="PASS">已通过</option>
-                <option value="FAILED">已失败</option>
-                <option value="PARTIAL">部分完成</option>
-                <option value="CANCELLED">已取消</option>
-                <option value="RUNNING">运行中</option>
+                <option value="AWAITING_APPROVAL">
+                  {dictLabel(dicts, 'run_status', 'AWAITING_APPROVAL', '待审批')}
+                </option>
+                <option value="PASS">{dictLabel(dicts, 'run_status', 'PASS', '已通过')}</option>
+                <option value="FAILED">{dictLabel(dicts, 'run_status', 'FAILED', '已失败')}</option>
+                <option value="PARTIAL">
+                  {dictLabel(dicts, 'run_status', 'PARTIAL', '部分完成')}
+                </option>
+                <option value="CANCELLED">
+                  {dictLabel(dicts, 'run_status', 'CANCELLED', '已取消')}
+                </option>
+                <option value="RUNNING">
+                  {dictLabel(dicts, 'run_status', 'RUNNING', '运行中')}
+                </option>
               </select>
               <select
                 aria-label="触发方式筛选"
