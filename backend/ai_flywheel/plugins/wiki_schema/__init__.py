@@ -1,18 +1,29 @@
 """The Wiki gate: the contract a mounted Wiki imposes on what may be written.
 
-Six collaborators, one contract:
+Eleven collaborators, one contract:
 
-- `schema` — the mounted Wiki's `.wiki-schema.md`: how to read it, which path segments
-  no write may touch.
+- `schema` — the mounted Wiki's `.wiki-schema.md`: how to read it, contract versions,
+  and which path segments no write may touch.
+- `routing_models` — routing data models (`DepositRouting`, `RouteContext`,
+  `RouteDecision`, `RoutingCandidates`), reason vocabularies, and schema projections.
+- `router` — where a knowledge document belongs: declared route validated by evidence
+  and project/domain discovery.
 - `validator` — the write-time check of one document against that contract.
-- `router` — where a knowledge document belongs: the declared route, validated by evidence.
-- `t5_adapter` — the generic draft rewritten into the Wiki's own practice-card shape.
-- `postflight` — what the Wiki's own scripts say about the written document.
+- `t5_adapter` — the generic draft rewritten into the Wiki's practice-card (T5 / T5b)
+  or incident-card shape.
+- `domain_pages` — project-domain pages built from templates and completed by lossless
+  increments.
+- `practice_dedup` — two-stage near-duplicate and same-session guard for project
+  practice cards.
+- `practice_index` — atomic registration of project practice cards in their project
+  notes index.
+- `global_index` — atomic registration of non-project formal pages in the mounted
+  Wiki's root index.
+- `postflight` — post-write hooks, topic lint, and rollback resync.
 - `gate` — `WikiGate`, the object the rest of the product talks to.
 """
 from __future__ import annotations
 
-from ai_flywheel.plugins.wiki_schema.gate import WikiGate
 from ai_flywheel.plugins.wiki_schema.domain_pages import (
     MergeResult,
     build_domain_page,
@@ -21,17 +32,7 @@ from ai_flywheel.plugins.wiki_schema.domain_pages import (
     page_section_sketch,
     preserves_existing,
 )
-from ai_flywheel.plugins.wiki_schema.postflight import (
-    _GIT_BASH_FALLBACKS,
-    _WSL_BASH_MARKERS,
-    _git_bash_candidates,
-    _last_json_line,
-    resync_after_rollback,
-    resolve_bash_executable,
-    run_postflight,
-    run_topic_lint,
-    work_root_env,
-)
+from ai_flywheel.plugins.wiki_schema.gate import WikiGate
 from ai_flywheel.plugins.wiki_schema.global_index import (
     WIKI_INDEX_SIDE_EFFECT_KIND,
     WIKI_INDEX_TYPE,
@@ -39,6 +40,13 @@ from ai_flywheel.plugins.wiki_schema.global_index import (
     WikiIndexRegistration,
     approved_wiki_index_registration_matches,
     plan_wiki_index_registration,
+)
+from ai_flywheel.plugins.wiki_schema.postflight import (
+    resolve_bash_executable,
+    resync_after_rollback,
+    run_postflight,
+    run_topic_lint,
+    work_root_env,
 )
 from ai_flywheel.plugins.wiki_schema.practice_dedup import (
     ENTITY_KEYED_KINDS,
@@ -72,17 +80,6 @@ from ai_flywheel.plugins.wiki_schema.router import (
     RouteContext,
     RouteDecision,
     RoutingCandidates,
-    _DECLARATION_WRAP_CHARS,
-    _GENERIC_PROJECT_WORDS,
-    _MIN_PROJECT_TOKEN_LEN,
-    _NO_ATTRIBUTION_TOKENS,
-    _candidate_keys,
-    _clean_identifier,
-    _declared_route,
-    _declaration_conflict,
-    _index_aliases,
-    _project_tokens,
-    _token_in_text,
     _workspace_segments,
     declared_project,
     discover_domain_pages,
@@ -107,21 +104,9 @@ from ai_flywheel.plugins.wiki_schema.schema import (
     validate_content_contract_version,
 )
 from ai_flywheel.plugins.wiki_schema.t5_adapter import (
-    _CARD_BODY_MAPPERS,
-    _FRESHNESS_TIERS,
-    _GENERIC_SUMMARY_RE,
-    _HR_RE,
-    _H_ANY_RE,
-    _LIST_MARKER_RE,
-    _TABLE_RULE_RE,
-    _bucket_for_heading,
-    _card_description,
-    _draft_tags,
-    _practice_card_body,
-    _practice_lite_body,
-    _split_draft_body,
-    DraftLayout,
     INCIDENT_KEPT_FIELDS,
+    DraftLayout,
+    _CARD_BODY_MAPPERS,
     normalize_planned_document,
 )
 from ai_flywheel.plugins.wiki_schema.validator import (
@@ -135,15 +120,7 @@ from ai_flywheel.plugins.wiki_schema.validator import (
     T5_V5_SECTIONS,
     T5B_MAX_BODY_LINES,
     T5B_SECTIONS,
-    _CONDITION_RE,
-    _DATE_RE,
-    _H1_RE,
-    _H2_RE,
     WikiGateResult,
-    _as_bool,
-    _body_lines,
-    _section_name,
-    _strip_fenced,
     domain_page_issues,
     validate_body,
     validate_document,
@@ -156,6 +133,7 @@ __all__ = [
     "DOMAIN_INVENTORY_LIMIT",
     "ENTITY_KEYED_KINDS",
     "FORBIDDEN_PATH_SEGMENTS",
+    "INCIDENT_KEPT_FIELDS",
     "MAX_DESCRIPTION_CHARS",
     "MAX_TAGS",
     "PRACTICE_CARD_TYPES",
@@ -180,38 +158,26 @@ __all__ = [
     "UNROUTED_REASON_LABEL",
     "UNROUTED_REASON_TEXT",
     "UPDATE_NO_NEW_CONTENT",
+    "WIKI_INDEX_SIDE_EFFECT_KIND",
+    "WIKI_INDEX_TYPE",
     "DepositRouting",
+    "DraftLayout",
     "MergeResult",
+    "PracticeIndexError",
+    "PracticeIndexRegistration",
     "RouteContext",
     "RouteDecision",
     "RoutingCandidates",
-    "PracticeIndexError",
-    "PracticeIndexRegistration",
-    "WIKI_INDEX_SIDE_EFFECT_KIND",
-    "WIKI_INDEX_TYPE",
-    "WikiIndexError",
-    "WikiIndexRegistration",
     "WikiGate",
     "WikiGateError",
     "WikiGateResult",
+    "WikiIndexError",
+    "WikiIndexRegistration",
     "WikiSchemaLoader",
     "_CARD_BODY_MAPPERS",
-    "_bucket_for_heading",
-    "_candidate_keys",
-    "_card_description",
-    "_clean_identifier",
-    "_declared_route",
-    "_declaration_conflict",
-    "_draft_tags",
-    "_git_bash_candidates",
-    "_index_aliases",
-    "_last_json_line",
-    "_practice_card_body",
-    "_practice_lite_body",
-    "_project_tokens",
-    "_split_draft_body",
-    "_token_in_text",
     "_workspace_segments",
+    "approved_registration_matches",
+    "approved_wiki_index_registration_matches",
     "build_domain_page",
     "build_practice_fingerprint",
     "check_practice_duplicate",
@@ -227,15 +193,13 @@ __all__ = [
     "normalize_planned_document",
     "normalize_relative_path",
     "page_section_sketch",
-    "preserves_existing",
-    "approved_registration_matches",
-    "approved_wiki_index_registration_matches",
     "plan_practice_index_registration",
     "plan_wiki_index_registration",
     "practice_index_write_lock",
+    "preserves_existing",
     "project_of_path",
-    "resync_after_rollback",
     "resolve_bash_executable",
+    "resync_after_rollback",
     "routable_page_types",
     "run_postflight",
     "run_topic_lint",
@@ -246,26 +210,4 @@ __all__ = [
     "validate_content_contract_version",
     "validate_document",
     "work_root_env",
-    "_CONDITION_RE",
-    "_DATE_RE",
-    "_DECLARATION_WRAP_CHARS",
-    "_FRESHNESS_TIERS",
-    "_GENERIC_PROJECT_WORDS",
-    "_GENERIC_SUMMARY_RE",
-    "_GIT_BASH_FALLBACKS",
-    "_H1_RE",
-    "_H2_RE",
-    "_HR_RE",
-    "_H_ANY_RE",
-    "_LIST_MARKER_RE",
-    "_MIN_PROJECT_TOKEN_LEN",
-    "_NO_ATTRIBUTION_TOKENS",
-    "_TABLE_RULE_RE",
-    "_WSL_BASH_MARKERS",
-    "_as_bool",
-    "_body_lines",
-    "_section_name",
-    "_strip_fenced",
-    "DraftLayout",
-    "INCIDENT_KEPT_FIELDS",
 ]

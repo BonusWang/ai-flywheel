@@ -55,13 +55,16 @@ from ai_flywheel.plugins.feishu.card import is_sensitive
 from ai_flywheel.core.orchestrator import NODE_TEMPLATES, WorkflowOrchestrator
 from ai_flywheel.core.pipeline.helpers import apply_route_decision
 from ai_flywheel.models import (
+    CheckResult,
     INCIDENT_APPROVAL_REASON,
     IngressChannel,
+    OutcomeStatus,
     PlannedWrite,
     QueueStatus,
     RuleStatus,
     RunStatus,
     SignalKind,
+    VerificationKind,
     is_incident_write,
     is_sensitive_write,
 )
@@ -369,6 +372,29 @@ def test_the_example_config_matches_the_workflow_schedule_defaults():
         WorkflowConfig(misfire_grace_seconds=59)
 
 
+def test_config_example_covers_every_config_leaf():
+    """`FlywheelConfig` 全部非排除叶键与 `flywheel.yaml.example` 必须双向精确对齐，零缺失、零未知多余键。"""
+    import yaml
+
+    from ai_flywheel.config import _leaf_paths
+
+    example_raw = yaml.safe_load((REPO_ROOT / "flywheel.yaml.example").read_text(encoding="utf-8"))
+    assert isinstance(example_raw, dict)
+    # Example template must validate cleanly against the live Pydantic schema.
+    FlywheelConfig.model_validate(example_raw)
+
+    config_leaves = _leaf_paths(FlywheelConfig().model_dump())
+    example_leaves = _leaf_paths(example_raw)
+    missing_from_example = sorted(config_leaves - example_leaves)
+    unknown_in_example = sorted(example_leaves - config_leaves)
+    assert missing_from_example == [], (
+        f"FlywheelConfig leaf keys missing from flywheel.yaml.example: {missing_from_example}"
+    )
+    assert unknown_in_example == [], (
+        f"Unknown extra keys in flywheel.yaml.example: {unknown_in_example}"
+    )
+
+
 async def test_the_mcp_server_keeps_exactly_seven_tools_and_four_resources(tmp_path: Path):
     """新能力只扩展现有工具的可选参数：工具与资源的总数都不变。"""
     from ai_flywheel.mcp_server import build_mcp_server
@@ -419,6 +445,48 @@ def test_the_frontend_labels_cover_every_node_id_and_signal_kind():
     node_ids = {node_id for node_id, _name, _actor in NODE_TEMPLATES}
     assert node_ids <= _keys("STAGE_PLAIN_NAMES")
     assert {kind.value for kind in SignalKind} <= _keys("RETRO_KIND_LABELS")
+
+
+def _extract_ts_record_keys(source: str, const_name: str) -> set[str]:
+    match = re.search(
+        rf"(?:export\s+)?const\s+{const_name}:\s*Record<string,\s*string>\s*=\s*\{{(.*?)\n\}}",
+        source,
+        re.S,
+    )
+    assert match is not None, f"{const_name} is missing"
+    keys: set[str] = set()
+    for quoted, bare in re.findall(
+        r"^\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z_][A-Za-z0-9_]*))\s*:",
+        match.group(1),
+        re.M,
+    ):
+        keys.add(quoted or bare)
+    return keys
+
+
+def test_frontend_labels_cover_all_backend_enums():
+    """前端标签映射必须完整覆盖后端 OutcomeStatus / CheckResult / VerificationKind / RuleStatus 与 antigravity 客户端。"""
+    labels_src = (FRONTEND_SRC / "lib" / "labels.ts").read_text(encoding="utf-8")
+    outcomes_tab_src = (
+        FRONTEND_SRC / "components" / "rules" / "OutcomesLedgerTab.tsx"
+    ).read_text(encoding="utf-8")
+
+    outcome_keys = _extract_ts_record_keys(labels_src, "OUTCOME_STATUS_LABELS")
+    assert {status.value for status in OutcomeStatus} <= outcome_keys
+    assert "unverified" in outcome_keys
+
+    client_keys = _extract_ts_record_keys(labels_src, "CLIENT_LABELS")
+    assert "antigravity" in client_keys
+    assert {"codex", "claude-code", "claude", "antigravity", "generic"} <= client_keys
+
+    rule_status_keys = _extract_ts_record_keys(labels_src, "RULE_STATUS_LABELS")
+    assert {status.value for status in RuleStatus} <= rule_status_keys
+
+    check_result_keys = _extract_ts_record_keys(outcomes_tab_src, "CHECK_RESULT_LABELS")
+    assert {res.value for res in CheckResult} <= check_result_keys
+
+    check_kind_keys = _extract_ts_record_keys(outcomes_tab_src, "CHECK_KIND_LABELS")
+    assert {kind.value for kind in VerificationKind} <= check_kind_keys
 
 
 PRIVATE_DRAFT = "---\ntitle: database\nsensitivity: private_sensitive\n---\n\n# database\n"
@@ -705,6 +773,52 @@ def test_the_authoritative_ddl_matches_the_runtime_schema(tmp_path: Path):
             "documented_only": sorted(documented[table] - runtime[table]),
             "runtime_only": sorted(runtime[table] - documented[table]),
         }
+
+
+def _index_snapshot(path: Path) -> list[str]:
+    conn = sqlite3.connect(str(path))
+    try:
+        return sorted(
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'"
+            )
+        )
+    finally:
+        conn.close()
+
+
+def test_fresh_db_matches_schema_sql_directly(tmp_path: Path):
+    """直接执行 `SCHEMA_SQL` 建库（不跑 v2/v3/v4 ALTER 迁移）必须与 `docs/schema.sql` 的表、列、索引完全一致。"""
+    from ai_flywheel.storage.db.schema import SCHEMA_SQL
+
+    fresh_db = tmp_path / "fresh_direct.db"
+    conn = sqlite3.connect(str(fresh_db))
+    try:
+        conn.executescript(SCHEMA_SQL)
+    finally:
+        conn.close()
+
+    doc_db = tmp_path / "documented_direct.db"
+    conn = sqlite3.connect(str(doc_db))
+    try:
+        conn.executescript((REPO_ROOT / "docs" / "schema.sql").read_text(encoding="utf-8"))
+    finally:
+        conn.close()
+
+    fresh = _schema_snapshot(fresh_db)
+    documented = _schema_snapshot(doc_db)
+    assert set(fresh) == set(documented), {
+        "fresh_only": sorted(set(fresh) - set(documented)),
+        "documented_only": sorted(set(documented) - set(fresh)),
+    }
+    for table in sorted(documented):
+        assert fresh[table] == documented[table], {
+            "table": table,
+            "fresh_only": sorted(fresh[table] - documented[table]),
+            "documented_only": sorted(documented[table] - fresh[table]),
+        }
+    assert _index_snapshot(fresh_db) == _index_snapshot(doc_db)
 
 
 def test_the_builtin_dictionary_covers_every_execution_enum_value(tmp_path: Path):
@@ -1308,8 +1422,8 @@ def test_the_gate_runs_the_plugin_suites_unless_core_only_is_asked_for():
     """默认门禁含 `tests/plugins`；`--core-only` 只排除这一个目录，而该目录必须真实存在。"""
     plugin_suites = sorted(path.name for path in (REPO_ROOT / verify_repo.PLUGIN_TEST_DIR).glob("test_*.py"))
     assert plugin_suites == [
-        "test_feishu_group1.py",
-        "test_feishu_group2.py",
+        "test_feishu_card_and_outbox.py",
+        "test_feishu_cli_and_listener.py",
         "test_wiki_gate_and_metrics.py",
         "test_wiki_route_declaration.py",
     ]
@@ -1378,6 +1492,186 @@ def test_no_ad_hoc_frontmatter_splitting_outside_markdown_utils():
         if pattern.search(text):
             offenders.append(rel)
     assert offenders == [], f"Ad-hoc frontmatter split('---', 2) found in: {offenders}"
+
+
+_FORBIDDEN_SENSITIVITY_SYMBOLS = frozenset(
+    {
+        "_is_private_sensitive_fm",
+        "_fm_is_sensitive",
+        "_CONTAINS_CREDENTIALS_LINE_RE",
+        "_SENSITIVITY_LINE_RE",
+    }
+)
+_FORBIDDEN_FRONTMATTER_SYMBOLS = frozenset(
+    {
+        "_read_frontmatter_only",
+        "_DRAFT_FRONTMATTER_RE",
+    }
+)
+_TRUTHY_CRED_LITERALS = frozenset({"true", "yes", "on"})
+
+
+def _find_duplicate_sensitivity_or_frontmatter_parsers(
+    source: str, rel: str
+) -> list[str]:
+    """Detect ad-hoc sensitivity or frontmatter parsers outside their leaf SSOT modules."""
+    import ast
+
+    tree = ast.parse(source, filename=rel)
+    findings: list[str] = []
+
+    def _is_triple_dash_cmp(node: ast.AST) -> bool:
+        if not isinstance(node, ast.Compare):
+            return False
+        if not any(isinstance(op, (ast.Eq, ast.NotEq)) for op in node.ops):
+            return False
+        return any(
+            isinstance(comp, ast.Constant) and comp.value == "---"
+            for comp in node.comparators
+        )
+
+    def _calls_yaml_safe_load(node: ast.AST) -> bool:
+        for sub in ast.walk(node):
+            if not isinstance(sub, ast.Call):
+                continue
+            func = sub.func
+            if isinstance(func, ast.Attribute) and func.attr == "safe_load":
+                return True
+            if isinstance(func, ast.Name) and func.id == "safe_load":
+                return True
+        return False
+
+    def _has_ad_hoc_contains_credentials_parse(node: ast.AST) -> bool:
+        mentions_key = any(
+            isinstance(sub, ast.Constant) and sub.value == "contains_credentials"
+            for sub in ast.walk(node)
+        )
+        if not mentions_key:
+            return False
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Compare):
+                # `raw_creds is True` / `fm.get("contains_credentials") == True`
+                if any(isinstance(op, (ast.Is, ast.Eq)) for op in sub.ops) and any(
+                    isinstance(comp, ast.Constant) and comp.value is True
+                    for comp in sub.comparators
+                ):
+                    return True
+                # `str(...).lower() in {"1", "true", "yes", "on"}`
+                if any(isinstance(op, (ast.In, ast.NotIn)) for op in sub.ops):
+                    for comp in sub.comparators:
+                        if isinstance(comp, (ast.Set, ast.Tuple, ast.List)):
+                            str_elts = {
+                                el.value.lower()
+                                for el in comp.elts
+                                if isinstance(el, ast.Constant) and isinstance(el.value, str)
+                            }
+                            if len(str_elts & _TRUTHY_CRED_LITERALS) >= 2:
+                                return True
+        return False
+
+    # 1. Forbidden duplicate symbol definitions or regex literals.
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if rel != "core/privacy.py" and node.name in _FORBIDDEN_SENSITIVITY_SYMBOLS:
+                findings.append(f"{rel}:{node.lineno}: duplicate sensitivity helper `{node.name}`")
+            if rel != "core/markdown_utils.py" and node.name in _FORBIDDEN_FRONTMATTER_SYMBOLS:
+                findings.append(f"{rel}:{node.lineno}: duplicate frontmatter helper `{node.name}`")
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    if rel != "core/privacy.py" and target.id in _FORBIDDEN_SENSITIVITY_SYMBOLS:
+                        findings.append(f"{rel}:{node.lineno}: duplicate sensitivity symbol `{target.id}`")
+                    if rel != "core/markdown_utils.py" and target.id in _FORBIDDEN_FRONTMATTER_SYMBOLS:
+                        findings.append(f"{rel}:{node.lineno}: duplicate frontmatter symbol `{target.id}`")
+        elif isinstance(node, ast.Call):
+            func = node.func
+            is_re_compile = (
+                isinstance(func, ast.Attribute)
+                and func.attr == "compile"
+                and isinstance(func.value, ast.Name)
+                and func.value.id == "re"
+            )
+            if is_re_compile and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                pat = node.args[0].value
+                if rel != "core/privacy.py" and re.search(r"contains_credentials\s*:", pat):
+                    findings.append(f"{rel}:{node.lineno}: ad-hoc contains_credentials regex parser")
+                if rel != "core/markdown_utils.py" and re.search(r"(?:\\A|\^)[^\n]*---[^\n]*---", pat):
+                    findings.append(f"{rel}:{node.lineno}: ad-hoc frontmatter regex parser")
+
+    # 2. Function-level structural checks (ad-hoc contains_credentials parsing & line-loop YAML frontmatter parsers).
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if rel != "core/privacy.py" and _has_ad_hoc_contains_credentials_parse(node):
+            findings.append(
+                f"{rel}:{node.lineno}::{node.name}: ad-hoc contains_credentials boolean/string parsing"
+            )
+        if rel != "core/markdown_utils.py":
+            has_dash_loop = any(
+                any(_is_triple_dash_cmp(sub) for sub in ast.walk(loop))
+                for loop in ast.walk(node)
+                if isinstance(loop, (ast.For, ast.While))
+            )
+            if has_dash_loop and _calls_yaml_safe_load(node):
+                findings.append(
+                    f"{rel}:{node.lineno}::{node.name}: ad-hoc '---' line-loop frontmatter YAML parser"
+                )
+
+    if rel != "core/markdown_utils.py" and re.search(r'\.split\(\s*["\']---["\']\s*,\s*2\s*\)', source):
+        findings.append(f"{rel}: ad-hoc .split('---', 2)")
+
+    return findings
+
+
+def test_no_duplicate_sensitivity_or_frontmatter_parsers():
+    """敏感度判定必须统一走 `core.privacy.is_sensitive_frontmatter`，frontmatter 解析必须统一走 `core.markdown_utils`。"""
+    from ai_flywheel.core.privacy import is_sensitive_frontmatter
+
+    # Verify the SSOT itself enforces every expected truthy/falsy shape.
+    for sensitive_fm in (
+        {"sensitivity": "private_sensitive"},
+        {"contains_credentials": True},
+        {"contains_credentials": "true"},
+        {"contains_credentials": "yes"},
+        {"contains_credentials": "1"},
+        {"contains_credentials": "on"},
+    ):
+        assert is_sensitive_frontmatter(sensitive_fm) is True, sensitive_fm
+    for routine_fm in (None, {}, {"sensitivity": "public"}, {"contains_credentials": False}, {"contains_credentials": "false"}):
+        assert is_sensitive_frontmatter(routine_fm) is False, routine_fm
+
+    backend_root = REPO_ROOT / "backend" / "ai_flywheel"
+    offenders: list[str] = []
+    for path in sorted(backend_root.rglob("*.py")):
+        rel = path.relative_to(backend_root).as_posix()
+        offenders.extend(
+            _find_duplicate_sensitivity_or_frontmatter_parsers(path.read_text(encoding="utf-8"), rel)
+        )
+    assert offenders == [], f"Duplicate sensitivity/frontmatter parsers found: {offenders}"
+
+    # Positive controls: the guard must catch the exact legacy patterns retired in Wave 3.
+    bad_sensitivity = (
+        "def check(fm):\n"
+        "    raw = fm.get('contains_credentials')\n"
+        "    return raw is True or str(raw).lower() in {'1', 'true', 'yes', 'on'}\n"
+    )
+    bad_frontmatter_loop = (
+        "import yaml\n"
+        "def parse_head(lines):\n"
+        "    buf = []\n"
+        "    for line in lines[1:]:\n"
+        "        if line.strip() == '---':\n"
+        "            break\n"
+        "        buf.append(line)\n"
+        "    return yaml.safe_load(''.join(buf))\n"
+    )
+    bad_frontmatter_re = (
+        "import re\n"
+        "_DRAFT_FRONTMATTER_RE = re.compile(r'\\A---\\n(.*?)\\n---', re.DOTALL)\n"
+    )
+    assert _find_duplicate_sensitivity_or_frontmatter_parsers(bad_sensitivity, "core/sample.py")
+    assert _find_duplicate_sensitivity_or_frontmatter_parsers(bad_frontmatter_loop, "core/sample.py")
+    assert _find_duplicate_sensitivity_or_frontmatter_parsers(bad_frontmatter_re, "core/sample.py")
 
 
 def test_frontend_http_transport_is_centralized():

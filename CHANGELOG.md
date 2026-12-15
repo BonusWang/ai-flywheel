@@ -3,6 +3,47 @@
 All notable changes to **AI Flywheel** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Server-side YAML policy preview & separated policy loader** (`core/policy_loader.py`, `core/policies.py`, `routes/governance.py`, `frontend/src/api.ts`, `frontend/src/components/rules/PolicyPreviewPane.tsx`):
+  - Extracted 3-tier YAML file loading and stat-keyed caching into `core/policy_loader.py`, and exposed `POST /api/site/policies/{policy_id}/preview` backed by `PolicyEngine.preview_policy_yaml` so the console previews rendered policy cards directly from the backend single source of truth.
+- **Shared leaf primitives & dedicated domain modules** (`core/privacy.py`, `core/markdown_utils.py`, `core/rule_audit.py`, `core/pipeline/context.py`, `adapters/transcripts.py`, `storage/db/rule_repo.py`):
+  - Added `PRIVATE_SENSITIVITY` and `is_sensitive_frontmatter()` in `core/privacy.py`, consolidating five duplicated sensitivity checks across `models.py`, `core/dream.py`, `adapters/knowledge_{index,write}.py`, and `plugins/wiki_schema/practice_dedup.py`.
+  - Extracted `read_frontmatter_only`, `strip_markdown_boilerplate`, `char_shingles`, `char_4grams`, `jaccard_similarity`, `containment_overlap`, `shingle_jaccard_and_containment`, and `extract_session_keys_from_markdown` into leaf `core/markdown_utils.py`, reused by both `core/dream.py` and `plugins/wiki_schema/practice_dedup.py`.
+  - Split read-only high-order rule audit helpers (`audit_rules_readonly`, `audit_rules_report`, overlap/demote/graduate finders) into `core/rule_audit.py` (with compatibility re-exports on `core/dream.py`), exposed `row_to_rule()` in `storage/db/rule_repo.py`, unified workspace-to-project resolution in `adapters/transcripts.py::resolve_project_from_workspace()`, and introduced typed `PipelineContext` + `StageTracker` in `core/pipeline/context.py`.
+- **Console dictionary context & decomposed page hooks** (`frontend/src/lib/DictsContext.tsx`, `frontend/src/components/connect/SettingsStorageTab.tsx`, `frontend/src/components/connect/useSettingsForm.ts`, `frontend/src/components/rules/useGovernanceData.ts`):
+  - Added app-wide `DictsProvider` / `useDicts` / `dictLabel` so all console tabs share one `/api/site/dicts` dictionary source instead of repeating per-component fetches and label maps.
+  - Extracted `SettingsStorageTab` and `useSettingsForm` for `SettingsPage`, and `useGovernanceData` for tab-scoped lazy loading inside `GovernancePage`.
+- **Permanent post-audit architecture invariants & shared test fixtures** (`tests/test_arch_invariants.py`, `tests/conftest.py`):
+  - Added machine-checked invariants enforcing bidirectional `FlywheelConfig` ↔ `flywheel.yaml.example` leaf parity, zero duplicate sensitivity or frontmatter parsers outside `core/privacy.py` and `core/markdown_utils.py`, frontend-to-backend enum coverage (`OutcomeStatus`, `CheckResult`, `VerificationKind`, `RuleStatus`, `antigravity`), direct `SCHEMA_SQL` ↔ `docs/schema.sql` parity without migration patches, and server-side policy preview agreement.
+  - Added shared `tests/conftest.py` factory fixtures (`repo_root`, `make_runtime`, `make_db`, `register_sample_session`).
+
+### Changed
+- **Explicit composition for `WorkflowOrchestrator` and `DistillQueueService`** (`core/pipeline/`, `core/orchestrator.py`, `core/queue_*.py`, `routes/runs.py`):
+  - Replaced untyped mixins on `WorkflowOrchestrator` with explicit typed collaborators (`RunRecoveryRunner`, `PreApprovalStageRunner`, `PostApprovalStageRunner` over `PipelineContext`), decomposed P03 and P04 into focused sub-methods, and moved background run launch/approval orchestration out of `routes/runs.py` into `WorkflowOrchestrator.start_run_async` / `approve_and_resume_async` so `routes/runs.py` stays pure HTTP transport.
+  - Replaced five mixins on `DistillQueueService` with typed collaborators (`HandDistilledPolicy`, `ExplicitIngressHandler`, `ArchiveIngressHandler`, `QueueLifecycleHandler`, `QueueReconciler` over `QueueContext` in `core/queue_compaction.py`).
+- **Slimmer engines, structured prefix-cache prompts & cleaner plugin exports** (`core/dream.py`, `core/hooks.py`, `adapters/runners/`, `plugins/wiki_schema/__init__.py`):
+  - Unified `preview_dream_consolidation` and `run_dream_consolidation` via `_plan_dream_actions()`, replaced four O(N) TTL eviction loops in `core/hooks.py` with bounded O(1) `_TTLCache`, switched `OpenAICompatibleRunner` to structured `StagePrompt` prefix-cache splitting, and updated `plugins/wiki_schema/__init__.py` docstring to cover all eleven submodules.
+- **Final-state `SCHEMA_SQL` alignment & gated startup repairs** (`storage/db/schema.py`, `storage/db/migrations.py`, `docs/schema.sql`, `docs/data-model.md`):
+  - Aligned `SCHEMA_SQL` directly with the v4 final schema so fresh databases match `docs/schema.sql` without replaying historical `ALTER TABLE` patches, and gated expensive startup repair scans behind schema-state checks.
+- **Route-aligned frontend pages, capability-named tests & synchronized docs** (`frontend/src/pages/`, `tests/`, `AGENTS.md`, `README.md`, `openspec/config.yaml`):
+  - Renamed misleading console pages to match their routes (`WorkflowsPage` → `RunsPage`, `RulesRetroPage` → `GovernancePage`, `ConnectPolicyPage` → `SettingsPage`, `ManualSessionModal` → `ManualSessionForm`), replaced the canvas PRNG visualization in `AboutPage` with a clear workflow overview, reorganized historical wave/stage/version/group test suites by business capability (including `tests/plugins/test_feishu_{cli_and_listener,card_and_outbox}.py`), and synchronized repository maps.
+
+### Removed
+- **Zombie workflow tables, legacy routes & unused settings** (`storage/db/`, `routes/overview.py`, `core/publication.py`, `docs/schema.sql`):
+  - Retired the unused `workflow_nodes` and `planned_writes` SQLite tables (dropped idempotently on existing database upgrades) and stale `system_settings` keys.
+  - Retired legacy `/api/v1/overview` and `/api/site/settings` endpoints and the dead `not use_two_track_gate` heuristic runner branch.
+- **Client-side YAML preview clones & dead UI components** (`frontend/src/`):
+  - Deleted duplicated frontend YAML parser/preview clones (`frontend/src/lib/yamlLite.ts`, `frontend/src/lib/policyPreview.ts`, `frontend/src/components/rules/policyYamlModel.ts`) along with unused `FlywheelRiver.tsx` and `AutoGrowTextarea.tsx`.
+- **Dead private re-exports** (`adapters/runners/__init__.py`, `plugins/wiki_schema/__init__.py`):
+  - Removed unreferenced private `_foo` symbols from package `__all__` exports in both `adapters/runners/__init__.py` and `plugins/wiki_schema/__init__.py`.
+
+### Fixed
+- **Static audit defects, enum drift & truthful P06 check label** (`backend/ai_flywheel/`, `frontend/src/`, `flywheel.yaml.example`):
+  - Fixed static defects across core activation, queue lifecycle, storage locks/repositories, Feishu listener/channel, CLI `hook-forward` help flags, and `t5_adapter`, and aligned `flywheel.yaml.example` with every `FlywheelConfig` leaf key.
+  - Closed frontend/backend enum drift for `OutcomeStatus` (`unverified`), `CheckResult`, `VerificationKind`, and `antigravity` client labels, and replaced the misleading `"个人站投影刷新"` label in `P06_REPORT` with `"批次报告摘要"`.
+
 ## [1.0.0] - 2026-12-13
 
 ### Added

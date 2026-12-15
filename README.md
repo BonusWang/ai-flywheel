@@ -100,7 +100,7 @@ AI 工具通过 `http://127.0.0.1:8765/mcp`（Streamable HTTP）或 `flywheel mc
 ## 核心能力（v1.0.0）
 
 ### 1. 策略与知识解耦 + 纯文件 YAML 覆盖 + 执行期实证门禁
-- 行为契约（`3+4` 精简基线与执行条款）、三维协作方式（`沟通表达` / `思考判断` 含第一性原理追根因 / `协作红线`）、失败开放运行护栏（重复调用提醒阈值与高危命令观察）以及证据分级（`real / test / static / unknown`）独立托管在 `profile/policies/`；采用**三层纯文件 YAML 合并**（内置 `profile/policies/` → 只读外部 `profile.override_dir` → 本机覆盖 `data/policies/*.yaml`），控制台提供单层 YAML 策略编辑器与注入文本实时预览，彻底移除 SQLite 策略覆盖表。
+- 行为契约（`3+4` 精简基线与执行条款）、三维协作方式（`沟通表达` / `思考判断` 含第一性原理追根因 / `协作红线`）、失败开放运行护栏（重复调用提醒阈值与高危命令观察）以及证据分级（`real / test / static / unknown`）独立托管在 `profile/policies/`；采用**三层纯文件 YAML 合并**（由 `core/policies.py` + `core/policy_loader.py` 负责：内置 `profile/policies/` → 只读外部 `profile.override_dir` → 本机覆盖 `data/policies/*.yaml`），控制台提供单层 YAML 策略编辑器并统一经服务端 `POST /api/site/policies/{policy_id}/preview` 实时预览注入文本，彻底移除 SQLite 策略覆盖表与前端重复解析器。
 - 知识落点完全可插拔：默认内置 `./data/knowledge`（零配置开箱即用，支持进程内增量 FTS5 同步），也可无侵入挂载任意本地 Markdown / Obsidian Wiki。
 
 ### 2. 显式沉淀队列、双轨意图与多端原生接入
@@ -112,7 +112,7 @@ AI 工具通过 `http://127.0.0.1:8765/mcp`（Streamable HTTP）或 `flywheel mc
   - **Antigravity（原生解析 + 静默窗口制）**：原生解析 `transcript.jsonl`（跳过工具噪音与非对象行），默认静默 `900s` 后被动入队，续聊再次静默时自动触发增量版本（`rev + 1`）并继承原有 `opt_out`/`hand_distilled` 声明；
   - **双轨沉淀回调与结构化摘要**：`flywheel_session_intent` 支持一句话声明沉淀（`enqueue`）、手工沉淀回调（`hand_distilled` + `wiki_paths` + `governance_only` 跳过重复写 Wiki 仅提炼错题/规则/分歧/Skill）、永久不沉淀（`opt_out`）与撤回（`withdraw`）；`flywheel_ingest_session` 支持附带 `structured_brief`（统一经过 `core/privacy.py` 深度脱敏并置顶送入 P02）。
 - **高保真上下文保留与保头保尾分片**：队列预算内（默认 24,000 字）原文直传不折损中段事实；超预算时 0-Token 剥离 `tool_result`/`thinking`/`reasoning` 并按轮次边界拆片（上限 4 片，强制保头保尾）；P02 审查默认提供 **16,000 字**保头保尾上下文、多事件拆分（`events`）与分阶段模型/推理强度分层（`review_model`/`plan_model`）。
-- **统一字典表 + 通用状态轨迹 + 权威 DDL**：`sys_dict_items` 统一托管 9 类 57 项内置码值与扩展元数据（`GET /api/site/dicts`）；复用 `audit_events` 承接全系统状态变迁轨迹；权威建模脚本 [`docs/schema.sql`](./docs/schema.sql) 与 [`docs/data-model.md`](./docs/data-model.md) 受架构不变量测试强守护。
+- **统一字典表 + 通用状态轨迹 + 权威 DDL**：`sys_dict_items` 统一托管 9 类 57 项内置码值与扩展元数据（`GET /api/site/dicts`，前端经 `lib/DictsContext.tsx` 统一消费）；复用 `audit_events` 承接全系统状态变迁轨迹；新库 `SCHEMA_SQL` 与权威建模脚本 [`docs/schema.sql`](./docs/schema.sql)（已退役历史僵尸表 `workflow_nodes` / `planned_writes`）及 [`docs/data-model.md`](./docs/data-model.md) 受架构不变量测试强守护。
 
 ### 3. 抗熵增进化引擎与高位格规则治理（防记忆投毒、敢做减法、规则可回溯）
 - **两级会话初筛与 P03 零信号短路**：一级 0-Token 规则硬筛自动过滤子代理碎片、无头批处理脚本与空会话；二级 P02 语义价值闸门直接丢弃翻译、闲聊与一次性问答；当 P02 审查结果无可写信号时，P03 直接零成本短路（`short_circuit_empty`），不发多余模型请求。
@@ -124,7 +124,7 @@ AI 工具通过 `http://127.0.0.1:8765/mcp`（Streamable HTTP）或 `flywheel mc
 
 ### 4. 人机可控的资产变更、领域页增量落盘、Git 审计与多通道通知
 - **合同驱动的 Schema 写入门禁、4 类项目领域页增量落盘与受控事故卡**：挂载含 `.wiki-schema.md` 的 Wiki 时，P03 由模型从现场候选集中声明路由并经证据交叉校验（归属不明或冲突绝不写入，记 `planned_doc_unrouted`）；支持数据库表结构、项目配置、架构流程、业务算法 4 类项目领域页的**按章节/按表去重无损增量合并**（含同目标串行锁与前像 SHA-256 并发重合并保护）与独立配额 `workflow.max_domain_writes_per_run`；支持受控路由 `incident` 事故卡（强制人工审批，即使 `auto` 模式亦不可绕过）；支持中性 `postflight_hook_script` 写后校验钩子（向后兼容 `wiki_d2_postflight_script`）。
-- **全链路隐私与密钥门禁**：统一由 `core/privacy.py` 对 `structured_brief`、P02 回执、P03 写入计划元数据（含标题/摘要/路由/规则载荷）与文档正文脱敏 `<private>...</private>` 并硬拦截 API Key / Token / 私钥（`SecretLeakError`）；任何含密钥或 `<private>` 块的模型回包绝不落盘 `api_cache/` / `cli_cache/`。
+- **全链路隐私与密钥门禁**：统一由 `core/privacy.py`（`SECRET_PATTERNS` 与 `is_sensitive_frontmatter` 唯一事实源）与 `core/markdown_utils.py`（frontmatter 与去模板分片原语）对 `structured_brief`、P02 回执、P03 写入计划元数据（含标题/摘要/路由/规则载荷）与文档正文脱敏 `<private>...</private>` 并硬拦截 API Key / Token / 私钥（`SecretLeakError`）；任何含密钥或 `<private>` 块的模型回包绝不落盘 `api_cache/` / `cli_cache/`。
 - **Skill 追加式无损更新**：`action="update"` 只在现有 `SKILL.md` 末尾追加新节——旧文件逐字节为新文件前缀，写前备份、原子替换、SHA-256 回读校验并保留原有换行符；审批卡提供现有大纲与全文对照。
 - **可选 P04 本地 Git 审计提交**：开启 `knowledge_sink.auto_git_commit: true` 后，P04 写入验收完成时仅对本批写入路径执行 `git commit --only`（带 `run_id` 与审批来源，绝不触碰无关文件、绝不 `push`）。
 - **分层审批、安全阀与多通道通知**：支持 `smart` / `always` / `auto` 审批模式，安全阀 `safety_valves.auto_approve_writes = false` 拥有最终否决权；支持 Web 控制台、通用 **Webhook**（隐私脱敏 + 可选 HMAC-SHA256 `X-Flywheel-Signature` 签名 + 非致命投递）以及可选飞书交互卡片审批。
@@ -137,13 +137,13 @@ AI 工具通过 `http://127.0.0.1:8765/mcp`（Streamable HTTP）或 `flywheel mc
 
 ### 6. Editorial Paper 5+1 控制台、内核/插件边界与诊断 CLI
 - **控制面 Web UI（Editorial Paper 5+1，浅色 / 深色 / 跟随系统三态切换）**：
-  - **`今日态势`（`/`）**：实测交付率、规则健康度、错题观察池与待整理对话，以及当前占用 / 自动调度 / 写入审批 / 运行护栏 / 最近批次状态、最近一次整理摘要与最近沉淀的知识笔记；
-  - **`沉淀与审批`（`/runs`）**：6 态队列库存、「待整理对话」与「整理批次」双视图、批次状态与触发方式筛选、批量插队与审批抽屉；
-  - **`自动化调度`（`/automations`）**：定时总开关、每日整理与周五精简、后台守护与执行记录；
-  - **`规则与进化`（`/rules`）**：避坑规则（`max_active_rules = 15` 上限进度条与超限提醒、只读规则审计汇总与明细、规则卡片审计标签与 `停放` / `恢复`、`why` / `apply_when` / `sunset_condition` 展示）、错题与分歧、Skill 与保鲜、完工验收，以及执行规矩（单层 YAML 策略编辑器：直写 `data/policies/*.yaml` 并实时预览注入文本）；
-  - **`接入与设置`（`/settings`）**：连接 AI 工具、目录与模型、模拟测试；
-  - **`关于`（`/about`）**：系统工作流与实时指标概览、版本与端点总览、MCP 工具清册与 `llms.txt` 入口。
-- **同仓 `plugins/` 物理隔离**：可选内置插件（`backend/ai_flywheel/plugins/wiki_schema/` 与 `backend/ai_flywheel/plugins/feishu/`）与内核彻底解耦，经 `plugins/contracts.py` 与 `core/approval_channel.py` 薄协议边界交互，并受 `tests/test_arch_invariants.py` 的 AST 门禁强守护（`storage/` 禁引 `plugins/`、`core/` 禁引 `plugins.feishu`、仅显式装配入口可引用具体插件，零循环依赖）；插件专属测试独立收敛在 `tests/plugins/`。
+  - **`今日态势`（`/` · `HomePage`）**：实测交付率、规则健康度、错题观察池与待整理对话，以及当前占用 / 自动调度 / 写入审批 / 运行护栏 / 最近批次状态、最近一次整理摘要与最近沉淀的知识笔记；
+  - **`沉淀与审批`（`/runs` · `RunsPage`）**：6 态队列库存、「待整理对话」与「整理批次」双视图、批次状态与触发方式筛选、手动录入会谈（`ManualSessionForm`）、批量插队与审批抽屉；
+  - **`自动化调度`（`/automations` · `AutomationsPage`）**：定时总开关、每日整理与周五精简、后台守护与执行记录；
+  - **`规则与进化`（`/rules` · `GovernancePage`）**：按页签懒加载数据（`useGovernanceData`）——避坑规则（`max_active_rules = 15` 上限进度条与超限提醒、由 `core/rule_audit.py` 驱动的只读规则审计汇总与明细、规则卡片审计标签与 `停放` / `恢复`、`why` / `apply_when` / `sunset_condition` 展示）、错题与分歧、Skill 与保鲜、完工验收，以及执行规矩（单层 YAML 策略编辑器：直写 `data/policies/*.yaml` 并经服务端实时预览注入文本）；
+  - **`接入与设置`（`/settings` · `SettingsPage`）**：连接 AI 工具、目录与模型（`SettingsStorageTab` / `useSettingsForm`）、模拟测试；
+  - **`关于`（`/about` · `AboutPage`）**：系统工作流与实时指标概览、版本与端点总览、MCP 工具清册与 `llms.txt` 入口。
+- **同仓 `plugins/` 物理隔离与机器校验架构不变量**：可选内置插件（`backend/ai_flywheel/plugins/wiki_schema/` 与 `backend/ai_flywheel/plugins/feishu/`）与内核彻底解耦，经 `plugins/contracts.py` 与 `core/approval_channel.py` 薄协议边界交互，并受 `tests/test_arch_invariants.py` 的持久门禁强守护（分层方向与 `plugins/` AST 隔离、零循环依赖、`FlywheelConfig` ↔ `flywheel.yaml.example` 叶键双向对齐、敏感度/frontmatter 解析唯一事实源、前后端枚举标签全覆盖与 `SCHEMA_SQL` ↔ `docs/schema.sql` 零迁移一致）；插件专属测试独立收敛在 `tests/plugins/`。
 - **只读诊断、配置解释与规则审计 CLI**：
   - `flywheel doctor [--json]`：只读环境与配置自检（零写盘）；
   - `flywheel config explain [--json]`：逐项输出核心配置生效值与来源（`default` / `yaml` / `env`，凭据仅报 `configured` / `empty`，不加载数据库与运行时）；
