@@ -114,11 +114,11 @@ class FeishuCheckService:
     def _read_setting(self) -> dict[str, Any]:
         if self.db is None:
             return {}
-        for row in self.db.list_system_settings():
-            if row.get("key") == CHECK_SETTING_KEY or row.get("setting_key") == CHECK_SETTING_KEY:
-                value = row.get("value") or row.get("setting_value")
-                return value if isinstance(value, dict) else {}
-        return {}
+        row = self.db.get_system_setting(CHECK_SETTING_KEY)
+        if not row:
+            return {}
+        value = row.get("value")
+        return value if isinstance(value, dict) else {}
 
     def _write_setting(self, value: dict[str, Any]) -> None:
         if self.db is None:

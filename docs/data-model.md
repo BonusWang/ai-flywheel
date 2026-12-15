@@ -26,7 +26,7 @@
 | `sessions` | 会话主档：身份、优先级、生命周期状态、`opt_out`、最新内容指纹、已消费水位线 | 主键 `session_key` |
 | `distill_queue` | 沉淀工作项库存：同一会话的多 revision 与超大上下文分片 | 主键 `queue_id`；唯一 `(session_key, revision, chunk_index)`；FK `session_key` |
 | `retro_queue` | 复盘信号队列（错题线索、重复报错等） | 主键 `retro_id`；`dedupe_key` 唯一 |
-| `outcomes` | 任务结果与验证证据（含 `used_skills_json`；注：当前无 `used_knowledge_paths_json` 列，`used_knowledge_paths` 保存在 `data/receipts/outcomes/` 不可变回执中按 `outcome_id`+`receipt_hash` 回读） | 主键 `outcome_id` |
+| `outcomes` | 任务结果与验证证据（含 `used_skills_json`、`used_knowledge_paths_json`、`rule_attributions_json`；历史空列回退至 `data/receipts/outcomes/` 不可变回执） | 主键 `outcome_id` |
 | `preflight_receipts` | 任务前置检查回执 | 主键 `receipt_id` |
 
 ### 2.2 治理与规则
@@ -45,9 +45,7 @@
 | 表 | 作用 | 关键约束 |
 |---|---|---|
 | `workflow_runs` | 批次主档：触发源、阶段、运行器、状态、批次日期与序号；权威节点快照与写入计划存于 `nodes_json` / `planned_writes_json` | 主键 `run_id` |
-| `workflow_nodes` | **已退役（计划于 Wave 2 迁移移除）**：历史节点镜像表，运行期不再读写，权威快照见 `workflow_runs.nodes_json` | 主键 `id`；唯一 `(run_id, node_id)`；FK `run_id` |
 | `run_sessions` | 批次与获准会话的关联 | 主键 `(run_id, session_key)` |
-| `planned_writes` | **已退役（计划于 Wave 2 迁移移除）**：历史写入计划镜像表，运行期不再读写，权威快照见 `workflow_runs.planned_writes_json` | 主键 `write_id`；FK `run_id` |
 | `decision_cards` | 审批 / 询问卡 | 主键 `card_id`；FK `run_id` |
 | `card_deliveries` | 卡片的投递台账（含重试、延后与降级状态） | 主键 `delivery_id`；唯一 `(card_id, channel)` |
 | `workflow_lock` | 单行独占锁 | 主键固定 `lock_id = 1` |
@@ -64,8 +62,8 @@
 
 | 表 | 作用 | 关键约束 |
 |---|---|---|
-| `schema_migrations` | 迁移版本记录（v1-v4） | 主键 `version` |
-| `system_settings` | 系统设置（按分类） | 主键 `key` |
+| `schema_migrations` | 迁移版本记录（v1–v4 结构迁移 + v5–v6 一次性启动校准门禁） | 主键 `version` |
+| `system_settings` | 运行期状态键值（如定时任务认领表、飞书链路自检状态；配置 SSOT 为 `flywheel.yaml`） | 主键 `key` |
 | `sys_dict_items` | 统一码值字典 | 联合主键 `(dict_type, code)` |
 | `audit_events` | 全系统唯一通用轨迹（含结构化状态变迁） | 主键 `seq`（自增） |
 
@@ -229,6 +227,10 @@ db.append_audit_event(
 - v4 迁移记录在 `schema_migrations`：`(4, 'v4_data_foundation_dicts_and_queue')`。
 - 存量（v3）数据库首次由新版本打开时，先复制为 `<db>.bak-v3`，再幂等补齐
   `sessions` / `audit_events` 新列、新表与新索引；原有行数据完整保留。
-- `docs/schema.sql` 与运行时结构的表集合、逐表列集合由架构不变量测试守护；
+- 已退役历史表（`retry_counters`、`policy_overrides`、`workflow_nodes`、`planned_writes`）
+  不在最终态 DDL 中创建，打开旧库时通过 `DROP TABLE IF EXISTS` 幂等清理。
+- 一次性存量数据修复（v5 `v5_reconcile_partial_skill_failures`、v6 `v6_reconcile_ghost_observing_mistakes`）
+  受 `schema_migrations` 门禁保护：旧库至多执行一次并落盘版本标记，新库直接记录版本并跳过扫描。
+- `docs/schema.sql` 与运行时结构（含 `SCHEMA_SQL` 最终态 DDL）的表集合、逐表列集合与索引由不变量测试守护；
   `scripts/verify_repo.py` 的卫生扫描同样覆盖 `.sql` 文件。
 

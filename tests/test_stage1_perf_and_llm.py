@@ -175,8 +175,8 @@ def test_increment_rule_hits_counts_each_rule_once_and_skips_empty_input(tmp_pat
     assert rt.db.get_rule("hit-b").hit_count == 1
     assert rt.db.get_rule("hit-a").last_hit_at == stamped
 
-    # The single-rule call still counts exactly one hit.
-    rt.db.increment_rule_hit("hit-a")
+    # A single-element batch counts one more hit.
+    rt.db.increment_rule_hits(["hit-a"])
     assert rt.db.get_rule("hit-a").hit_count == 2
 
 

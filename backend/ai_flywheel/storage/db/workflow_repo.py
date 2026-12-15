@@ -494,9 +494,8 @@ class WorkflowRepoMixin:
 
             # The admitted sessions are mirrored into `run_sessions`: the
             # cancellation claim reads them back to put the sessions on the queue
-            # again. The node and write snapshots are NOT mirrored into
-            # `workflow_nodes` / `planned_writes`: nothing reads them, and a
-            # second copy of the same run drifts away from the truth.
+            # again. Node and write snapshots live solely in `workflow_runs.nodes_json`
+            # and `workflow_runs.planned_writes_json`.
             for sk in run.admitted_sessions:
                 conn.execute(
                     """

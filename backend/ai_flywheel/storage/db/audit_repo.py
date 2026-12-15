@@ -9,7 +9,7 @@ class AuditRepoMixin:
     """The ask-card ledger, its delivery rows and the audit trail."""
 
 
-    # ---------------- v2 Audit Events, Decision Cards, Deliveries, Skill Assets, System Settings ----------------
+    # ---------------- v2 Audit Events, Decision Cards & Deliveries ----------------
     def insert_audit_event(
         self,
         conn: Any,

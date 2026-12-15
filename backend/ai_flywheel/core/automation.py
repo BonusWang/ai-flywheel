@@ -438,22 +438,20 @@ class AutomationManager:
     def _read_fire_claims(self) -> dict[str, dict[str, Any]]:
         """The claim row as it is stored; what cannot be read or understood is no claim."""
         try:
-            rows = self.db.list_system_settings()
+            row = self.db.get_system_setting(FIRE_CLAIMS_KEY)
         except Exception:
             logger.warning("could not read the claims on scheduled fires", exc_info=True)
             return {}
-        for row in rows:
-            if row.get("key") != FIRE_CLAIMS_KEY:
-                continue
-            value = row.get("value")
-            if not isinstance(value, dict):
-                return {}
-            return {
-                str(fire): claim
-                for fire, claim in value.items()
-                if isinstance(claim, dict) and claim.get("run_id")
-            }
-        return {}
+        if not row:
+            return {}
+        value = row.get("value")
+        if not isinstance(value, dict):
+            return {}
+        return {
+            str(fire): claim
+            for fire, claim in value.items()
+            if isinstance(claim, dict) and claim.get("run_id")
+        }
 
     def _write_fire_claims(self, claims: dict[str, dict[str, Any]]) -> None:
         try:

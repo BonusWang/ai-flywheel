@@ -19,7 +19,7 @@ from ai_flywheel.core.time_utils import SHANGHAI_TZ
 # (the interactive-mode self-check). Such runs never appear in the run lists.
 INTERNAL_RUN_TRIGGER = "internal"
 
-SCHEMA_SQL = """
+SCHEMA_TABLES_SQL = """
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
 
@@ -72,7 +72,10 @@ CREATE TABLE IF NOT EXISTS rules (
     apply_when TEXT NOT NULL DEFAULT '',
     parked_at TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    last_hit_at TEXT,
+    dormant_at TEXT,
+    root_cause_key TEXT
 );
 
 CREATE TABLE IF NOT EXISTS preflight_receipts (
@@ -86,7 +89,8 @@ CREATE TABLE IF NOT EXISTS preflight_receipts (
     anti_laziness_mode TEXT NOT NULL,
     matched_rule_ids_json TEXT NOT NULL DEFAULT '[]',
     payload_json TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS outcomes (
@@ -104,7 +108,9 @@ CREATE TABLE IF NOT EXISTS outcomes (
     revalidation_effects_json TEXT NOT NULL DEFAULT '[]',
     used_knowledge_paths_json TEXT NOT NULL DEFAULT '[]',
     rule_attributions_json TEXT NOT NULL DEFAULT '[]',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT '',
+    used_skills_json TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS retro_queue (
@@ -120,7 +126,8 @@ CREATE TABLE IF NOT EXISTS retro_queue (
     detail_json TEXT NOT NULL DEFAULT '{}',
     status TEXT NOT NULL DEFAULT 'open',
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    linked_run_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS workflow_runs (
@@ -136,13 +143,23 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
     error TEXT,
     lock_released INTEGER NOT NULL DEFAULT 0,
     started_at TEXT NOT NULL,
-    finished_at TEXT
+    finished_at TEXT,
+    batch_date TEXT NOT NULL DEFAULT '',
+    batch_seq INTEGER NOT NULL DEFAULT 1,
+    approval_mode TEXT NOT NULL DEFAULT 'always',
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS workflow_lock (
     lock_id INTEGER PRIMARY KEY CHECK (lock_id = 1),
     run_id TEXT NOT NULL,
-    acquired_at TEXT NOT NULL
+    acquired_at TEXT NOT NULL,
+    expires_at TEXT,
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    heartbeat_at TEXT
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
@@ -169,7 +186,11 @@ CREATE TABLE IF NOT EXISTS knowledge_card_metrics (
     last_surfaced_at TEXT,
     last_helped_at TEXT,
     created_at TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL DEFAULT ''
+    updated_at TEXT NOT NULL DEFAULT '',
+    freshness_tier TEXT NOT NULL DEFAULT 'evolving',
+    last_verified_at TEXT,
+    valid_until TEXT,
+    freshness_state TEXT NOT NULL DEFAULT 'fresh'
 );
 
 -- ---------------- v2 Normalized Governance, Pipeline, Decision & Asset Tables ----------------
@@ -202,28 +223,6 @@ CREATE TABLE IF NOT EXISTS audit_events (
     reason_code TEXT NOT NULL DEFAULT ''
 );
 
-CREATE TABLE IF NOT EXISTS workflow_nodes (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_id TEXT NOT NULL REFERENCES workflow_runs(run_id) ON DELETE CASCADE,
-    step_order INTEGER NOT NULL DEFAULT 0,
-    node_id TEXT NOT NULL,
-    name TEXT NOT NULL DEFAULT '',
-    actor TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'PENDING',
-    duration_ms INTEGER,
-    summary TEXT NOT NULL DEFAULT '',
-    checks_json TEXT NOT NULL DEFAULT '[]',
-    artifacts_json TEXT NOT NULL DEFAULT '[]',
-    payload_json TEXT NOT NULL DEFAULT '{}',
-    receipt_hash TEXT,
-    error TEXT,
-    started_at TEXT,
-    finished_at TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    UNIQUE(run_id, node_id)
-);
-
 CREATE TABLE IF NOT EXISTS run_sessions (
     run_id TEXT NOT NULL REFERENCES workflow_runs(run_id) ON DELETE CASCADE,
     session_key TEXT NOT NULL,
@@ -232,29 +231,6 @@ CREATE TABLE IF NOT EXISTS run_sessions (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (run_id, session_key)
-);
-
-CREATE TABLE IF NOT EXISTS planned_writes (
-    write_id TEXT PRIMARY KEY,
-    run_id TEXT NOT NULL REFERENCES workflow_runs(run_id) ON DELETE CASCADE,
-    seq_no INTEGER NOT NULL DEFAULT 0,
-    target_kind TEXT NOT NULL,
-    action TEXT NOT NULL,
-    relative_path TEXT,
-    title TEXT NOT NULL,
-    summary TEXT NOT NULL DEFAULT '',
-    content_preview TEXT NOT NULL DEFAULT '',
-    payload_json TEXT NOT NULL DEFAULT '{}',
-    skill_route_json TEXT NOT NULL DEFAULT '{}',
-    requires_approval INTEGER NOT NULL DEFAULT 0,
-    approval_reason TEXT NOT NULL DEFAULT '',
-    decision_status TEXT NOT NULL DEFAULT 'pending',
-    approved INTEGER NOT NULL DEFAULT 1,
-    result_sha256 TEXT,
-    version INTEGER NOT NULL DEFAULT 1,
-    decided_at TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS decision_cards (
@@ -270,7 +246,9 @@ CREATE TABLE IF NOT EXISTS decision_cards (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     decided_at TEXT,
-    closed_at TEXT
+    closed_at TEXT,
+    result_summary TEXT,
+    failed_node TEXT
 );
 
 CREATE TABLE IF NOT EXISTS card_deliveries (
@@ -283,6 +261,16 @@ CREATE TABLE IF NOT EXISTS card_deliveries (
     last_error TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    synced_version INTEGER NOT NULL DEFAULT 0,
+    synced_avail TEXT NOT NULL DEFAULT '',
+    first_try_at TEXT,
+    next_attempt_at TEXT,
+    given_up INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL DEFAULT '',
+    deferred_at TEXT,
+    ask_card_json TEXT,
+    interactive_fails INTEGER NOT NULL DEFAULT 0,
+    unknown_sends INTEGER NOT NULL DEFAULT 0,
     UNIQUE(card_id, channel)
 );
 
@@ -355,27 +343,6 @@ CREATE TABLE IF NOT EXISTS flywheel_metrics_snapshots (
     updated_at TEXT NOT NULL
 );
 
--- Secondary query indexes
-CREATE INDEX IF NOT EXISTS idx_sessions_status_updated ON sessions(status, priority, updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_sessions_client_project ON sessions(client, project);
-CREATE INDEX IF NOT EXISTS idx_rules_status_hits ON rules(status, hit_count DESC);
-CREATE INDEX IF NOT EXISTS idx_preflight_client_created ON preflight_receipts(client, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_preflight_client_session ON preflight_receipts(client, session_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_outcomes_session_created ON outcomes(session_key, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_retro_status_session ON retro_queue(status, session_key);
-CREATE INDEX IF NOT EXISTS idx_workflow_runs_started ON workflow_runs(started_at DESC);
-CREATE INDEX IF NOT EXISTS idx_workflow_nodes_run ON workflow_nodes(run_id, step_order);
-CREATE INDEX IF NOT EXISTS idx_planned_writes_run ON planned_writes(run_id, seq_no);
-CREATE INDEX IF NOT EXISTS idx_planned_writes_status ON planned_writes(decision_status, target_kind);
-CREATE INDEX IF NOT EXISTS idx_decision_cards_state ON decision_cards(state, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_card_deliveries_status ON card_deliveries(status, channel);
-CREATE INDEX IF NOT EXISTS idx_audit_events_entity ON audit_events(entity_type, entity_id, seq DESC);
-CREATE INDEX IF NOT EXISTS idx_audit_events_created ON audit_events(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_system_settings_cat ON system_settings(category);
-CREATE INDEX IF NOT EXISTS idx_mistake_obs_status_count ON mistake_observations(status, occurrence_count DESC, updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_dissent_target_status ON dissent_records(target_id, status, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_metrics_snapshots_period ON flywheel_metrics_snapshots(period_key DESC);
-
 -- ---------------- v4 Data Foundation: Unified Code Dictionary & Distill Queue ----------------
 CREATE TABLE IF NOT EXISTS sys_dict_items (
     dict_type TEXT NOT NULL,
@@ -430,14 +397,41 @@ CREATE TABLE IF NOT EXISTS distill_queue (
     updated_at TEXT NOT NULL,
     UNIQUE(session_key, revision, chunk_index)
 );
+"""
 
+SCHEMA_INDEXES_SQL = """
+-- Secondary query indexes
+CREATE INDEX IF NOT EXISTS idx_sessions_status_updated ON sessions(status, priority, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_client_project ON sessions(client, project);
+CREATE INDEX IF NOT EXISTS idx_rules_status_hits ON rules(status, hit_count DESC);
+CREATE INDEX IF NOT EXISTS idx_rules_root_cause ON rules(root_cause_key);
+CREATE INDEX IF NOT EXISTS idx_rules_supersedes ON rules(supersedes_rule_id);
+CREATE INDEX IF NOT EXISTS idx_preflight_client_created ON preflight_receipts(client, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_preflight_client_session ON preflight_receipts(client, session_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_outcomes_session_created ON outcomes(session_key, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_retro_status_session ON retro_queue(status, session_key);
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_started ON workflow_runs(started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_batch ON workflow_runs(batch_date DESC, batch_seq DESC);
+CREATE INDEX IF NOT EXISTS idx_decision_cards_state ON decision_cards(state, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_card_deliveries_status ON card_deliveries(status, channel);
+CREATE INDEX IF NOT EXISTS idx_audit_events_entity ON audit_events(entity_type, entity_id, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_created ON audit_events(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_event_type ON audit_events(event_type, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_system_settings_cat ON system_settings(category);
+CREATE INDEX IF NOT EXISTS idx_knowledge_freshness ON knowledge_card_metrics(freshness_state, valid_until);
+CREATE INDEX IF NOT EXISTS idx_mistake_obs_status_count ON mistake_observations(status, occurrence_count DESC, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_dissent_target_status ON dissent_records(target_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_metrics_snapshots_period ON flywheel_metrics_snapshots(period_key DESC);
 CREATE INDEX IF NOT EXISTS idx_sys_dict_type_enabled ON sys_dict_items(dict_type, enabled, sort_order ASC);
 CREATE INDEX IF NOT EXISTS idx_distill_queue_status_priority ON distill_queue(status, priority, enqueued_at ASC);
 CREATE INDEX IF NOT EXISTS idx_distill_queue_client_status ON distill_queue(client, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_distill_queue_session_rev ON distill_queue(session_key, revision DESC, chunk_index ASC);
 CREATE INDEX IF NOT EXISTS idx_distill_queue_run ON distill_queue(run_id);
-CREATE INDEX IF NOT EXISTS idx_audit_events_event_type ON audit_events(event_type, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_distill_queue_parent ON distill_queue(parent_session_key, status);
 """
+
+# Complete executable final-state DDL (tables + indexes, 1:1 with docs/schema.sql).
+SCHEMA_SQL = SCHEMA_TABLES_SQL + "\n" + SCHEMA_INDEXES_SQL
 
 KNOWLEDGE_FTS_COLUMNS = (
     "doc_path",

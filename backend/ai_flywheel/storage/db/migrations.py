@@ -15,7 +15,9 @@ from ai_flywheel.storage.db.asset_repo import (
 )
 from ai_flywheel.storage.db.schema import (
     KNOWLEDGE_FTS_COLUMNS,
+    SCHEMA_INDEXES_SQL,
     SCHEMA_SQL,
+    SCHEMA_TABLES_SQL,
     _KNOWLEDGE_FTS_SQL,
     to_shanghai_date,
 )
@@ -33,7 +35,10 @@ class MigrationsMixin:
         with self.connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA synchronous=NORMAL;")
-            conn.executescript(SCHEMA_SQL)
+            # Fresh DBs execute the complete final-state DDL in one shot. Preexisting DBs
+            # create missing tables first, run additive ALTER migrations, then assert indexes
+            # so indexes on newly added columns never fail against older table layouts.
+            conn.executescript(SCHEMA_TABLES_SQL if preexisting else SCHEMA_SQL)
             self._migrate_knowledge_fts(conn)
             # The PreToolUse retry counter lives in memory (`core/hooks.py`): a database
             # written before that still holds the table, and nothing reads it any more.
@@ -41,6 +46,10 @@ class MigrationsMixin:
             # Web policy overrides now live as local YAML files under `<data_dir>/policies/*.yaml`:
             # drop the retired SQLite table on databases written by older builds.
             conn.execute("DROP TABLE IF EXISTS policy_overrides")
+            # Legacy workflow mirror tables retired in Wave 2: authoritative run snapshots
+            # live in `workflow_runs.nodes_json` and `workflow_runs.planned_writes_json`.
+            conn.execute("DROP TABLE IF EXISTS workflow_nodes")
+            conn.execute("DROP TABLE IF EXISTS planned_writes")
             self._migrate_to_v2(conn, preexisting=preexisting)
             self._migrate_to_v3(conn, preexisting=preexisting)
             self._migrate_approval_recovery(conn)
@@ -63,10 +72,13 @@ class MigrationsMixin:
             self._ensure_queue_hierarchy_columns(conn)
             # Additive outcome attribution columns: must run even on preexisting v4 DBs.
             self._ensure_outcome_columns(conn)
-            # Repair legacy Skill failure counts inflated by partial/unverified outcomes.
-            self._reconcile_partial_skill_failures(conn)
-            # Reconcile observing mistakes whose root_cause_key already matches an active rule.
-            self._reconcile_ghost_observing_mistakes(conn)
+            # Ensure all final-state indexes exist once preexisting tables have all columns.
+            if preexisting:
+                conn.executescript(SCHEMA_INDEXES_SQL)
+            # One-shot startup repairs gated by schema_migrations (versions 5 & 6):
+            # preexisting DBs run each pass once; fresh DBs record the markers and skip scanning.
+            self._reconcile_partial_skill_failures(conn, preexisting=preexisting)
+            self._reconcile_ghost_observing_mistakes(conn, preexisting=preexisting)
             # The builtin dictionary is planted on every start, not only when the
             # migration first runs: a new builtin item reaches an existing database.
             self._seed_builtin_dicts(conn)
@@ -120,7 +132,7 @@ class MigrationsMixin:
             "CREATE INDEX IF NOT EXISTS idx_workflow_runs_batch ON workflow_runs(batch_date DESC, batch_seq DESC)"
         )
 
-        # Backfill existing workflow_runs rows into normalized child tables
+        # Backfill existing workflow_runs rows and `run_sessions` links
         rows = conn.execute("SELECT * FROM workflow_runs ORDER BY started_at ASC").fetchall()
         date_counts: dict[str, int] = {}
         for row in rows:
@@ -138,97 +150,18 @@ class MigrationsMixin:
                 """,
                 (bdate, seq, created, updated, run_id),
             )
-            # Backfill child tables if empty for this run
-            existing_nodes = conn.execute(
-                "SELECT COUNT(1) AS c FROM workflow_nodes WHERE run_id = ?", (run_id,)
-            ).fetchone()["c"]
-            if existing_nodes == 0:
-                try:
-                    nodes_data = json.loads(row["nodes_json"] or "[]")
-                    for idx, n in enumerate(nodes_data):
-                        conn.execute(
-                            """
-                            INSERT OR IGNORE INTO workflow_nodes (
-                                run_id, step_order, node_id, name, actor, status, duration_ms,
-                                summary, checks_json, artifacts_json, payload_json, receipt_hash,
-                                error, started_at, finished_at, created_at, updated_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                run_id,
-                                idx,
-                                n.get("node_id", f"P0{idx}"),
-                                n.get("name", ""),
-                                n.get("actor", ""),
-                                n.get("status", "PENDING"),
-                                n.get("duration_ms"),
-                                n.get("summary", ""),
-                                json.dumps(n.get("internal_checks", []), ensure_ascii=False),
-                                json.dumps(n.get("artifacts", []), ensure_ascii=False),
-                                json.dumps(n.get("payload", {}), ensure_ascii=False),
-                                n.get("receipt_hash"),
-                                n.get("error"),
-                                n.get("started_at"),
-                                n.get("finished_at"),
-                                created,
-                                updated,
-                            ),
-                        )
-                except Exception:
-                    pass
-                try:
-                    for sk in json.loads(row["admitted_sessions_json"] or "[]"):
-                        conn.execute(
-                            """
-                            INSERT OR IGNORE INTO run_sessions (
-                                run_id, session_key, admitted_chars, disposition, created_at, updated_at
-                            ) VALUES (?, ?, 0, 'admitted', ?, ?)
-                            """,
-                            (run_id, str(sk), created, updated),
-                        )
-                except Exception:
-                    pass
-                try:
-                    for w_idx, w in enumerate(json.loads(row["planned_writes_json"] or "[]")):
-                        wid = f"{run_id}:w{w_idx}"
-                        d_status = (
-                            "written"
-                            if row["status"] == "PASS" and w.get("approved", True)
-                            else "rejected"
-                            if row["status"] == "PARTIAL"
-                            else "pending"
-                        )
-                        conn.execute(
-                            """
-                            INSERT OR IGNORE INTO planned_writes (
-                                write_id, run_id, seq_no, target_kind, action, relative_path,
-                                title, summary, content_preview, payload_json, skill_route_json,
-                                requires_approval, approval_reason, decision_status, approved,
-                                version, created_at, updated_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-                            """,
-                            (
-                                wid,
-                                run_id,
-                                w_idx,
-                                w.get("target_kind", "knowledge_doc"),
-                                w.get("action", "create"),
-                                w.get("relative_path"),
-                                w.get("title", ""),
-                                w.get("summary", ""),
-                                w.get("content_preview", ""),
-                                json.dumps(w.get("rule_payload") or {}, ensure_ascii=False),
-                                json.dumps(w.get("skill_route") or {}, ensure_ascii=False),
-                                1 if w.get("requires_approval") else 0,
-                                w.get("approval_reason", ""),
-                                d_status,
-                                1 if w.get("approved", True) else 0,
-                                created,
-                                updated,
-                            ),
-                        )
-                except Exception:
-                    pass
+            try:
+                for sk in json.loads(row["admitted_sessions_json"] or "[]"):
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO run_sessions (
+                            run_id, session_key, admitted_chars, disposition, created_at, updated_at
+                        ) VALUES (?, ?, 0, 'admitted', ?, ?)
+                        """,
+                        (run_id, str(sk), created, updated),
+                    )
+            except Exception:
+                pass
 
         conn.execute(
             "INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (2, 'v2_normalized_audit_and_decisions', ?)",
@@ -312,12 +245,6 @@ class MigrationsMixin:
         self._ensure_column(conn, "sessions", "latest_turn_count", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column(conn, "sessions", "last_consumed_turn", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column(conn, "sessions", "last_consumed_hash", "TEXT NOT NULL DEFAULT ''")
-        # distill_queue gains parent-child session hierarchy columns and index.
-        self._ensure_column(conn, "distill_queue", "parent_session_key", "TEXT NOT NULL DEFAULT ''")
-        self._ensure_column(conn, "distill_queue", "is_subagent", "INTEGER NOT NULL DEFAULT 0")
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_distill_queue_parent ON distill_queue(parent_session_key, status)"
-        )
         # The one generic trail table gains structured state transitions.
         self._ensure_column(conn, "audit_events", "from_status", "TEXT NOT NULL DEFAULT ''")
         self._ensure_column(conn, "audit_events", "to_status", "TEXT NOT NULL DEFAULT ''")
@@ -361,8 +288,30 @@ class MigrationsMixin:
             conn, "outcomes", "used_knowledge_paths_json", "TEXT NOT NULL DEFAULT '[]'"
         )
 
-    def _reconcile_partial_skill_failures(self, conn: sqlite3.Connection) -> None:
-        """Idempotently repair legacy skill_assets rows inflated by partial/unverified outcomes.
+    def _reconcile_partial_skill_failures(
+        self, conn: sqlite3.Connection, *, preexisting: bool = True
+    ) -> None:
+        """One-shot repair (v5) for legacy skill_assets rows inflated by partial/unverified outcomes.
+
+        Gated by ``schema_migrations`` version 5 so preexisting databases scan ``outcomes``
+        at most once and fresh databases simply record the marker without scanning.
+        """
+        applied = conn.execute(
+            "SELECT version FROM schema_migrations WHERE version = 5"
+        ).fetchone()
+        if applied:
+            return
+        now = self._now_iso()
+        if preexisting:
+            self._run_reconcile_partial_skill_failures(conn, now)
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) "
+            "VALUES (5, 'v5_reconcile_partial_skill_failures', ?)",
+            (now,),
+        )
+
+    def _run_reconcile_partial_skill_failures(self, conn: sqlite3.Connection, now: str) -> None:
+        """Repair legacy skill_assets rows whose fail_count was inflated by partial outcomes.
 
         Recognises legacy rows purely by shape against immutable ``outcomes``:
         ``invoke_count`` and ``verified_pass_count`` match ``outcomes`` exactly, while
@@ -380,7 +329,6 @@ class MigrationsMixin:
             FROM skill_assets
             """
         ).fetchall()
-        now = self._now_iso()
         for row in rows:
             name = row["skill_name"]
             stats = agg.get(name)
@@ -515,13 +463,34 @@ class MigrationsMixin:
             """
         )
 
-    def _reconcile_ghost_observing_mistakes(self, conn: sqlite3.Connection) -> None:
+    def _reconcile_ghost_observing_mistakes(
+        self, conn: sqlite3.Connection, *, preexisting: bool = True
+    ) -> None:
+        """One-shot repair (v6) marking observing mistakes already covered by an active rule as promoted.
+
+        Gated by ``schema_migrations`` version 6 so preexisting databases scan
+        ``mistake_observations`` at most once and fresh databases simply record the marker.
+        """
+        applied = conn.execute(
+            "SELECT version FROM schema_migrations WHERE version = 6"
+        ).fetchone()
+        if applied:
+            return
+        now = self._now_iso()
+        if preexisting:
+            self._run_reconcile_ghost_observing_mistakes(conn, now)
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) "
+            "VALUES (6, 'v6_reconcile_ghost_observing_mistakes', ?)",
+            (now,),
+        )
+
+    def _run_reconcile_ghost_observing_mistakes(self, conn: sqlite3.Connection, now: str) -> None:
         """Mark observing mistakes whose root_cause_key already matches an active rule as promoted.
 
-        Idempotent data reconciliation (no DDL changes): repairs historical rows where a
-        rule was registered with the same ``root_cause_key`` without linking back to the
-        originating ``mistake_observations`` row, so they stop occupying observing slots
-        and re-entering ``eligible_promotions``.
+        Repairs historical rows where a rule was registered with the same
+        ``root_cause_key`` without linking back to the originating ``mistake_observations``
+        row, so they stop occupying observing slots and re-entering ``eligible_promotions``.
         """
         if "root_cause_key" not in self._table_columns(conn, "rules"):
             return
@@ -542,7 +511,6 @@ class MigrationsMixin:
         ).fetchall()
         if not rows:
             return
-        now = self._now_iso()
         seen: set[str] = set()
         for row in rows:
             obs_id = str(row["obs_id"])

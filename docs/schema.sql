@@ -158,28 +158,6 @@ CREATE TABLE IF NOT EXISTS workflow_lock (
     heartbeat_at TEXT
 );
 
-CREATE TABLE IF NOT EXISTS workflow_nodes (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_id TEXT NOT NULL REFERENCES workflow_runs(run_id) ON DELETE CASCADE,
-    step_order INTEGER NOT NULL DEFAULT 0,
-    node_id TEXT NOT NULL,
-    name TEXT NOT NULL DEFAULT '',
-    actor TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'PENDING',
-    duration_ms INTEGER,
-    summary TEXT NOT NULL DEFAULT '',
-    checks_json TEXT NOT NULL DEFAULT '[]',
-    artifacts_json TEXT NOT NULL DEFAULT '[]',
-    payload_json TEXT NOT NULL DEFAULT '{}',
-    receipt_hash TEXT,
-    error TEXT,
-    started_at TEXT,
-    finished_at TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    UNIQUE(run_id, node_id)
-);
-
 CREATE TABLE IF NOT EXISTS run_sessions (
     run_id TEXT NOT NULL REFERENCES workflow_runs(run_id) ON DELETE CASCADE,
     session_key TEXT NOT NULL,
@@ -188,29 +166,6 @@ CREATE TABLE IF NOT EXISTS run_sessions (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (run_id, session_key)
-);
-
-CREATE TABLE IF NOT EXISTS planned_writes (
-    write_id TEXT PRIMARY KEY,
-    run_id TEXT NOT NULL REFERENCES workflow_runs(run_id) ON DELETE CASCADE,
-    seq_no INTEGER NOT NULL DEFAULT 0,
-    target_kind TEXT NOT NULL,
-    action TEXT NOT NULL,
-    relative_path TEXT,
-    title TEXT NOT NULL,
-    summary TEXT NOT NULL DEFAULT '',
-    content_preview TEXT NOT NULL DEFAULT '',
-    payload_json TEXT NOT NULL DEFAULT '{}',
-    skill_route_json TEXT NOT NULL DEFAULT '{}',
-    requires_approval INTEGER NOT NULL DEFAULT 0,
-    approval_reason TEXT NOT NULL DEFAULT '',
-    decision_status TEXT NOT NULL DEFAULT 'pending',
-    approved INTEGER NOT NULL DEFAULT 1,
-    result_sha256 TEXT,
-    version INTEGER NOT NULL DEFAULT 1,
-    decided_at TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS decision_cards (
@@ -455,9 +410,6 @@ CREATE INDEX IF NOT EXISTS idx_outcomes_session_created ON outcomes(session_key,
 CREATE INDEX IF NOT EXISTS idx_retro_status_session ON retro_queue(status, session_key);
 CREATE INDEX IF NOT EXISTS idx_workflow_runs_started ON workflow_runs(started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_workflow_runs_batch ON workflow_runs(batch_date DESC, batch_seq DESC);
-CREATE INDEX IF NOT EXISTS idx_workflow_nodes_run ON workflow_nodes(run_id, step_order);
-CREATE INDEX IF NOT EXISTS idx_planned_writes_run ON planned_writes(run_id, seq_no);
-CREATE INDEX IF NOT EXISTS idx_planned_writes_status ON planned_writes(decision_status, target_kind);
 CREATE INDEX IF NOT EXISTS idx_decision_cards_state ON decision_cards(state, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_card_deliveries_status ON card_deliveries(status, channel);
 CREATE INDEX IF NOT EXISTS idx_audit_events_entity ON audit_events(entity_type, entity_id, seq DESC);

@@ -243,15 +243,12 @@ class RuleRepoMixin:
             ).fetchall()
         return [self._row_to_rule(r) for r in rows]
 
-    def increment_rule_hit(self, rule_id: str) -> None:
-        self.increment_rule_hits([rule_id])
-
     def increment_rule_hits(self, rule_ids: list[str]) -> str:
         """Count one hit for each of ``rule_ids`` in a single write transaction.
 
         Returns the timestamp written to ``last_hit_at`` / ``updated_at``, or ``""`` when
-        nothing was counted (an empty list). An unknown id updates no row, exactly as one
-        ``increment_rule_hit`` never did; a repeated id still counts once.
+        nothing was counted (an empty list). Unknown ids update no row, and repeated ids
+        still count once.
         """
         unique_ids = list(dict.fromkeys(rid for rid in rule_ids if rid))
         if not unique_ids:

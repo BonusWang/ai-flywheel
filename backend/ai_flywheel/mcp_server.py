@@ -33,9 +33,10 @@ def build_mcp_server(runtime: FlywheelRuntime) -> MCPServer:
             "Evidence-driven AI collaboration flywheel. "
             "Call flywheel_preflight_activate before non-trivial tasks to receive anti-laziness "
             "policies, collaboration preferences, and matched precedent rules; "
-            "call flywheel_register_session or flywheel_ingest_session to enqueue sessions for "
-            "background P00-P07 review; call flywheel_session_intent to declare "
-            "enqueue / hand_distilled / opt_out / withdraw for the current session; "
+            "call flywheel_register_session to register or refresh session metadata in sessions; "
+            "call flywheel_ingest_session or flywheel_session_intent(action='enqueue') to enqueue "
+            "sessions into distill_queue for background P00-P07 review; call flywheel_session_intent "
+            "to declare enqueue / hand_distilled / opt_out / withdraw for the current session; "
             "call flywheel_record_outcome with real evidence on major deliveries."
         ),
     )
@@ -51,7 +52,12 @@ def build_mcp_server(runtime: FlywheelRuntime) -> MCPServer:
         summary: str | None = None,
         tags: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Register an AI tool session (with optional local transcript path or summary) into the flywheel queue."""
+        """Register or refresh session metadata in ``sessions`` (with optional local transcript path or summary).
+
+        This updates the session profile only; it does not enqueue directly into
+        ``distill_queue`` (except manual portal submissions). Call ``flywheel_ingest_session``
+        or ``flywheel_session_intent(action="enqueue")`` to enqueue into ``distill_queue`` immediately.
+        """
         rec = runtime.register_session(
             RegisterSessionRequest(
                 client=client,
@@ -150,7 +156,10 @@ def build_mcp_server(runtime: FlywheelRuntime) -> MCPServer:
 
         Pass the ``session=<client>:<session_id>`` value injected by the
         UserPromptSubmit hook as ``session_key`` so the declaration lands on the
-        same session the hooks are tracking.
+        same session the hooks are tracking. To enqueue with structured client
+        evidence (``structured_brief``), use ``flywheel_ingest_session`` instead;
+        to register or refresh metadata in ``sessions`` without enqueueing, use
+        ``flywheel_register_session``.
         """
         return runtime.queue.handle_session_intent(
             action,
@@ -293,7 +302,7 @@ def build_mcp_server(runtime: FlywheelRuntime) -> MCPServer:
     @mcp.tool()
     def flywheel_status() -> dict[str, Any]:
         """Inspect current flywheel metrics, active rule distribution, open retro count, and latest P00-P07 run."""
-        return runtime.publication.get_overview(public_mode=False)
+        return runtime.publication.get_overview()
 
     @mcp.resource("flywheel://policies/active")
     def resource_active_policies() -> str:

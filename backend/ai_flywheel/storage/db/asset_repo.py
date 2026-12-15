@@ -459,6 +459,19 @@ class AssetRepoMixin:
                 (key, category, json.dumps(value, ensure_ascii=False), updated_by, now, now),
             )
 
+    def get_system_setting(self, key: str) -> dict[str, Any] | None:
+        """Fetch one ``system_settings`` row by primary key with decoded JSON ``value``."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM system_settings WHERE key = ?",
+                (key,),
+            ).fetchone()
+            if row is None:
+                return None
+            d = dict(row)
+            d["value"] = json.loads(d.pop("value_json", "null"))
+            return d
+
     def list_system_settings(self) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute("SELECT * FROM system_settings ORDER BY category, key").fetchall()

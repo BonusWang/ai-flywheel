@@ -2314,7 +2314,9 @@ def test_ghost_observing_mistake_is_reconciled_and_excluded_from_eligible_promot
     # Before DB restart, eligible_promotions already filters out ghost-rule-key.
     assert all(item["root_cause_key"] != "ghost-rule-key" for item in eligible_promotions(rt.db, []))
 
-    # Re-opening FlywheelDB triggers idempotent startup reconciliation.
+    # Simulate a pre-v6 database: re-opening FlywheelDB triggers the one-shot startup reconciliation.
+    with rt.db.connect() as conn:
+        conn.execute("DELETE FROM schema_migrations WHERE version = 6")
     reopened = FlywheelDB(rt.db.db_path)
     reconciled = reopened.get_mistake_observation_by_root_cause_key("ghost-rule-key")
     assert reconciled is not None

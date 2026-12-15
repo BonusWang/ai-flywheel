@@ -705,7 +705,7 @@ def test_startup_migration_repairs_legacy_partial_inflated_skill_failures_idempo
             )
         )
 
-    # Simulate legacy pre-fix inflated fail_count rows in skill_assets
+    # Simulate legacy pre-fix inflated fail_count rows in a pre-v5 database
     with rt.db.connect() as conn:
         conn.execute(
             "UPDATE skill_assets SET fail_count = 3, health_state = 'failing' WHERE skill_name = 'legacy-partial-skill'"
@@ -713,6 +713,7 @@ def test_startup_migration_repairs_legacy_partial_inflated_skill_failures_idempo
         conn.execute(
             "UPDATE skill_assets SET fail_count = 4, health_state = 'failing' WHERE skill_name = 'truly-failing-skill'"
         )
+        conn.execute("DELETE FROM schema_migrations WHERE version = 5")
 
     # Direct usage without backing outcomes must stay untouched by startup migration
     for _ in range(3):

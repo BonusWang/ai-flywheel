@@ -358,12 +358,12 @@ class FlywheelRuntime:
 
     @staticmethod
     def _without_redacted_secrets(patch: dict[str, Any]) -> dict[str, Any]:
-        """Drop empty or redacted secrets: the configured values must survive.
+        """Drop empty or ``[REDACTED]`` secrets so configured values survive form saves.
 
         The settings form sends the API key and the webhook signing secret back
-        as ``[REDACTED]`` (the config dump never contains the real values);
-        writing that over the real secret would lock the user out of their own
-        endpoint or break the webhook signature.
+        as an empty string or ``[REDACTED]`` (the config dump never contains the
+        real values); writing either over the real secret would lock the user out
+        of their own endpoint or break the webhook signature.
         """
         cleaned = copy.deepcopy(patch)
 
@@ -440,14 +440,6 @@ class FlywheelRuntime:
             setattr(self.cfg, field_name, getattr(updated, field_name))
         self._sync_feishu_from_config()
         self.automation.sync_from_config()
-        for section, values in patch.items():
-            if isinstance(values, dict):
-                for k, v in values.items():
-                    if k == "api" and isinstance(v, dict) and "api_key" in v:
-                        v = {ak: ("***" if ak == "api_key" else av) for ak, av in v.items()}
-                    if k == "webhook" and isinstance(v, dict) and "secret" in v:
-                        v = {wk: ("***" if wk == "secret" else wv) for wk, wv in v.items()}
-                    self.db.set_system_setting(f"{section}.{k}", section, v, updated_by="user")
         self.db.append_audit_event(
             entity_type="system_settings",
             entity_id="flywheel.yaml",

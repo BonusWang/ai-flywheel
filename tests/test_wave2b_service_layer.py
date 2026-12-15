@@ -142,7 +142,7 @@ def test_the_reconciliation_closes_the_card_of_a_cancelled_run(tmp_path: Path):
 
 
 def test_the_v2_backfill_survives_a_restart_on_an_older_database(tmp_path: Path):
-    """一个还没迁移过的旧库必须能被迁移：回填路径要读运行里的 JSON 快照。"""
+    """一个还没迁移过的旧库必须能被迁移：回填 `run_sessions` 并清理已退役的僵尸镜像表。"""
     from ai_flywheel.models import NodeExecution, NodeStatus, WorkflowRunRecord
     from ai_flywheel.storage.db import FlywheelDB
 
@@ -155,6 +155,7 @@ def test_the_v2_backfill_survives_a_restart_on_an_older_database(tmp_path: Path)
             phase="daily",
             runner_mode="dry_run",
             status=RunStatus.PASS,
+            admitted_sessions=["codex:legacy-01"],
             nodes=[
                 NodeExecution(
                     node_id="P00_PREPARE", name="准备", actor="cli", status=NodeStatus.PASS
@@ -162,19 +163,38 @@ def test_the_v2_backfill_survives_a_restart_on_an_older_database(tmp_path: Path)
             ],
         )
     )
-    # 抹掉 v2 迁移标记，模拟一个还没迁移过的旧库。
+    # 抹掉 v2 迁移标记与 run_sessions，并注入旧库遗留的 workflow_nodes / planned_writes 表。
     with db.connect() as conn:
         conn.execute("DELETE FROM schema_migrations WHERE version = 2")
+        conn.execute("DELETE FROM run_sessions WHERE run_id = ?", ("run-old",))
+        conn.executescript(
+            """
+            CREATE TABLE workflow_nodes (id INTEGER PRIMARY KEY, run_id TEXT);
+            CREATE TABLE planned_writes (write_id TEXT PRIMARY KEY, run_id TEXT);
+            INSERT INTO workflow_nodes (id, run_id) VALUES (1, 'run-old');
+            INSERT INTO planned_writes (write_id, run_id) VALUES ('run-old:w0', 'run-old');
+            """
+        )
     del db
 
     reopened = FlywheelDB(db_path)
     with reopened.connect() as conn:
         mig = conn.execute("SELECT version FROM schema_migrations WHERE version = 2").fetchone()
         assert mig is not None
-        nodes = conn.execute(
-            "SELECT COUNT(1) AS c FROM workflow_nodes WHERE run_id = ?", ("run-old",)
+        sessions = conn.execute(
+            "SELECT COUNT(1) AS c FROM run_sessions WHERE run_id = ?", ("run-old",)
         ).fetchone()["c"]
-        assert nodes == 1
+        assert sessions == 1
+        tables = {
+            r["name"]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+        assert "workflow_nodes" not in tables
+        assert "planned_writes" not in tables
+    restored = reopened.get_workflow_run("run-old")
+    assert restored is not None
+    assert len(restored.nodes) == 1
+    assert restored.nodes[0].node_id == "P00_PREPARE"
 
 
 # ---------------- W2.5 后台触发与批准 ----------------
