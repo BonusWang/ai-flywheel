@@ -497,7 +497,7 @@ def test_only_active_rules_are_listed_as_recent_rules(tmp_path: Path):
 # ---------------- W3.3 公开导出脱敏 ----------------
 
 
-def test_public_export_strips_local_paths_and_credentials(tmp_path: Path):
+def test_llms_txt_strips_local_paths_and_credentials(tmp_path: Path):
     rt = _runtime(tmp_path)
     run = WorkflowRunRecord(run_id="run-x", trigger="api", digest_markdown="token=sk-abcdefghijklmnop")
     run.planned_writes = [
@@ -509,7 +509,6 @@ def test_public_export_strips_local_paths_and_credentials(tmp_path: Path):
             relative_path="C:\\Users\\someone\\kb\\lessons\\card.md",
         )
     ]
-    run.nodes = []
     from ai_flywheel.models import NodeExecution
 
     run.nodes = [
@@ -523,63 +522,17 @@ def test_public_export_strips_local_paths_and_credentials(tmp_path: Path):
     ]
     rt.db.save_workflow_run(run)
 
-    # The public overview is the one exported view of a run that is left.
-    overview = rt.publication.get_overview(public_mode=True)
-    dumped = json.dumps(overview, ensure_ascii=False)
+    # `/llms.txt` is the only public summary left: it emits bundled brand + 4 aggregate counts only.
+    llms = rt.publication.build_llms_txt()
 
-    assert "someone" not in dumped
-    assert "private" not in dumped
-    assert "sk-abcdefghijklmnop" not in dumped
-
-    exported_run = overview["latest_run"]
-    assert exported_run["planned_writes"] == [
-        {"target_kind": "knowledge_doc", "action": "create", "requires_approval": False}
-    ]
-    assert "relative_path" not in exported_run["planned_writes"][0]
-    assert "artifacts" not in exported_run["nodes"][0]
-    assert "payload" not in exported_run["nodes"][0]
-    assert exported_run["nodes"][0]["artifact_count"] == 1
-
-
-def test_the_public_export_keeps_relative_paths_and_urls(tmp_path: Path):
-    """Public export uses strict structural whitelists: no free-text paths or payloads leak."""
-    rt = _runtime(tmp_path)
-    run = WorkflowRunRecord(run_id="run-x", trigger="api")
-    run.planned_writes = [
-        PlannedWrite(
-            target_kind="knowledge_doc",
-            action="create",
-            title="卡片",
-            summary="摘要",
-            relative_path="lessons/card.md",
-        )
-    ]
-    run.nodes = []
-    from ai_flywheel.models import NodeExecution
-
-    run.nodes = [
-        NodeExecution(
-            node_id="P06_REPORT",
-            name="生成日报",
-            actor="orchestrator",
-            artifacts=["lessons/card.md"],
-            payload={"source": "https://example.com/docs/card.md"},
-        )
-    ]
-    rt.db.save_workflow_run(run)
-
-    exported = rt.publication.get_overview(public_mode=True)["latest_run"]
-    assert exported["planned_writes"] == [
-        {"target_kind": "knowledge_doc", "action": "create", "requires_approval": False}
-    ]
-    assert exported["nodes"][0]["node_id"] == "P06_REPORT"
-    assert exported["nodes"][0]["artifact_count"] == 1
-    assert "relative_path" not in exported["planned_writes"][0]
-    assert "payload" not in exported["nodes"][0]
+    assert "someone" not in llms
+    assert "private" not in llms
+    assert "sk-abcdefghijklmnop" not in llms
+    assert "Workflow Runs: 1" in llms
 
 
 def test_the_private_view_keeps_the_full_paths(tmp_path: Path):
-    """Only the public export is sanitized; the local portal still shows everything."""
+    """The local overview keeps full local paths for the operator portal."""
     rt = _runtime(tmp_path)
     run = WorkflowRunRecord(run_id="run-x", trigger="api")
     run.planned_writes = [
@@ -593,7 +546,7 @@ def test_the_private_view_keeps_the_full_paths(tmp_path: Path):
     ]
     rt.db.save_workflow_run(run)
 
-    latest = rt.publication.get_overview(public_mode=False)["latest_run"]
+    latest = rt.publication.get_overview()["latest_run"]
     assert latest["planned_writes"][0]["relative_path"] == "C:\\Users\\someone\\kb\\lessons\\card.md"
 
 

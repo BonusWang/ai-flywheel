@@ -76,9 +76,9 @@ def test_three_tier_pure_file_merge_and_readonly_override_dir(tmp_path: Path):
         assert str(tmp_path) not in prefs["override_path"]
         assert "address_as: ExtMaintainer" in prefs["effective_yaml"]
 
-        # Edit effective_yaml (including unchanged read-only metadata) via PUT .../yaml
+        # Edit effective_yaml (including unchanged read-only metadata) via PUT /api/site/policies/{id}
         edited_yaml = prefs["effective_yaml"].replace("ExtMaintainer", "LocalYamlUser")
-        saved = client.put("/api/site/policies/user_preferences/yaml", json={"raw_yaml": edited_yaml})
+        saved = client.put("/api/site/policies/user_preferences", json={"raw_yaml": edited_yaml})
         assert saved.status_code == 200, saved.text
         updated = saved.json()["policy"]
         assert updated["address_as"] == "LocalYamlUser"
@@ -114,7 +114,7 @@ def test_three_tier_pure_file_merge_and_readonly_override_dir(tmp_path: Path):
     assert _snapshot_tree(override_dir) == before_override
 
 
-def test_put_policy_supports_raw_yaml_and_content_dict_variants(tmp_path: Path):
+def test_put_policy_accepts_raw_yaml_only_and_rejects_legacy_json_variants(tmp_path: Path):
     rt = _make_runtime(tmp_path)
     with TestClient(create_app(runtime=rt, process_role="cli")) as client:
         # Variant 1: PUT /api/site/policies/{id} with {"raw_yaml": "..."}
@@ -126,15 +126,19 @@ def test_put_policy_supports_raw_yaml_and_content_dict_variants(tmp_path: Path):
         assert r1.json()["policy"]["retry_breaker"]["alert_at_attempt"] == 6
         assert (tmp_path / "data" / "policies" / "hard_gates.yaml").is_file()
 
-        # Variant 2: PUT /api/site/policies/{id} with {"content": {...}}
+        # Retired JSON patch and {"content": {...}} payloads are rejected with 422
         r2 = client.put(
             "/api/site/policies/hard_gates",
             json={"content": {"retry_breaker": {"alert_at_attempt": 8}}},
         )
-        assert r2.status_code == 200, r2.text
-        assert r2.json()["policy"]["retry_breaker"]["alert_at_attempt"] == 8
+        assert r2.status_code == 422
+        r2_flat = client.put(
+            "/api/site/policies/hard_gates",
+            json={"retry_breaker": {"alert_at_attempt": 8}},
+        )
+        assert r2_flat.status_code == 422
 
-        # Variant 3: Setting value back to base via raw_yaml deletes the local override file
+        # Setting value back to base via raw_yaml deletes the local override file
         r3 = client.put(
             "/api/site/policies/hard_gates",
             json={"raw_yaml": "retry_breaker:\n  alert_at_attempt: 3\n"},
@@ -150,13 +154,17 @@ def test_put_policy_supports_raw_yaml_and_content_dict_variants(tmp_path: Path):
         )
         assert r4.status_code == 422
 
+        # Retired duplicate routes return 404/405
+        assert client.put("/api/site/policies/hard_gates/yaml", json={"raw_yaml": "enabled: false\n"}).status_code in {404, 405}
+        assert client.post("/api/site/policies/hard_gates/reset").status_code in {404, 405}
+
 
 def test_yaml_validation_schema_and_privacy_gate_reject_invalid_writes(tmp_path: Path):
     rt = _make_runtime(tmp_path)
     with TestClient(create_app(runtime=rt, process_role="cli")) as client:
         # 1. Invalid YAML syntax
         bad_syntax = client.put(
-            "/api/site/policies/user_preferences/yaml",
+            "/api/site/policies/user_preferences",
             json={"raw_yaml": "address_as: [unclosed\n"},
         )
         assert bad_syntax.status_code == 422
@@ -164,21 +172,21 @@ def test_yaml_validation_schema_and_privacy_gate_reject_invalid_writes(tmp_path:
 
         # 2. Duplicate YAML keys rejected
         dup_keys = client.put(
-            "/api/site/policies/user_preferences/yaml",
+            "/api/site/policies/user_preferences",
             json={"raw_yaml": "address_as: First\naddress_as: Second\n"},
         )
         assert dup_keys.status_code == 422
 
         # 3. Non-mapping YAML root rejected
         list_root = client.put(
-            "/api/site/policies/user_preferences/yaml",
+            "/api/site/policies/user_preferences",
             json={"raw_yaml": "- item1\n- item2\n"},
         )
         assert list_root.status_code == 422
 
         # 4. Modified read-only key rejected (even when editable keys are valid)
         ro_mod = client.put(
-            "/api/site/policies/hard_gates/yaml",
+            "/api/site/policies/hard_gates",
             json={"raw_yaml": "version: '9.9.9'\nretry_breaker:\n  alert_at_attempt: 5\n"},
         )
         assert ro_mod.status_code == 422
@@ -186,7 +194,7 @@ def test_yaml_validation_schema_and_privacy_gate_reject_invalid_writes(tmp_path:
 
         # 5. Unknown key rejected
         unknown_key = client.put(
-            "/api/site/policies/user_preferences/yaml",
+            "/api/site/policies/user_preferences",
             json={"raw_yaml": "unknown_extra_field: true\n"},
         )
         assert unknown_key.status_code == 422
@@ -194,21 +202,20 @@ def test_yaml_validation_schema_and_privacy_gate_reject_invalid_writes(tmp_path:
 
         # 6. Out-of-range typed value rejected
         bad_range = client.put(
-            "/api/site/policies/hard_gates/yaml",
+            "/api/site/policies/hard_gates",
             json={"raw_yaml": "retry_breaker:\n  alert_at_attempt: 99\n"},
         )
         assert bad_range.status_code == 422
         assert "2 到 10 之间的整数" in bad_range.json()["detail"]
 
-        # 7. Privacy gate blocks API keys, tokens in comments, and <private> tags (YAML & dict modes)
+        # 7. Privacy gate blocks API keys, tokens in comments, and <private> tags
         fake_key = "sk-" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9"
         fake_ghp = "ghp_" + "1234567890abcdefghij123456"
         for payload in (
             {"raw_yaml": f"expression_style:\n  - '使用 {fake_key} 调用接口'\n"},
             {"raw_yaml": f"# comment with {fake_ghp}\naddress_as: Dev\n"},
             {"raw_yaml": "expression_style:\n  - '<private>secret bio</private>'\n"},
-            {"expression_style": [f"不要把 {fake_key} 写入策略"]},
-            {"address_as": "<private>me</private>"},
+            {"raw_yaml": f"address_as: '<private>me</private>'\n"},
         ):
             resp = client.put("/api/site/policies/user_preferences", json=payload)
             assert resp.status_code == 422, (payload, resp.text)
@@ -219,6 +226,123 @@ def test_yaml_validation_schema_and_privacy_gate_reject_invalid_writes(tmp_path:
     assert rt.db.list_audit_events(entity_type="policy") == []
 
 
+def test_preview_policy_yaml_endpoint_validates_renders_and_is_strictly_readonly(tmp_path: Path):
+    override_dir = _seed_external_override(tmp_path)
+    before_override = _snapshot_tree(override_dir)
+    rt = _make_runtime(tmp_path, override_dir=override_dir)
+
+    with TestClient(create_app(runtime=rt, process_role="cli")) as client:
+        # 1. Valid sparse override merges onto lower layers and renders real card text
+        ok_prefs = client.post(
+            "/api/site/policies/user_preferences/preview",
+            json={
+                "raw_yaml": (
+                    "address_as: PreviewLead\n"
+                    "expression_style:\n"
+                    "  - |\n"
+                    "    先给结论\n"
+                    "    再附证据\n"
+                    "non_negotiables:\n"
+                    "  - >\n"
+                    "    改动前先核对\n"
+                    "    边界与授权\n"
+                )
+            },
+        )
+        assert ok_prefs.status_code == 200
+        body = ok_prefs.json()
+        assert body["ok"] is True
+        assert body["issues"] == []
+        assert body["has_override"] is True
+        assert body["override_fields"] == ["address_as", "expression_style", "non_negotiables"]
+        assert "称呼：PreviewLead" in body["preview_text"]
+        assert "先给结论\n再附证据" in body["preview_text"]
+        assert "改动前先核对 边界与授权" in body["preview_text"]
+        assert "address_as: PreviewLead" in body["effective_yaml"]
+
+        # 2. Anti-laziness preview renders both execution and baseline modes
+        ok_anti = client.post(
+            "/api/site/policies/anti_laziness/preview",
+            json={"raw_yaml": "execution:\n  rules:\n    - 预览态执行规则\n"},
+        )
+        assert ok_anti.status_code == 200
+        anti_body = ok_anti.json()
+        assert anti_body["ok"] is True
+        assert "预览态执行规则" in anti_body["preview_text"]
+        assert "预览态执行规则" in anti_body["preview_modes"]["execution"]
+        assert "预览态执行规则" not in anti_body["preview_modes"]["baseline"]
+
+        # 3. Hard-gates preview summarizes the merged settings
+        ok_gates = client.post(
+            "/api/site/policies/hard_gates/preview",
+            json={"raw_yaml": "retry_breaker:\n  alert_at_attempt: 7\n"},
+        )
+        assert ok_gates.status_code == 200
+        gates_body = ok_gates.json()
+        assert gates_body["ok"] is True
+        assert "第 7 次相同失败起提醒" in gates_body["preview_text"]
+        assert gates_body["override_fields"] == ["retry_breaker.alert_at_attempt"]
+
+        # 4. Duplicate YAML keys rejected
+        dup = client.post(
+            "/api/site/policies/user_preferences/preview",
+            json={"raw_yaml": "address_as: One\naddress_as: Two\n"},
+        )
+        assert dup.status_code == 200
+        assert dup.json()["ok"] is False
+        assert any("duplicate key" in issue for issue in dup.json()["issues"])
+        assert dup.json()["preview_text"] == ""
+
+        # 5. Privacy leak rejected (both API key and <private> tag)
+        fake_key = "sk-" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9"
+        for raw_yaml in (
+            f"expression_style:\n  - '携带 {fake_key} 测试'\n",
+            "address_as: '<private>secret</private>'\n",
+        ):
+            leak = client.post("/api/site/policies/user_preferences/preview", json={"raw_yaml": raw_yaml})
+            assert leak.status_code == 200
+            leak_body = leak.json()
+            assert leak_body["ok"] is False
+            assert any("隐私门禁" in issue for issue in leak_body["issues"])
+            assert leak_body["preview_text"] == ""
+            assert leak_body["effective_yaml"] == ""
+
+        # 6. Unknown policy & read-only / unknown field rejected cleanly
+        unk_pol = client.post("/api/site/policies/no_such/preview", json={"raw_yaml": "enabled: true\n"})
+        assert unk_pol.status_code == 200 and unk_pol.json()["ok"] is False
+
+        multi_err = client.post(
+            "/api/site/policies/hard_gates/preview",
+            json={"raw_yaml": "version: '9.9.9'\nunknown_key: 1\nretry_breaker:\n  alert_at_attempt: 99\n"},
+        )
+        assert multi_err.status_code == 200
+        assert multi_err.json()["ok"] is False
+        assert len(multi_err.json()["issues"]) == 3
+
+        # 7. Strictly read-only guarantee: zero files created, zero audit events, base unchanged
+        assert not (tmp_path / "data" / "policies").exists()
+        assert rt.db.list_audit_events(entity_type="policy") == []
+        assert rt.policies.get_policy("user_preferences")["address_as"] == "ExtMaintainer"
+        assert _snapshot_tree(override_dir) == before_override
+
+
+def test_growth_metrics_route_forwards_configured_stale_skill_days(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    rt = _make_runtime(tmp_path)
+    rt.cfg.governance.stale_skill_days = 45
+    captured: list[int] = []
+    real_fn = rt.db.compute_live_growth_metrics
+
+    def _spy(*args, **kwargs):
+        captured.append(kwargs.get("stale_skill_days"))
+        return real_fn(*args, **kwargs)
+
+    monkeypatch.setattr(rt.db, "compute_live_growth_metrics", _spy)
+    with TestClient(create_app(runtime=rt, process_role="cli")) as client:
+        resp = client.get("/api/site/growth-metrics")
+        assert resp.status_code == 200
+    assert captured == [45]
+
+
 def test_refuses_writing_when_data_dir_points_inside_override_dir(tmp_path: Path):
     override_dir = _seed_external_override(tmp_path)
     shutil.copytree(PROFILE_DIR, tmp_path / "profile")
@@ -227,7 +351,7 @@ def test_refuses_writing_when_data_dir_points_inside_override_dir(tmp_path: Path
     cfg.server.data_dir = str(override_dir / "nested-data")
     rt = FlywheelRuntime(cfg)
     with pytest.raises(ValueError, match="profile.override_dir"):
-        rt.policies.update_policy("user_preferences", {"address_as": "ShouldFail"})
+        rt.policies.update_policy_yaml("user_preferences", "address_as: ShouldFail\n")
 
 
 def test_legacy_sqlite_policy_overrides_table_is_dropped_on_startup(tmp_path: Path):

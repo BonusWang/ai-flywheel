@@ -5,7 +5,7 @@
 1. 审批通道契约：飞书通道结构性满足 `ApprovalChannel`，不完整实现不满足；
 2. 规范导入：通道实现唯一位于 `plugins.feishu.*`，历史 `core.feishu_*` 兼容壳已删除；
 3. 忙碌错误：`ApprovalLockBusy` 属于契约级 `ApprovalBusyError`；
-4. 路由表：64 条应用路由逐条一致，HTTP 语义不变。
+4. 路由表：66 条应用路由逐条一致，HTTP 语义不变。
 """
 from __future__ import annotations
 
@@ -42,19 +42,16 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/health"),
     ("GET", "/llms.txt"),
     ("GET", "/api/events"),
-    ("GET", "/api/v1/overview"),
     ("POST", "/api/hooks/{client}"),
     ("GET", "/api/site/overview"),
     ("GET", "/api/site/about"),
     ("GET", "/api/site/connect"),
     ("PUT", "/api/site/config"),
     ("POST", "/api/site/seed"),
-    ("GET", "/api/site/settings"),
     ("GET", "/api/site/policies"),
+    ("POST", "/api/site/policies/{policy_id}/preview"),
     ("PUT", "/api/site/policies/{policy_id}"),
-    ("PUT", "/api/site/policies/{policy_id}/yaml"),
     ("DELETE", "/api/site/policies/{policy_id}"),
-    ("POST", "/api/site/policies/{policy_id}/reset"),
     ("GET", "/api/site/dicts"),
     ("POST", "/api/site/preflight"),
     ("POST", "/api/site/outcomes"),
@@ -82,7 +79,6 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/api/site/signals"),
     ("POST", "/api/site/retro/bulk-status"),
     ("POST", "/api/site/retro/promote"),
-    ("POST", "/api/site/retro/{retro_id}/status"),
     ("GET", "/api/site/knowledge"),
     ("GET", "/api/site/knowledge/doc"),
     ("POST", "/api/site/knowledge/freshness"),
@@ -221,7 +217,7 @@ def test_every_application_route_survives_the_split(tmp_path: Path):
     app = create_app(runtime=_runtime(tmp_path), process_role="cli")
     registered = _registered_routes(app)
     assert registered == set(EXPECTED_ROUTES)
-    assert len(EXPECTED_ROUTES) == 70
+    assert len(EXPECTED_ROUTES) == 66
 
 
 def test_mcp_stays_mounted_and_the_spa_catch_all_stays_last(tmp_path: Path):

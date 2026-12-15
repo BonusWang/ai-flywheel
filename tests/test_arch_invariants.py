@@ -1412,12 +1412,45 @@ def test_frontend_has_no_catch_any_or_as_any():
     assert cast_offenders == [], f"`as any` cast found in frontend/src: {cast_offenders}"
 
 
-def test_retry_alert_threshold_range_matches_between_backend_and_frontend():
-    """重试提醒阈值的后端白名单边界与前端步进器范围必须完全一致（[2, 10]）。"""
+def test_client_yaml_clones_stay_deleted_and_server_preview_agrees_with_policy_engine(tmp_path: Path):
+    """前端不再维护客户端 YAML 解析/预览克隆，策略预览统一由后端 PolicyEngine 裁决。"""
     from ai_flywheel.core.policies import ALERT_ATTEMPT_RANGE
 
-    model_ts = (FRONTEND_SRC / "components" / "rules" / "policyYamlModel.ts").read_text(encoding="utf-8")
-    m = re.search(r"ALERT_ATTEMPT_RANGE\s*:\s*Readonly<\[number,\s*number\]>\s*=\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]", model_ts)
-    assert m is not None, "ALERT_ATTEMPT_RANGE not found in policyYamlModel.ts"
-    fe_min, fe_max = int(m.group(1)), int(m.group(2))
-    assert (fe_min, fe_max) == ALERT_ATTEMPT_RANGE == (2, 10)
+    deleted_clones = (
+        FRONTEND_SRC / "lib" / "yamlLite.ts",
+        FRONTEND_SRC / "lib" / "policyPreview.ts",
+        FRONTEND_SRC / "components" / "rules" / "policyYamlModel.ts",
+    )
+    surviving = [p.relative_to(REPO_ROOT).as_posix() for p in deleted_clones if p.exists()]
+    assert surviving == [], f"Deleted client-side YAML/preview clone reappeared: {surviving}"
+
+    clone_import_re = re.compile(r"\b(?:yamlLite|policyPreview|policyYamlModel)\b")
+    importers: list[str] = []
+    for path in sorted(FRONTEND_SRC.rglob("*.ts*")):
+        if clone_import_re.search(path.read_text(encoding="utf-8")):
+            importers.append(path.relative_to(FRONTEND_SRC).as_posix())
+    assert importers == [], f"Frontend still references retired YAML/preview clones: {importers}"
+
+    assert ALERT_ATTEMPT_RANGE == (2, 10)
+    rt = _runtime(tmp_path)
+    with TestClient(create_app(runtime=rt, process_role="cli")) as client:
+        for policy_id, sample_yaml in (
+            ("anti_laziness", "baseline:\n  rules:\n    - 先核对权威源\n"),
+            ("user_preferences", "address_as: PreviewUser\n"),
+            ("hard_gates", "retry_breaker:\n  alert_at_attempt: 10\n"),
+        ):
+            expected = rt.policies.preview_policy_yaml(policy_id, sample_yaml)
+            resp = client.post(f"/api/site/policies/{policy_id}/preview", json={"raw_yaml": sample_yaml})
+            assert resp.status_code == 200
+            assert resp.json() == expected
+            assert resp.json()["ok"] is True
+
+        # Boundary guard: alert_at_attempt outside [2, 10] is rejected identically by engine and route.
+        for bad_val in (1, 11):
+            bad_yaml = f"retry_breaker:\n  alert_at_attempt: {bad_val}\n"
+            expected = rt.policies.preview_policy_yaml("hard_gates", bad_yaml)
+            resp = client.post("/api/site/policies/hard_gates/preview", json={"raw_yaml": bad_yaml})
+            assert resp.status_code == 200
+            assert resp.json() == expected
+            assert resp.json()["ok"] is False
+            assert any("2 到 10 之间的整数" in issue for issue in resp.json()["issues"])

@@ -58,7 +58,7 @@ def test_policy_decoupling_and_three_tier_override(tmp_path: Path):
     assert prefs["_source"] == "profile_override"
 
     # UI edit overrides Home Repo override, and reset restores Home Repo override
-    rt.policies.update_policy("user_preferences", {"address_as": "Maintainer-Custom"})
+    rt.policies.update_policy_yaml("user_preferences", "address_as: Maintainer-Custom\n")
     assert rt.policies.get_policy("user_preferences")["address_as"] == "Maintainer-Custom"
     rt.policies.reset_policy("user_preferences")
     assert rt.policies.get_policy("user_preferences")["address_as"] == "Maintainer"

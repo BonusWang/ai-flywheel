@@ -527,16 +527,16 @@ export const AboutPage: React.FC<Props> = ({ onNavigate, refreshToken }) => {
       {/* 4. Boundary Notice Well & Minimal Footer */}
       <p className="mt-14 well rounded-[var(--radius-card)] px-5 py-4 text-[13px] leading-[1.85] text-ink-3">
         <strong className="font-semibold text-ink">{brand.name}</strong>{' '}
-        是面向多 AI 编码工具的本地优先「治理与进化控制面」：以执行纪律与实证门禁、抗熵增进化引擎和受控审批流水线守住交付质量与资产新鲜度。工程上采用「外层接入与模型路由 × 公共动态飞轮引擎 × 私有个人配置层 × 长期知识库」3+1 分层解耦架构：本引擎只承载通用方法论、先例路由、回执验真与 P00–P07 审批工作流，私有偏好与个人知识库通过外部目录挂载并默认开启审批写门禁；公开导出接口（
+        是面向多 AI 编码工具的本地优先「治理与进化控制面」：以执行纪律与实证门禁、抗熵增进化引擎和受控审批流水线守住交付质量与资产新鲜度。工程上采用「外层接入与模型路由 × 公共动态飞轮引擎 × 私有个人配置层 × 长期知识库」3+1 分层解耦架构：本引擎只承载通用方法论、先例路由、回执验真与 P00–P07 审批工作流，私有偏好与个人知识库通过外部目录挂载并默认开启审批写门禁；机器可读摘要（
         <a
-          href="/api/v1/overview"
+          href="/llms.txt"
           target="_blank"
           rel="noreferrer"
           className="mono text-accent hover:underline"
         >
-          /api/v1/overview
+          /llms.txt
         </a>
-        ）自动脱敏本地路径。
+        ）仅暴露内置品牌与四项汇总计数，不泄露本地路径与私有文本。
       </p>
 
       <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5 text-[12.5px] text-ink-4">
@@ -549,9 +549,6 @@ export const AboutPage: React.FC<Props> = ({ onNavigate, refreshToken }) => {
           </a>
           <a href="/api/site/about" target="_blank" rel="noreferrer" className="transition-colors hover:text-accent">
             About JSON
-          </a>
-          <a href="/api/v1/overview" target="_blank" rel="noreferrer" className="transition-colors hover:text-accent">
-            API v1
           </a>
         </nav>
       </footer>

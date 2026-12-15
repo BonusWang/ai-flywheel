@@ -210,7 +210,7 @@ def test_policy_engine_caches_yaml_until_file_changes_and_invalidates_ui_overrid
     assert parse_calls == first_count + 1
 
     # UI overrides invalidate immediately on update/reset
-    updated = rt.policies.update_policy("hard_gates", {"retry_breaker": {"alert_at_attempt": 5}})
+    updated = rt.policies.update_policy_yaml("hard_gates", "retry_breaker:\n  alert_at_attempt: 5\n")
     assert updated["retry_breaker"]["alert_at_attempt"] == 5
     assert rt.policies.get_hard_gates()["retry_breaker"]["alert_at_attempt"] == 5
     rt.policies.reset_policy("hard_gates")

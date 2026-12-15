@@ -20,7 +20,7 @@ import type {
   OutcomeRecord,
   OverviewResponse,
   PolicyItem,
-  PolicyPatch,
+  PolicyPreviewResponse,
   PolicySet,
   PreflightResponse,
   QueueAction,
@@ -95,7 +95,6 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   overview: () => req<OverviewResponse>('/api/site/overview'),
   about: () => req<AboutPayload>('/api/site/about'),
-  seed: () => req<Record<string, number>>('/api/site/seed', { method: 'POST' }),
   preflight: (body: { task: string; project?: string; client?: string }) =>
     req<PreflightResponse>('/api/site/preflight', {
       method: 'POST',
@@ -336,11 +335,6 @@ export const api = {
     }),
 
   listRetro: () => req<{ items: RetroItem[]; total?: number }>('/api/site/retro'),
-  updateRetroStatus: (retroId: string, status: RetroItem['status']) =>
-    req<{ item: RetroItem }>(`/api/site/retro/${retroId}/status`, {
-      method: 'POST',
-      body: JSON.stringify({ status }),
-    }),
   bulkUpdateRetro: (retroIds: string[], status: RetroItem['status']) =>
     req<{ updated: number }>('/api/site/retro/bulk-status', {
       method: 'POST',
@@ -356,6 +350,13 @@ export const api = {
     ),
 
   listPolicies: () => req<{ policies: PolicySet }>('/api/site/policies'),
+  /** Read-only server-side YAML validation & injected-text preview. */
+  previewPolicyYaml: (policyId: string, rawYaml: string, signal?: AbortSignal) =>
+    req<PolicyPreviewResponse>(`/api/site/policies/${policyId}/preview`, {
+      method: 'POST',
+      body: JSON.stringify({ raw_yaml: rawYaml }),
+      signal,
+    }),
   /**
    * Replace the local override of one policy with a YAML document — a sparse override or an
    * edited effective document. The server parses, validates and privacy-checks it before it
@@ -364,7 +365,7 @@ export const api = {
   savePolicyYaml: (policyId: string, rawYaml: string) =>
     req<{ status: string; policy: PolicyItem }>(`/api/site/policies/${policyId}`, {
       method: 'PUT',
-      body: JSON.stringify({ raw_yaml: rawYaml } satisfies PolicyPatch),
+      body: JSON.stringify({ raw_yaml: rawYaml }),
     }),
   /** Delete the local override file; the policy falls back to the YAML layers below. */
   resetPolicy: (policyId: string) =>

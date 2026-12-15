@@ -260,3 +260,27 @@ def test_cjk_skill_triggers_negative_stripping_and_english_noise_guard(tmp_path:
         mode="execution",
     )
     assert "doc-authoring" not in [s["name"] for s in doc_noise]
+
+
+def test_tiered_fast_and_deep_fields_editable_and_previewable_via_yaml(tmp_path: Path) -> None:
+    rt = _tiered_runtime(tmp_path)
+    draft_yaml = (
+        "fast:\n"
+        "  rules:\n"
+        "    - 轻量规则覆盖\n"
+        "deep:\n"
+        "  trigger_keywords:\n"
+        "    - 架构大改\n"
+        "  rules:\n"
+        "    - 深审规则覆盖\n"
+    )
+    preview = rt.policies.preview_policy_yaml("anti_laziness", draft_yaml)
+    assert preview["ok"] is True
+    assert preview["override_fields"] == ["deep.rules", "deep.trigger_keywords", "fast.rules"]
+    assert "轻量规则覆盖" in preview["preview_modes"]["fast"]
+    assert "深审规则覆盖" in preview["preview_modes"]["deep"]
+
+    rt.policies.update_policy_yaml("anti_laziness", draft_yaml)
+    assert rt.policies.determine_anti_laziness_mode("这次要做架构大改") == "deep"
+    assert "轻量规则覆盖" in rt.policies.render_anti_laziness_card("fast")
+    assert "深审规则覆盖" in rt.policies.render_anti_laziness_card("deep")

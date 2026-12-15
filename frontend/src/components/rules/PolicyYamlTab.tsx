@@ -3,29 +3,22 @@ import { RotateCcw, Save } from 'lucide-react'
 import { api } from '../../api'
 import { errorMessage, requestFailureMessage } from '../../lib/errors'
 import { POLICY_SOURCE_LABELS } from '../../lib/labels'
-import { draftDocument, policyPreview, type AntiLazinessMode, type PolicyPreview } from '../../lib/policyPreview'
-import { parseYamlLite, type YamlMapping } from '../../lib/yamlLite'
-import type { PolicyItem, PolicySet } from '../../types'
+import type { PolicyId, PolicyItem, PolicyPreviewResponse, PolicySet } from '../../types'
 import { PillTabs } from '../PageLayout'
 import { ConfirmButton } from '../ui/ConfirmButton'
 import { useToast } from '../ui/Toast'
-import { PolicyPreviewPane } from './PolicyPreviewPane'
-import {
-  EDITABLE_FIELDS,
-  POLICY_IDS,
-  refusalLine,
-  validatePolicyDraft,
-  type PolicyId,
-} from './policyYamlModel'
+import { PolicyPreviewPane, type AntiLazinessMode } from './PolicyPreviewPane'
 import { YamlEditor, type LineMark, type YamlEditorHandle } from './YamlEditor'
 
+const POLICY_IDS: readonly PolicyId[] = ['anti_laziness', 'user_preferences', 'hard_gates']
+const TAB_ORDER: readonly PolicyId[] = ['anti_laziness', 'hard_gates', 'user_preferences']
 const POLICY_NAMES: Record<PolicyId, string> = {
   anti_laziness: '反偷懒',
   hard_gates: '硬门禁',
   user_preferences: '协作偏好',
 }
-const TAB_ORDER: readonly PolicyId[] = ['anti_laziness', 'hard_gates', 'user_preferences']
 const ISSUE_LIST_ID = 'policy-yaml-issues'
+const PREVIEW_DEBOUNCE_MS = 200
 const SOURCE_CLASS: Record<string, string> = {
   default: 'text-ink-3 border-line',
   profile_override: 'text-amber-ink border-amber/40',
@@ -39,28 +32,46 @@ interface Text {
   draft: string
 }
 
-/** What the right column shows: the rendered text, and the leaves it could not look up. */
-export type PolicyDraftPreview = PolicyPreview & { fallbackPaths: string[] }
-
 /** A draft with unsaved changes, kept across mounts so that leaving the page does not lose it. */
 const unsaved: Partial<Record<PolicyId, Text>> = {}
 
-const isMapping = (value: unknown): value is YamlMapping =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
 const initialText = (item: PolicyItem | undefined): string =>
   item ? item.override_yaml || item.effective_yaml : ''
-const mappingOf = (text: string): YamlMapping | null => {
-  const parsed = parseYamlLite(text)
-  return parsed.ok && isMapping(parsed.data) ? parsed.data : null
+
+/**
+ * Best-effort 1-based line lookup for a backend validation/syntax message:
+ * checks explicit `第 N 行` marks first, then scans the draft for the named leaf YAML key.
+ */
+function locateIssueLine(message: string, draft: string): number | undefined {
+  const position = message.match(/第\s*(\d+)\s*行/)
+  if (position) return Number(position[1])
+  const named = message.match(/[A-Za-z_]\w*(?:\.\w+)+/)?.[0] ?? ''
+  if (!named) return undefined
+  const parts = named.split('.')
+  const candidates = parts.slice(1).reverse()
+  const lines = draft.split('\n')
+  for (const key of candidates) {
+    const pattern = new RegExp(`^\\s*${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:`)
+    const idx = lines.findIndex((line) => pattern.test(line))
+    if (idx !== -1) return idx + 1
+  }
+  return undefined
 }
+
+const isAbortError = (err: unknown): boolean =>
+  err instanceof DOMException
+    ? err.name === 'AbortError'
+    : typeof err === 'object' &&
+      err !== null &&
+      'name' in err &&
+      (err as { name?: unknown }).name === 'AbortError'
 
 /**
  * The single-layer YAML editor for the three policies.
  *
  * The left column is the local override file when one exists and the effective document
- * otherwise; the right column is the text the engine will inject, rendered in the console by
- * the same rules while the draft is typed. The server is the only judge of a save: what it
- * refuses comes back naming a field, and that line is marked in the editor.
+ * otherwise; the right column is the real text the engine will inject, validated and rendered
+ * server-side via debounced `POST /api/site/policies/{policy_id}/preview`.
  */
 export const PolicyYamlTab: React.FC<{
   policies: PolicySet | null
@@ -73,12 +84,20 @@ export const PolicyYamlTab: React.FC<{
 }> = ({ policies, error, overrideCount = 0, onRetry, onPolicySaved }) => {
   const toast = useToast()
   const editorRef = useRef<YamlEditorHandle | null>(null)
+  const requestSeqRef = useRef(0)
   const [policyId, setPolicyId] = useState<PolicyId>('anti_laziness')
   const [mode, setMode] = useState<AntiLazinessMode>('execution')
   const [texts, setTexts] = useState<Partial<Record<PolicyId, Text>>>({})
   const [busy, setBusy] = useState(false)
   /** The last refusal, kept with the text it was about so that it is not shown over a newer draft. */
   const [refusal, setRefusal] = useState<{ message: string; draft: string } | null>(null)
+  const [previewState, setPreviewState] = useState<{
+    policyId: PolicyId
+    draft: string
+    data: PolicyPreviewResponse | null
+    error: string | null
+  } | null>(null)
+  const [previewLoading, setPreviewLoading] = useState(false)
 
   // Take the server's text for every policy without unsaved changes; a draft with changes is never replaced.
   useEffect(() => {
@@ -89,16 +108,18 @@ export const PolicyYamlTab: React.FC<{
         const initial = initialText(policies[id])
         const kept = prev[id] ?? unsaved[id]
         next[id] =
-          !kept || kept.draft === kept.loaded ? { loaded: initial, draft: initial } : { loaded: initial, draft: kept.draft }
+          !kept || kept.draft === kept.loaded
+            ? { loaded: initial, draft: initial }
+            : { loaded: initial, draft: kept.draft }
       }
-      const same = POLICY_IDS.every((id) => prev[id]?.draft === next[id]?.draft && prev[id]?.loaded === next[id]?.loaded)
+      const same = POLICY_IDS.every(
+        (id) => prev[id]?.draft === next[id]?.draft && prev[id]?.loaded === next[id]?.loaded
+      )
       return same ? prev : next
     })
   }, [policies])
 
   const item = policies?.[policyId]
-  const effectiveYaml = item?.effective_yaml ?? ''
-  const overrideYaml = item?.override_yaml ?? ''
   const text = texts[policyId] ?? { loaded: initialText(item), draft: initialText(item) }
   const { loaded, draft } = text
   const dirty = draft !== loaded
@@ -107,13 +128,42 @@ export const PolicyYamlTab: React.FC<{
     return id !== policyId && other !== undefined && other.draft !== other.loaded
   })
 
-  const parsed = useMemo(() => parseYamlLite(draft), [draft])
-  const original = useMemo(() => mappingOf(effectiveYaml), [effectiveYaml])
-  const stored = useMemo(() => mappingOf(overrideYaml), [overrideYaml])
-  const issues = useMemo(
-    () => (parsed.ok ? validatePolicyDraft(policyId, parsed.data, original) : []),
-    [parsed, policyId, original]
-  )
+  // Debounced server-side YAML validation and preview with AbortController + sequence guard.
+  useEffect(() => {
+    if (!item) return
+    const currentPolicy = policyId
+    const currentDraft = draft
+    const controller = new AbortController()
+    const seq = ++requestSeqRef.current
+    setPreviewLoading(true)
+
+    const timer = window.setTimeout(() => {
+      api
+        .previewPolicyYaml(currentPolicy, currentDraft, controller.signal)
+        .then((data) => {
+          if (controller.signal.aborted || seq !== requestSeqRef.current) return
+          setPreviewState({ policyId: currentPolicy, draft: currentDraft, data, error: null })
+          setPreviewLoading(false)
+        })
+        .catch((err: unknown) => {
+          if (controller.signal.aborted || isAbortError(err) || seq !== requestSeqRef.current) {
+            return
+          }
+          setPreviewState({
+            policyId: currentPolicy,
+            draft: currentDraft,
+            data: null,
+            error: requestFailureMessage(err, '无法连接后端预览接口'),
+          })
+          setPreviewLoading(false)
+        })
+    }, PREVIEW_DEBOUNCE_MS)
+
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [policyId, draft, item])
 
   const edit = (next: string) => {
     setTexts((prev) => ({ ...prev, [policyId]: { loaded, draft: next } }))
@@ -121,37 +171,30 @@ export const PolicyYamlTab: React.FC<{
     else unsaved[policyId] = { loaded, draft: next }
   }
 
+  const activePreview =
+    previewState && previewState.policyId === policyId ? previewState.data : null
+  const previewError =
+    previewState && previewState.policyId === policyId ? previewState.error : null
+  const currentIssues =
+    previewState && previewState.policyId === policyId && previewState.draft === draft && previewState.data
+      ? previewState.data.issues
+      : []
+
   const refusalShown = refusal && refusal.draft === draft ? refusal : null
-  const problemCount = (parsed.ok ? 0 : 1) + issues.length + (refusalShown ? 1 : 0)
+  const problemCount = currentIssues.length + (refusalShown ? 1 : 0)
 
   const marks = useMemo(() => {
     const out: Record<number, LineMark> = {}
-    const editable = EDITABLE_FIELDS[policyId].map((spec) => spec.path)
-    if (parsed.ok) {
-      for (const [path, line] of Object.entries(parsed.lineOf)) {
-        const open = editable.some(
-          (field) => path === field || path.startsWith(`${field}[`) || path.startsWith(`${field}.`) || field.startsWith(`${path}.`)
-        )
-        out[line] = open ? 'editable' : 'readonly'
-      }
-      for (const issue of issues) {
-        const line = refusalLine(issue.message, parsed.lineOf)
-        if (line !== undefined) out[line] = 'warn'
-      }
+    for (const issue of currentIssues) {
+      const line = locateIssueLine(issue, draft)
+      if (line !== undefined) out[line] = 'warn'
     }
-    if (!parsed.ok && parsed.line !== undefined) out[parsed.line] = 'error'
     if (refusalShown) {
-      const line = refusalLine(refusalShown.message, parsed.ok ? parsed.lineOf : {})
+      const line = locateIssueLine(refusalShown.message, draft)
       if (line !== undefined) out[line] = 'error'
     }
     return out
-  }, [parsed, issues, policyId, refusalShown])
-
-  const preview = useMemo<PolicyDraftPreview | null>(() => {
-    if (!parsed.ok || !isMapping(parsed.data)) return null
-    const document = draftDocument(original, stored, parsed.data)
-    return { ...policyPreview(policyId, document.doc, mode), fallbackPaths: document.fallbackPaths }
-  }, [parsed, original, stored, policyId, mode])
+  }, [currentIssues, draft, refusalShown])
 
   const save = async () => {
     const about = policyId
@@ -165,8 +208,11 @@ export const PolicyYamlTab: React.FC<{
       setRefusal(null)
       onPolicySaved(result.policy)
       toast.push('策略已保存')
-    } catch (err) {
-      setRefusal({ message: requestFailureMessage(err, '保存失败，后端没有确认这次写入'), draft: sent })
+    } catch (err: unknown) {
+      setRefusal({
+        message: requestFailureMessage(err, '保存失败，后端没有确认这次写入'),
+        draft: sent,
+      })
       toast.push({ message: errorMessage(err, '保存失败'), tone: 'error' })
     } finally {
       setBusy(false)
@@ -183,7 +229,7 @@ export const PolicyYamlTab: React.FC<{
       setRefusal(null)
       onPolicySaved(result.policy)
       toast.push('已恢复默认：本机覆盖文件已删除')
-    } catch (err) {
+    } catch (err: unknown) {
       toast.push({ message: errorMessage(err, '恢复默认失败'), tone: 'error' })
     } finally {
       setBusy(false)
@@ -196,14 +242,17 @@ export const PolicyYamlTab: React.FC<{
     setRefusal(null)
   }
 
+  const editableFields = item?.editable_fields ?? []
   const hasFile = Boolean(item?._has_ui_override || item?._override_error)
   const stateText = busy
     ? '正在保存…'
     : problemCount
       ? `${problemCount} 处问题`
-      : dirty
-        ? '有未保存的修改'
-        : '与服务器一致'
+      : previewLoading && dirty
+        ? '校验中…'
+        : dirty
+          ? '有未保存的修改'
+          : '与服务器一致'
 
   if (!item) {
     return (
@@ -263,7 +312,13 @@ export const PolicyYamlTab: React.FC<{
               confirmClassName="h-8 px-3 rounded-[var(--radius-control)] border border-hot bg-hot text-hot-contrast text-[12.5px] font-semibold"
             />
           ) : (
-            <button type="button" onClick={discard} disabled={!dirty || busy} className="btn-secondary" title="放弃还没有保存的修改">
+            <button
+              type="button"
+              onClick={discard}
+              disabled={!dirty || busy}
+              className="btn-secondary"
+              title="放弃还没有保存的修改"
+            >
               <RotateCcw className="size-3.5" />
               放弃修改
             </button>
@@ -283,9 +338,11 @@ export const PolicyYamlTab: React.FC<{
       </div>
 
       <div className="flex h-6 shrink-0 items-center gap-3 text-[12px]">
-        <span className="truncate text-ink-3" title={EDITABLE_FIELDS[policyId].map((spec) => spec.path).join(', ')}>
-          网页可改：{EDITABLE_FIELDS[policyId].map((spec) => spec.path).join(' · ')}
-        </span>
+        {editableFields.length > 0 && (
+          <span className="truncate text-ink-3" title={editableFields.join(', ')}>
+            网页可改：{editableFields.join(' · ')}
+          </span>
+        )}
         {otherDirty && <span className="shrink-0 text-amber-ink">另一个策略还有未保存的修改</span>}
         <span
           className={`ml-auto shrink-0 font-medium ${problemCount ? 'text-hot' : dirty ? 'text-amber-ink' : 'text-ink-3'}`}
@@ -309,15 +366,10 @@ export const PolicyYamlTab: React.FC<{
             describedBy={ISSUE_LIST_ID}
           />
           <ul id={ISSUE_LIST_ID} className="max-h-[34%] shrink-0 overflow-auto text-[12px]">
-            {!parsed.ok && (
-              <li className="text-hot">
-                语法错误{parsed.line ? `（第 ${parsed.line} 行）` : ''}：{parsed.error}
-              </li>
-            )}
-            {issues.map((issue, index) => {
-              const line = refusalLine(issue.message, parsed.ok ? parsed.lineOf : {})
+            {currentIssues.map((issue, index) => {
+              const line = locateIssueLine(issue, draft)
               return (
-                <li key={`${issue.path}-${index}`} className="text-amber-ink">
+                <li key={`${index}-${issue.slice(0, 32)}`} className="text-amber-ink">
                   <button
                     type="button"
                     disabled={line === undefined}
@@ -325,7 +377,7 @@ export const PolicyYamlTab: React.FC<{
                     className="text-left disabled:cursor-default"
                   >
                     {line ? `第 ${line} 行 · ` : ''}
-                    {issue.message}
+                    {issue}
                   </button>
                 </li>
               )
@@ -336,9 +388,6 @@ export const PolicyYamlTab: React.FC<{
             {item._override_error && (
               <li className="text-amber-ink">本机覆盖文件没有生效：{item._override_error}</li>
             )}
-            {item._override_legacy && (
-              <li className="text-amber-ink">本机覆盖文件还是旧版的整份快照，迁移完成前不生效。</li>
-            )}
             {item._has_ui_override && !item._override_fields?.length && (
               <li className="text-ink-3">本机覆盖文件与下层配置相同，现在不改变任何值。</li>
             )}
@@ -347,7 +396,9 @@ export const PolicyYamlTab: React.FC<{
 
         <PolicyPreviewPane
           policyId={policyId}
-          preview={preview}
+          preview={activePreview}
+          loading={previewLoading}
+          error={previewError}
           mode={mode}
           onModeChange={setMode}
         />

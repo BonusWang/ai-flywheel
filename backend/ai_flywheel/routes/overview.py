@@ -33,10 +33,6 @@ def build_overview_router(rt: FlywheelRuntime) -> APIRouter:
     def llms_txt() -> str:
         return rt.publication.build_llms_txt()
 
-    @router.get("/api/v1/overview")
-    def api_v1_overview() -> dict[str, Any]:
-        return rt.publication.get_overview(public_mode=True)
-
     # ---------------- Thin Client Hook Receiver ----------------
     @router.post("/api/hooks/{client}")
     async def receive_thin_hook(client: str, request: Request) -> dict[str, Any]:
@@ -51,11 +47,11 @@ def build_overview_router(rt: FlywheelRuntime) -> APIRouter:
     # ---------------- Site / Portal API (/api/site/*) ----------------
     @router.get("/api/site/overview")
     def site_overview() -> dict[str, Any]:
-        return rt.publication.get_overview(public_mode=False)
+        return rt.publication.get_overview()
 
     @router.get("/api/site/about")
     def site_about() -> dict[str, Any]:
-        return rt.publication.get_about_payload(public_mode=False)
+        return rt.publication.get_about_payload()
 
     def _safe_config_dump() -> dict[str, Any]:
         dumped = rt.cfg.model_dump(mode="json")
@@ -96,12 +92,5 @@ def build_overview_router(rt: FlywheelRuntime) -> APIRouter:
     @router.post("/api/site/seed")
     def site_seed() -> dict[str, Any]:
         return seed_demo_data(rt.cfg, rt.db, rt.activation, rt.receipts)
-
-    @router.get("/api/site/settings")
-    def site_list_settings() -> dict[str, Any]:
-        return {
-            "settings": rt.db.list_system_settings(),
-            "skills": rt.db.list_skill_assets(),
-        }
 
     return router

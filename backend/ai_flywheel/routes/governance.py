@@ -5,7 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from ai_flywheel.core.activation import ObservationPromotionError
 from ai_flywheel.core.governance import (
@@ -35,11 +35,9 @@ class RuleNoteBody(BaseModel):
 
 
 class PolicyYamlBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     raw_yaml: str
-
-
-class RetroStatusBody(BaseModel):
-    status: RetroStatus
 
 
 class RetroBulkStatusBody(BaseModel):
@@ -114,51 +112,22 @@ def build_governance_router(rt: FlywheelRuntime) -> APIRouter:
             "total": len(dumped),
         }
 
+    @router.post("/api/site/policies/{policy_id}/preview")
+    def preview_policy(policy_id: str, body: PolicyYamlBody) -> dict[str, Any]:
+        return rt.policies.preview_policy_yaml(policy_id, body.raw_yaml)
+
     @router.put("/api/site/policies/{policy_id}")
-    def update_policy(policy_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+    def update_policy(policy_id: str, body: PolicyYamlBody) -> dict[str, Any]:
         try:
-            if "raw_yaml" in patch:
-                extra = sorted(k for k in patch if k != "raw_yaml")
-                if extra:
-                    raise ValueError(
-                        f"{policy_id} 使用 raw_yaml 时不能同时传递其他字段：{', '.join(extra)}"
-                    )
-                if not isinstance(patch["raw_yaml"], str):
-                    raise ValueError(
-                        f"{policy_id}.raw_yaml 必须是字符串，收到 {type(patch['raw_yaml']).__name__}"
-                    )
-                updated = rt.policies.update_policy_yaml(policy_id, patch["raw_yaml"])
-            elif set(patch) == {"content"}:
-                if not isinstance(patch["content"], dict):
-                    raise ValueError(
-                        f"{policy_id}.content 必须是对象，收到 {type(patch['content']).__name__}"
-                    )
-                updated = rt.policies.update_policy(policy_id, patch["content"])
-            else:
-                updated = rt.policies.update_policy(policy_id, patch)
+            updated = rt.policies.update_policy_yaml(policy_id, body.raw_yaml)
         except ValueError as exc:
             # A key outside the editable contract, invalid YAML, privacy leak, or a value
             # that does not fit its field is rejected with 422 and writes nothing.
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"status": "updated", "policy": rt.policies.format_policy_for_api(policy_id, updated)}
 
-    @router.put("/api/site/policies/{policy_id}/yaml")
-    def update_policy_yaml(policy_id: str, body: PolicyYamlBody) -> dict[str, Any]:
-        try:
-            updated = rt.policies.update_policy_yaml(policy_id, body.raw_yaml)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {"status": "updated", "policy": rt.policies.format_policy_for_api(policy_id, updated)}
-
     @router.delete("/api/site/policies/{policy_id}")
     def delete_policy_override(policy_id: str) -> dict[str, Any]:
-        restored = rt.policies.reset_policy(policy_id)
-        if restored is None:
-            raise HTTPException(status_code=404, detail=f"未知策略 '{policy_id}'：没有策略文件声明这个 policy_id")
-        return {"status": "reset", "policy": rt.policies.format_policy_for_api(policy_id, restored)}
-
-    @router.post("/api/site/policies/{policy_id}/reset")
-    def reset_policy(policy_id: str) -> dict[str, Any]:
         restored = rt.policies.reset_policy(policy_id)
         if restored is None:
             raise HTTPException(status_code=404, detail=f"未知策略 '{policy_id}'：没有策略文件声明这个 policy_id")
@@ -348,7 +317,9 @@ def build_governance_router(rt: FlywheelRuntime) -> APIRouter:
     @router.get("/api/site/growth-metrics")
     def site_growth_metrics() -> dict[str, Any]:
         return {
-            "live": rt.db.compute_live_growth_metrics(),
+            "live": rt.db.compute_live_growth_metrics(
+                stale_skill_days=rt.cfg.governance.stale_skill_days
+            ),
             "latest_snapshot": rt.db.get_latest_metrics_snapshot(),
             "history": rt.db.list_metrics_snapshots(limit=12),
         }
@@ -384,13 +355,6 @@ def build_governance_router(rt: FlywheelRuntime) -> APIRouter:
             )
         except Exception as exc:
             _raise_http(exc, validation_status=400)
-
-    @router.post("/api/site/retro/{retro_id}/status")
-    def site_update_retro(retro_id: str, body: RetroStatusBody) -> dict[str, Any]:
-        updated = rt.db.update_retro_status(retro_id, body.status)
-        if not updated:
-            raise HTTPException(status_code=404, detail="Retro item not found")
-        return {"item": updated.model_dump(mode="json")}
 
     # ---- Knowledge Sink Preview (enriched with freshness & effectiveness metrics) ----
     @router.get("/api/site/knowledge")

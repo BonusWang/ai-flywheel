@@ -115,10 +115,12 @@ export interface RetroAdvisory {
 /** The layer a policy's effective values currently come from (lowest to highest). */
 export type PolicySource = 'default' | 'profile_override' | 'ui_override'
 
+export type PolicyId = 'anti_laziness' | 'user_preferences' | 'hard_gates'
+
 /**
  * One policy as the YAML editor reads it: the document in force plus the text of its layers.
- * The fields themselves stay untyped on purpose — the editor shows and parses YAML, it never
- * binds a form to them.
+ * The fields themselves stay untyped on purpose — the editor shows YAML and delegates parsing,
+ * validation and preview rendering to the backend.
  */
 export interface PolicyItem extends Record<string, unknown> {
   policy_id?: string
@@ -132,16 +134,14 @@ export interface PolicyItem extends Record<string, unknown> {
   override_yaml: string
   /** Where a local override is stored, relative to the base directory; never absolute. */
   override_path: string
+  /** Authoritative dotted paths editable from the console, straight from backend `EDITABLE_FIELDS`. */
+  editable_fields?: string[]
   /** The layer in force; an older backend omits it and only `default` applies. */
   _source?: PolicySource
   /** Dotted leaf field paths whose value in effect differs from the YAML layers below. */
   _override_fields?: string[]
   /** A local override file is stored for this policy, whatever its values. Reset is decided by this. */
   _has_ui_override?: boolean
-  /** The dotted leaf field paths that stored file holds. */
-  _ui_override_fields?: string[]
-  /** The stored file still carries a legacy-snapshot marker and is not allowed to override the YAML below. */
-  _override_legacy?: boolean
   /** Why the stored file is not in force at all (it could not be read or parsed); present only then. */
   _override_error?: string
 }
@@ -149,8 +149,16 @@ export interface PolicyItem extends Record<string, unknown> {
 /** Every policy keyed by id. */
 export type PolicySet = Record<string, PolicyItem>
 
-/** A sparse policy update: only the fields that actually changed, nested one level at a time. */
-export type PolicyPatch = Record<string, unknown>
+/** Read-only server-side validation and rendered preview returned by `POST /api/site/policies/{id}/preview`. */
+export interface PolicyPreviewResponse {
+  ok: boolean
+  issues: string[]
+  effective_yaml: string
+  preview_text: string
+  preview_modes?: Record<string, string>
+  override_fields: string[]
+  has_override: boolean
+}
 
 /** What the read-only rule audit recommends for one rule; the backend's `AUDIT_ACTION_LABELS`. */
 export type RuleAuditAction = 'keep' | 'merge' | 'demote_to_card' | 'suggest_park' | 'graduate_to_code'
@@ -774,7 +782,6 @@ export interface AboutPayload {
     mcp_http_url: string
     mcp_stdio_cmd: string
     llms_txt_url: string
-    overview_api_url: string
   }
   mcp_tools: McpToolSummary[]
   llms_txt: string

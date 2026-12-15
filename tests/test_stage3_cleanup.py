@@ -313,11 +313,18 @@ def test_retry_counters_is_in_no_new_store_and_leaves_an_old_one(tmp_path: Path)
 
 
 def test_the_showcase_exports_and_dead_helpers_are_gone(capsys):
+    from ai_flywheel.core import publication as pub_mod
+
     for owner, name in (
         (PublicationLayer, "export_public_snapshot"),
         (PolicyEngine, "list_public_default_policies"),
+        (PolicyEngine, "migrate_legacy_overrides"),
+        (PolicyEngine, "update_policy"),
         (DeliveryAdapter, "_git_closure"),
         (DeliveryAdapter, "_publish_commit"),
+        (pub_mod, "public_rule"),
+        (pub_mod, "public_run"),
+        (pub_mod, "public_retro"),
     ):
         assert not hasattr(owner, name), name
 
@@ -326,8 +333,11 @@ def test_the_showcase_exports_and_dead_helpers_are_gone(capsys):
     assert "invalid choice: 'export-public'" in capsys.readouterr().err
 
     routes = (BACKEND / "routes" / "overview.py").read_text(encoding="utf-8")
-    for path in ("/api/v1/about", "/api/v1/public-snapshot"):
+    for path in ("/api/v1/about", "/api/v1/public-snapshot", "/api/v1/overview", "/api/site/settings"):
         assert path not in routes
+
+    site_yaml = yaml.safe_load((REPO_ROOT / "profile" / "site.yaml").read_text(encoding="utf-8"))
+    assert "loop_steps" not in site_yaml
 
     # The local About page and `/api/site/about` stay wired for the 5+1 console;
     # the synthetic PRNG `FlywheelRiver.tsx` canvas has been retired.
