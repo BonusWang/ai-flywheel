@@ -133,6 +133,11 @@ class ExplicitIngressHandler:
     ) -> list[DistillQueueItem]:
         if session is not None:
             record = session.model_copy(deep=True)
+            existing = self.ctx.db.get_session(record.session_key)
+            if existing is not None and existing.opt_out and not record.opt_out:
+                record.opt_out = True
+                if not record.opt_out_reason:
+                    record.opt_out_reason = existing.opt_out_reason
         else:
             client_name = (client or "generic").strip() or "generic"
             sid = (session_id or "").strip()
@@ -158,6 +163,8 @@ class ExplicitIngressHandler:
                 metadata=dict(base.get("metadata") or {}),
                 priority=priority,
                 status=SessionStatus.PENDING,
+                opt_out=bool(base.get("opt_out", False)),
+                opt_out_reason=str(base.get("opt_out_reason") or ""),
             )
         # A workspace whose project was never declared is named by the configured
         # workspace→project mapping, so a sub-repository does not stay `generic`.
