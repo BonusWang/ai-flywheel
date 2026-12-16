@@ -18,7 +18,12 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from ai_flywheel.plugins.wiki_schema.schema import split_frontmatter
-from ai_flywheel.plugins.wiki_schema.validator import T5_V5_SECTIONS, T5B_SECTIONS
+from ai_flywheel.plugins.wiki_schema.validator import (
+    T5_V5_SECTIONS,
+    T5B_MAX_BODY_LINES,
+    T5B_SECTIONS,
+    _body_lines,
+)
 from ai_flywheel.core.markdown_utils import (
     fence_closes as _fence_closes,
     fence_open as _fence_open,
@@ -324,6 +329,10 @@ def normalize_planned_document(
 ) -> tuple[str, str] | None:
     """Adapt a generic P03 knowledge_doc into a schema-compliant Wiki page (a T5 practice card or a T5b lite card).
 
+    When a T5b lite card (``project-practice-lite``) renders past ``T5B_MAX_BODY_LINES``
+    using the validator's own body-line count, it is automatically promoted to a T5 v5
+    practice card (``project-practice-note``) so P04 never fails on ``BODY_TOO_LONG``.
+
     Returns the ``(relative_path, markdown)`` to write, or ``None`` when the document is not
     routed: an unattributed or contradicted card is never written.
     """
@@ -362,10 +371,16 @@ def normalize_planned_document(
     if tier not in _FRESHNESS_TIERS:
         tier = "evolving"
 
+    page_type = route.page_type
+    body = mapper(clean_title, description, layout, sources_list)
+    if page_type == "project-practice-lite" and len(_body_lines(body)) > T5B_MAX_BODY_LINES:
+        page_type = "project-practice-note"
+        body = _practice_card_body(clean_title, description, layout, sources_list)
+
     fm_obj = {
         "title": clean_title,
         "description": description,
-        "type": route.page_type,
+        "type": page_type,
         "project_id": chosen["project_id"],
         "record_id": record_id,
         "event_date": today_str,
@@ -382,7 +397,6 @@ def normalize_planned_document(
         "sources": sources_list,
     }
     fm_yaml = yaml.safe_dump(fm_obj, allow_unicode=True, sort_keys=False, width=1000).strip()
-    body = mapper(clean_title, description, layout, sources_list)
     return target_rel, f"---\n{fm_yaml}\n---\n\n{body}"
 
 

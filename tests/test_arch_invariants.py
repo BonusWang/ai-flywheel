@@ -1424,6 +1424,7 @@ def test_the_gate_runs_the_plugin_suites_unless_core_only_is_asked_for():
     assert plugin_suites == [
         "test_feishu_card_and_outbox.py",
         "test_feishu_cli_and_listener.py",
+        "test_t5b_auto_promote.py",
         "test_wiki_gate_and_metrics.py",
         "test_wiki_route_declaration.py",
     ]
