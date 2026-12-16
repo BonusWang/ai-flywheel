@@ -284,3 +284,74 @@ def test_tiered_fast_and_deep_fields_editable_and_previewable_via_yaml(tmp_path:
     assert rt.policies.determine_anti_laziness_mode("这次要做架构大改") == "deep"
     assert "轻量规则覆盖" in rt.policies.render_anti_laziness_card("fast")
     assert "深审规则覆盖" in rt.policies.render_anti_laziness_card("deep")
+
+
+def test_fast_tier_surfaces_knowledge_for_structured_project_lookup_but_not_chatter(tmp_path: Path) -> None:
+    rt = _tiered_runtime(tmp_path)
+    kb = Path(rt.cfg.knowledge_sink.root)
+    (kb / "lessons" / "queue-gate.md").write_text(
+        "---\n"
+        "title: batch_queue 三级闸门与死信状态机\n"
+        "description: batch_queue 表的任务状态流转与 WorkerHandler 重试边界\n"
+        "tags:\n"
+        "  - queue\n"
+        "---\n"
+        "# batch_queue 三级闸门与死信状态机\n\n"
+        "任务108 涉及 batch_queue 与 WorkerHandler 重试口径。\n",
+        encoding="utf-8",
+    )
+    rt.knowledge.sync_fts_index()
+
+    # 1. Bare identifier + issue-id query under a concrete project stays in fast mode
+    #    (lightweight policy card, no speculative skills) but DOES retrieve FTS5 pointers.
+    lookup = rt.activation.preflight_activate(
+        PreflightRequest(
+            task="任务108 batch_queue WorkerHandler 重试状态",
+            project="demo",
+            client="codex",
+            session_id="sess-fast-lookup",
+        )
+    )
+    assert lookup.anti_laziness_mode == "fast"
+    assert "[反偷懒·轻量]" in lookup.compact_context
+    assert "[协作红线]" not in lookup.compact_context
+    assert lookup.suggested_skills == []
+    assert any("queue-gate.md" in h["doc_path"] for h in lookup.knowledge_hits)
+    assert "[关联知识指针]" in lookup.compact_context
+
+    # 1b. CJK-adjacent ASCII identifiers without spaces (e.g. 查下batch_queue状态) still match.
+    cjk_adj = rt.activation.preflight_activate(
+        PreflightRequest(
+            task="看下batch_queue的WorkerHandler死信状态",
+            project="demo",
+            client="codex",
+            session_id="sess-fast-cjk-adj",
+        )
+    )
+    assert cjk_adj.anti_laziness_mode == "fast"
+    assert any("queue-gate.md" in h["doc_path"] for h in cjk_adj.knowledge_hits)
+
+    # 2. Same query with project="generic" and no explicit knowledge cue stays silent.
+    generic = rt.activation.preflight_activate(
+        PreflightRequest(
+            task="batch_queue WorkerHandler 重试状态",
+            project="generic",
+            client="codex",
+            session_id="sess-fast-generic",
+        )
+    )
+    assert generic.anti_laziness_mode == "fast"
+    assert generic.knowledge_hits == []
+
+    # 3. Conversational chatter without identifiers under a concrete project stays silent.
+    chatter = rt.activation.preflight_activate(
+        PreflightRequest(
+            task="好的，帮我把这段说明整理得更通顺一些",
+            project="demo",
+            client="codex",
+            session_id="sess-fast-chatter",
+        )
+    )
+    assert chatter.anti_laziness_mode == "fast"
+    assert chatter.knowledge_hits == []
+    assert "[关联知识指针]" not in chatter.compact_context

@@ -194,12 +194,47 @@ _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 _ASCII_RUN_RE = re.compile(r"[a-z0-9]+(?:[._-][a-z0-9]+)*")
 #: Explicit cues that a fast-tier prompt actually wants knowledge/precedent retrieval.
 _EXPLICIT_KNOWLEDGE_RE = re.compile(
-    r"(?:wiki|知识库|先例|复盘|沉淀|事故|规范|约定|历史记录|我们之前|有没有记录)",
+    r"(?:wiki|知识库|先例|复盘|沉淀|事故|规范|约定|口径|状态机|表结构|拓扑|服务卡|历史记录|我们之前|有没有记录)",
     re.IGNORECASE,
 )
+#: Concrete code/schema/ticket identifiers that warrant read-only FTS5 lookup
+#: even in fast mode when scoped to a concrete (non-generic) project.
+#: Uses explicit ASCII boundaries instead of ``\b`` because Python treats CJK
+#: characters as ``\w``, which would otherwise miss CJK-adjacent identifiers
+#: like ``查一下batch_queue状态`` or ``MANAGE降级READONLY``.
+_STRUCTURED_LOOKUP_RE = re.compile(
+    r"(?:"
+    r"(?<![A-Za-z0-9_])[a-zA-Z][a-zA-Z0-9]*_[a-zA-Z0-9_]+(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_-])[a-zA-Z][a-zA-Z0-9]*-[a-zA-Z0-9-]+(?![A-Za-z0-9_-])"
+    r"|(?<![A-Za-z0-9_])(?:[a-z]+[A-Z][a-zA-Z0-9]*|[A-Z][a-z]+[A-Z][a-zA-Z0-9]*)(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_-])[A-Z]{2,}-[A-Z0-9]+(?:-[A-Z0-9]+)*(?![A-Za-z0-9_-])"
+    r"|(?:问题|任务|缺陷|需求|工单)\s*#?\d{2,}"
+    r"|(?<![A-Za-z0-9_])(?:issue|ticket|bug|pr)\s*#\d+(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])P\d{2}(?![A-Za-z0-9_])"
+    r")"
+)
+_TECH_ASCII_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9]{3,}(?![A-Za-z0-9_])")
 _ASCII_WORD_RE = re.compile(r"^[a-z0-9._-]+$")
 #: Continuation prompts at or below this length with no rules/knowledge cue stay silent.
 _SHORT_FOLLOWUP_MAX_CHARS = 30
+
+
+def _has_project_lookup_signal(task: str, project: str) -> bool:
+    """Return True when a fast-tier prompt under a concrete project carries
+    structured technical identifiers (table/service/class/ticket IDs) rather
+    than generic conversational chatter.
+    """
+    proj = (project or "").strip().lower()
+    if not proj or proj == "generic":
+        return False
+    if _STRUCTURED_LOOKUP_RE.search(task):
+        return True
+    tech_tokens = {
+        tok.lower()
+        for tok in _TECH_ASCII_TOKEN_RE.findall(task)
+        if tok.lower() not in _SKILL_DESC_STOPWORDS
+    }
+    return len(tech_tokens) >= 2
 
 
 def _token_matches_task(token: str, lower_task: str) -> bool:
@@ -502,10 +537,16 @@ class ActivationEngine:
             if short_followup
             else self.suggest_skills(req.task, matched_rules, mode=mode)
         )
+        project_lookup = _has_project_lookup_signal(req.task, req.project)
         knowledge_silenced = (
             (not extract_preflight_signal_terms(req.task))
             or short_followup
-            or (mode == "fast" and not matched_rules and not explicit_knowledge)
+            or (
+                mode == "fast"
+                and not matched_rules
+                and not explicit_knowledge
+                and not project_lookup
+            )
         )
         knowledge_hits = (
             []
