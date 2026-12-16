@@ -52,6 +52,7 @@ from ai_flywheel.models import (
     QueueStatus,
     SessionRecord,
     WorkflowRunRecord,
+    declares_private_page,
     is_incident_write,
     is_sensitive_write,
     utc_now_iso,
@@ -96,31 +97,38 @@ class PipelineContext:
         planned_writes: list[PlannedWrite],
         approval_mode: str,
         high_write_threshold: int = 6,
+        *,
+        allow_auto_incidents: bool = False,
+        allow_auto_project_config: bool = False,
     ) -> tuple[bool, list[str]]:
         """Whether a batch stops for a human before anything is written, and the reasons it shows.
 
         ``always`` stops for every batch and ``smart`` for the sensitive ones. ``auto``
-        releases routine writes without asking — and nothing else: an incident card is a
-        record of what went wrong and why, and it is held for a human under ``auto`` as it
-        is under every other mode. An approval mode is not a licence to write one unseen.
+        releases routine writes without asking — and holds private/credential pages as well
+        as incident cards unless ``allow_auto_incidents`` is explicitly enabled.
         """
         if not planned_writes:
             return False, []
         if approval_mode == "always":
             return True, [f"当前为每次人工审批模式（共 {len(planned_writes)} 项）"]
         if approval_mode == "auto":
-            forced = [
-                write.approval_reason or INCIDENT_APPROVAL_REASON
-                for write in planned_writes
-                if is_incident_write(write)
-            ]
+            forced: list[str] = []
+            for write in planned_writes:
+                if is_incident_write(write) and not allow_auto_incidents:
+                    forced.append(write.approval_reason or INCIDENT_APPROVAL_REASON)
+                elif declares_private_page(write.content_preview):
+                    forced.append(write.approval_reason or f"涉及含凭据或私密页面：{write.title}")
             return bool(forced), forced
         # Smart mode: routine notes & trial rules auto-pass; only Skill creation/updates, high-risk, or large batches pause
         reasons: list[str] = []
         for w in planned_writes:
             # The same predicate the Feishu card and the portal use: a write the
             # card calls sensitive is sensitive for the gate, too.
-            if not is_sensitive_write(w):
+            if not is_sensitive_write(
+                w,
+                allow_auto_incidents=allow_auto_incidents,
+                allow_auto_project_config=allow_auto_project_config,
+            ):
                 continue
             if w.target_kind == "skill_improvement":
                 reasons.append(w.approval_reason or f"涉及 Skill 变更：{w.title}")
@@ -354,6 +362,32 @@ class PipelineContext:
         """
         return self.distill_modes([session_key]).get(session_key) == DISTILL_MODE_SKIPPED
 
+    def _split_parent_admitted_sessions(self, run: WorkflowRunRecord) -> list[str]:
+        """Resolve the parent run's admitted sessions for an ``approval_split`` follow-up run.
+
+        Follow-up runs keep ``admitted_sessions=[]`` so rejection or failure never reverts
+        sessions already settled by the parent run, while P04 still checks hand-distilled
+        declarations against the parent's admitted sessions.
+        """
+        parent_run_id = ""
+        for node_id in ("P03_ROUTE_PLAN", "P01_BEGIN"):
+            try:
+                payload = self.get_node(run, node_id).payload
+            except KeyError:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            raw_sessions = payload.get("parent_admitted_sessions")
+            if isinstance(raw_sessions, list) and raw_sessions:
+                return [str(sk) for sk in raw_sessions if str(sk)]
+            if not parent_run_id and payload.get("parent_run_id"):
+                parent_run_id = str(payload["parent_run_id"])
+        if parent_run_id:
+            parent = self.db.get_workflow_run(parent_run_id)
+            if parent is not None and parent.admitted_sessions:
+                return list(parent.admitted_sessions)
+        return []
+
     def leave_out_hand_distilled(
         self,
         run: WorkflowRunRecord,
@@ -365,15 +399,18 @@ class PipelineContext:
         report_unknown_keys: bool = True,
     ) -> tuple[HandDistilledPlan, set[str]]:
         """Take what may not be written out of ``items``, by the declarations in the database."""
+        admitted_keys = list(run.admitted_sessions)
+        if not admitted_keys and run.trigger == "approval_split":
+            admitted_keys = self._split_parent_admitted_sessions(run)
         cited = [str(key) for item in items for key in item.source_session_keys]
-        modes = self.distill_modes([*run.admitted_sessions, *cited])
+        modes = self.distill_modes([*admitted_keys, *cited])
         governance = {key for key, mode in modes.items() if mode == DISTILL_MODE_GOVERNANCE_ONLY}
         taken_out = {key for key, mode in modes.items() if mode == DISTILL_MODE_SKIPPED}
         plan = filter_hand_distilled_plan(
             items,
             governance_only_keys=governance,
             taken_out_keys=taken_out,
-            admitted_keys=run.admitted_sessions,
+            admitted_keys=admitted_keys,
         )
         if plan.documents_left_out:
             self.db.append_audit_event(
@@ -397,7 +434,7 @@ class PipelineContext:
                 payload={
                     "items": plan.items_left_out,
                     "taken_out_session_keys": sorted(taken_out),
-                    "admitted_session_keys": list(run.admitted_sessions),
+                    "admitted_session_keys": list(admitted_keys),
                 },
             )
         if report_unknown_keys and plan.unknown_source_keys:
@@ -410,7 +447,7 @@ class PipelineContext:
                     f"{len(plan.unknown_source_keys)} 项计划引用了不在本批送审会话中的来源键，"
                     "已剥离，不作为来源采信"
                 ),
-                payload={"items": plan.unknown_source_keys, "admitted_session_keys": list(run.admitted_sessions)},
+                payload={"items": plan.unknown_source_keys, "admitted_session_keys": list(admitted_keys)},
             )
         return plan, taken_out
 

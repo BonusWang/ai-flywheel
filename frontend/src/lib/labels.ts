@@ -88,6 +88,7 @@ export const TRIGGER_LABELS: Record<string, string> = {
   manual: '手动添加',
   seed: '示例数据',
   test: '演练',
+  approval_split: '敏感情项分流',
 }
 
 /** The Feishu click listener's own states, in plain Chinese. */

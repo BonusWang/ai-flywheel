@@ -743,6 +743,10 @@ export interface AutomationsSnapshot {
     approval_mode: string
     effective_approval_mode: string
     runner_mode: string
+    high_write_count_threshold?: number
+    smart_auto_approve_incidents?: boolean
+    smart_auto_approve_project_config?: boolean
+    split_routine_and_sensitive?: boolean
   }
   daemons: {
     recovery: {

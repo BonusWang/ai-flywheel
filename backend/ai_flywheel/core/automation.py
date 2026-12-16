@@ -907,6 +907,10 @@ class AutomationManager:
                 "runner_mode": resolve_runner_mode(self.cfg),
                 "max_sessions_per_run": self.cfg.workflow.max_sessions_per_run,
                 "max_writes_per_run": self.cfg.workflow.max_writes_per_run,
+                "high_write_count_threshold": int(self.cfg.workflow.high_write_count_threshold),
+                "smart_auto_approve_incidents": bool(self.cfg.workflow.smart_auto_approve_incidents),
+                "smart_auto_approve_project_config": bool(self.cfg.workflow.smart_auto_approve_project_config),
+                "split_routine_and_sensitive": bool(self.cfg.workflow.split_routine_and_sensitive),
             },
             "daemons": {
                 "recovery": recovery_info,

@@ -46,13 +46,22 @@ OPTION_REJECT = "取消本次写入"
 APPROVAL_MODE_LABEL = {"smart": "智能审批", "always": "每次人工审批", "auto": "全部自动"}
 
 
-def is_sensitive(w: dict[str, Any]) -> bool:
+def is_sensitive(
+    w: dict[str, Any],
+    *,
+    allow_auto_incidents: bool = False,
+    allow_auto_project_config: bool = False,
+) -> bool:
     """敏感情项谓词：选项、认领与渲染共用同一个判定。
 
     Delegates to the canonical predicate in ``models`` so the card, the approval
     gate and the portal can never drift apart.
     """
-    return is_sensitive_write(w)
+    return is_sensitive_write(
+        w,
+        allow_auto_incidents=allow_auto_incidents,
+        allow_auto_project_config=allow_auto_project_config,
+    )
 
 
 def sanitize(text: str, *, limit: int | None = None) -> str:
@@ -222,9 +231,27 @@ def _ask_elements(
     portal_url: str,
     routine_count: int,
     limits: dict[str, int],
+    allow_auto_incidents: bool = False,
+    allow_auto_project_config: bool = False,
 ) -> list[dict]:
-    sensitive = [w for w in writes if is_sensitive(w)]
-    routine = [w for w in writes if not is_sensitive(w)]
+    sensitive = [
+        w
+        for w in writes
+        if is_sensitive(
+            w,
+            allow_auto_incidents=allow_auto_incidents,
+            allow_auto_project_config=allow_auto_project_config,
+        )
+    ]
+    routine = [
+        w
+        for w in writes
+        if not is_sensitive(
+            w,
+            allow_auto_incidents=allow_auto_incidents,
+            allow_auto_project_config=allow_auto_project_config,
+        )
+    ]
     elements: list[dict] = []
     if sensitive and routine:
         focus = (
@@ -283,6 +310,8 @@ def render_ask_card(
     routine_count: int = 0,
     subtitle: str = "",
     notice: str = "",
+    allow_auto_incidents: bool = False,
+    allow_auto_project_config: bool = False,
 ) -> str:
     """提问卡：自包含（批次、原因、全部写入项、控制台地址、三个操作）。
 
@@ -290,14 +319,37 @@ def render_ask_card(
     """
     label = sanitize(batch_label, limit=32)
     head = f"批次 {label}" if not subtitle else subtitle
-    sensitive = [w for w in writes if is_sensitive(w)]
-    routine = [w for w in writes if not is_sensitive(w)]
+    sensitive = [
+        w
+        for w in writes
+        if is_sensitive(
+            w,
+            allow_auto_incidents=allow_auto_incidents,
+            allow_auto_project_config=allow_auto_project_config,
+        )
+    ]
+    routine = [
+        w
+        for w in writes
+        if not is_sensitive(
+            w,
+            allow_auto_incidents=allow_auto_incidents,
+            allow_auto_project_config=allow_auto_project_config,
+        )
+    ]
     actions = _actions(
         card_id, total=len(writes), routine=len(routine), mixed=bool(sensitive and routine)
     )
     for limits in LEVELS:
         elements = _ask_elements(
-            card_id=card_id, reasons=reasons, writes=writes, portal_url=portal_url, routine_count=routine_count, limits=limits
+            card_id=card_id,
+            reasons=reasons,
+            writes=writes,
+            portal_url=portal_url,
+            routine_count=routine_count,
+            limits=limits,
+            allow_auto_incidents=allow_auto_incidents,
+            allow_auto_project_config=allow_auto_project_config,
         )
         if notice:
             elements.append(_notice_block(notice))

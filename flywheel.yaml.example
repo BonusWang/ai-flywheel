@@ -201,6 +201,18 @@ workflow:
   #   auto   - never pause (requires both auto_approve_writes valves)
   approval_mode: "smart"
   high_write_count_threshold: 6
+  # Optional smart-approval stratification & same-batch split (all default false):
+  #   smart_auto_approve_incidents      - when true, non-private incident cards (ai-incidents) pass
+  #                                       without pausing under smart/auto.
+  #   smart_auto_approve_project_config - when true, non-private project-config pages pass under smart;
+  #                                       pages declaring sensitivity: private_sensitive or
+  #                                       contains_credentials: true ALWAYS require manual approval.
+  #   split_routine_and_sensitive       - when true under smart mode, mixed batches auto-execute routine
+  #                                       items first (PASS) and spawn a dedicated follow-up approval run
+  #                                       (trigger="approval_split") containing only the sensitive items.
+  smart_auto_approve_incidents: false
+  smart_auto_approve_project_config: false
+  split_routine_and_sensitive: false
   # Per-batch caps on the write items of one plan.
   #   max_writes_per_run        - every item that is not a project-domain page: the main
   #                               experience card, a rule, a Skill, an incident card.

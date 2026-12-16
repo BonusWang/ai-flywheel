@@ -418,6 +418,10 @@ export const api = {
     daily_cron?: string
     friday_weekly_enabled?: boolean
     approval_mode?: string
+    high_write_count_threshold?: number
+    smart_auto_approve_incidents?: boolean
+    smart_auto_approve_project_config?: boolean
+    split_routine_and_sensitive?: boolean
   }) =>
     req<{
       automations: AutomationsSnapshot

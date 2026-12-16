@@ -27,9 +27,17 @@ from ai_flywheel.models import INCIDENT_APPROVAL_REASON, PlannedWrite, SessionRe
 from ai_flywheel.storage.db import FlywheelDB, SEVERITY_RANK, normalize_root_cause_key
 
 
+_PIPELINE_UNROUTED_LABELS = {
+    "pre_write_validation_failed": "写前门禁未通过",
+}
+
+
 def unrouted_reason_breakdown(reason_counts: Counter) -> str:
     """``<label> <count>`` per reason code, in order of first appearance."""
-    return "、".join(f"{UNROUTED_REASON_LABEL.get(code, code)} {count}" for code, count in reason_counts.items())
+    return "、".join(
+        f"{UNROUTED_REASON_LABEL.get(code) or _PIPELINE_UNROUTED_LABELS.get(code, code)} {count}"
+        for code, count in reason_counts.items()
+    )
 
 
 # ---------------- P02: read-only mistake & dissent candidates ----------------

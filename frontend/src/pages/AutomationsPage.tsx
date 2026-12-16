@@ -7,6 +7,7 @@ import {
   Loader2,
   Play,
   RefreshCw,
+  Shield,
   Sparkles,
 } from 'lucide-react'
 import { api } from '../api'
@@ -89,6 +90,13 @@ export const AutomationsPage: React.FC<Props> = ({
   const [minute, setMinute] = useState('00')
   const [savingSchedule, setSavingSchedule] = useState(false)
   const [togglingScheduler, setTogglingScheduler] = useState(false)
+  // Smart approval stratification editor state
+  const [approvalModeDraft, setApprovalModeDraft] = useState('smart')
+  const [smartIncidentsDraft, setSmartIncidentsDraft] = useState(false)
+  const [smartProjectConfigDraft, setSmartProjectConfigDraft] = useState(false)
+  const [splitRoutineDraft, setSplitRoutineDraft] = useState(false)
+  const [thresholdDraft, setThresholdDraft] = useState('6')
+  const [savingApproval, setSavingApproval] = useState(false)
   const [runningPhase, setRunningPhase] = useState<string | null>(null)
   const [recovering, setRecovering] = useState(false)
   const [dreamStatus, setDreamStatus] = useState<DreamStatusPayload | null>(null)
@@ -97,7 +105,7 @@ export const AutomationsPage: React.FC<Props> = ({
   // When the snapshot on screen was read. The catch-up deadline is compared with it.
   const [fetchedAt, setFetchedAt] = useState(0)
 
-  const syncDraftFromSnapshot = useCallback((snap: AutomationsSnapshot) => {
+  const syncCronDraftFromSnapshot = useCallback((snap: AutomationsSnapshot) => {
     const expr = snap.scheduler.cron || '0 20 * * *'
     setCronDraft(expr)
     const parsed = parseCronToVisual(expr)
@@ -105,6 +113,22 @@ export const AutomationsPage: React.FC<Props> = ({
     setHour(parsed.hour)
     setMinute(parsed.minute)
   }, [])
+
+  const syncApprovalDraftFromSnapshot = useCallback((snap: AutomationsSnapshot) => {
+    setApprovalModeDraft(snap.policy.approval_mode || 'smart')
+    setSmartIncidentsDraft(Boolean(snap.policy.smart_auto_approve_incidents))
+    setSmartProjectConfigDraft(Boolean(snap.policy.smart_auto_approve_project_config))
+    setSplitRoutineDraft(Boolean(snap.policy.split_routine_and_sensitive))
+    setThresholdDraft(String(snap.policy.high_write_count_threshold ?? 6))
+  }, [])
+
+  const syncDraftFromSnapshot = useCallback(
+    (snap: AutomationsSnapshot) => {
+      syncCronDraftFromSnapshot(snap)
+      syncApprovalDraftFromSnapshot(snap)
+    },
+    [syncCronDraftFromSnapshot, syncApprovalDraftFromSnapshot]
+  )
 
   const load = useCallback(
     async (syncEditor = false, showSpinner = false) => {
@@ -200,7 +224,7 @@ export const AutomationsPage: React.FC<Props> = ({
     try {
       const res = await api.updateAutomationSchedule({ daily_cron: cronDraft.trim() })
       setData(res.automations)
-      syncDraftFromSnapshot(res.automations)
+      syncCronDraftFromSnapshot(res.automations)
       toast.push(`定时规则已更新为「${res.automations.scheduler.human_schedule}」，立即生效`)
       onGlobalRefresh()
     } catch (e: unknown) {
@@ -297,6 +321,79 @@ export const AutomationsPage: React.FC<Props> = ({
     }
   }
 
+  const parsedThreshold = useMemo(() => {
+    const trimmed = thresholdDraft.trim()
+    if (!/^\d+$/.test(trimmed)) return null
+    const value = Number.parseInt(trimmed, 10)
+    if (!Number.isInteger(value) || value < 1 || value > 32) return null
+    return value
+  }, [thresholdDraft])
+
+  const showSmartControls =
+    approvalModeDraft === 'smart' ||
+    (approvalModeDraft === (data?.policy.approval_mode || 'smart') &&
+      data?.policy.effective_approval_mode === 'smart')
+
+  const approvalDirty = useMemo(() => {
+    if (!data) return false
+    const p = data.policy
+    const savedMode = p.approval_mode || 'smart'
+    const savedIncidents = Boolean(p.smart_auto_approve_incidents)
+    const savedConfig = Boolean(p.smart_auto_approve_project_config)
+    const savedSplit = Boolean(p.split_routine_and_sensitive)
+    const savedThreshold = p.high_write_count_threshold ?? 6
+    if (approvalModeDraft !== savedMode) return true
+    if (!showSmartControls) return false
+    return (
+      smartIncidentsDraft !== savedIncidents ||
+      smartProjectConfigDraft !== savedConfig ||
+      splitRoutineDraft !== savedSplit ||
+      thresholdDraft.trim() !== String(savedThreshold)
+    )
+  }, [
+    data,
+    approvalModeDraft,
+    showSmartControls,
+    smartIncidentsDraft,
+    smartProjectConfigDraft,
+    splitRoutineDraft,
+    thresholdDraft,
+  ])
+
+  const handleSaveApprovalPolicy = async () => {
+    if (!data || savingApproval) return
+    if (showSmartControls && parsedThreshold === null) {
+      toast.push({ tone: 'error', message: '自动放行条数阈值须为 1 至 32 之间的整数' })
+      return
+    }
+    setSavingApproval(true)
+    setError(null)
+    try {
+      const payload = showSmartControls
+        ? {
+            approval_mode: approvalModeDraft,
+            smart_auto_approve_incidents: smartIncidentsDraft,
+            smart_auto_approve_project_config: smartProjectConfigDraft,
+            split_routine_and_sensitive: splitRoutineDraft,
+            high_write_count_threshold: parsedThreshold ?? 6,
+          }
+        : {
+            approval_mode: approvalModeDraft,
+          }
+      const res = await api.updateAutomationSchedule(payload)
+      setData(res.automations)
+      syncApprovalDraftFromSnapshot(res.automations)
+      toast.push(
+        `审批策略已更新为「${labelOf(APPROVAL_MODE_LABELS, res.automations.policy.effective_approval_mode)}」，立即生效`
+      )
+      onGlobalRefresh()
+    } catch (e: unknown) {
+      toast.push({ tone: 'error', message: errorMessage(e, '保存审批策略失败') })
+    } finally {
+      setSavingApproval(false)
+    }
+  }
+
   const cronDirty = useMemo(() => {
     if (!data) return false
     return cronDraft.trim() !== (data.scheduler.cron || '').trim()
@@ -313,6 +410,16 @@ export const AutomationsPage: React.FC<Props> = ({
   const feishu = data?.daemons.feishu
   const isRunning = Boolean(sched?.running)
   const isLocked = Boolean(data?.lock)
+  const effectiveApprovalMode = policy?.effective_approval_mode || 'smart'
+  const smartPolicySummary = (() => {
+    if (!policy || effectiveApprovalMode !== 'smart') return ''
+    const parts: string[] = [`阈值 ≤ ${policy.high_write_count_threshold ?? 6} 项`]
+    if (policy.smart_auto_approve_incidents) parts.push('事故卡自动放行')
+    if (policy.smart_auto_approve_project_config) parts.push('非涉密配置页自动放行')
+    if (policy.split_routine_and_sensitive) parts.push('常规/重大分流')
+    if (parts.length === 1) parts.push('仅常规笔记与规则自动放行')
+    return parts.join(' · ')
+  })()
 
   // How a scheduled fire this process was not awake for is handled.
   const catchupEnabled = sched?.catchup_missed_schedule === true
@@ -594,6 +701,15 @@ export const AutomationsPage: React.FC<Props> = ({
               自动补跑
               <span className="ml-1.5 font-medium text-ink-2">{catchupStateLabel}</span>
             </span>
+            <span>
+              审批策略
+              <span className="ml-1.5 font-medium text-ink-2">
+                {labelOf(APPROVAL_MODE_LABELS, effectiveApprovalMode)}
+              </span>
+              {smartPolicySummary && (
+                <span className="ml-1 text-ink-3">（{smartPolicySummary}）</span>
+              )}
+            </span>
           </div>
         </div>
       </section>
@@ -687,7 +803,7 @@ export const AutomationsPage: React.FC<Props> = ({
               {cronDirty && (
                 <button
                   type="button"
-                  onClick={() => data && syncDraftFromSnapshot(data)}
+                  onClick={() => data && syncCronDraftFromSnapshot(data)}
                   className="pressable h-9 px-3 rounded-[var(--radius-control)] border border-line bg-surface text-[12.5px] text-ink-3 hover:text-ink"
                 >
                   还原
@@ -742,6 +858,166 @@ export const AutomationsPage: React.FC<Props> = ({
           </div>
         </div>
 
+        {/* Smart Approval Stratification & Routine/Sensitive Split Editor */}
+        <div className="rounded-[var(--radius-tile)] bg-bg-sunk/55 p-4 space-y-3.5 dark:border dark:border-line-soft">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <label
+                  htmlFor="automation-approval-mode"
+                  className="block text-[11.5px] font-medium text-ink-3 mb-1"
+                >
+                  写入审批策略
+                </label>
+                <select
+                  id="automation-approval-mode"
+                  value={approvalModeDraft}
+                  disabled={savingApproval}
+                  onChange={(e) => setApprovalModeDraft(e.target.value)}
+                  className="field-input h-9 px-2.5 text-[13px]"
+                >
+                  <option value="smart">智能审批（按敏感级别分层放行）</option>
+                  <option value="always">每次确认（全部写入挂起审批）</option>
+                  <option value="auto">全部自动（受安全阀护栏约束）</option>
+                </select>
+              </div>
+              {policy?.approval_mode === 'auto' && policy.effective_approval_mode === 'smart' && (
+                <span className="chip text-[11.5px] text-amber-ink border-amber/35 bg-amber-soft/60">
+                  安全阀生效：当前按「智能审批」执行
+                </span>
+              )}
+            </div>
+
+            <div className="ml-auto flex items-center gap-2">
+              {approvalDirty && (
+                <button
+                  type="button"
+                  onClick={() => data && syncApprovalDraftFromSnapshot(data)}
+                  className="pressable h-9 px-3 rounded-[var(--radius-control)] border border-line bg-surface text-[12.5px] text-ink-3 hover:text-ink"
+                >
+                  还原
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={
+                  !approvalDirty ||
+                  savingApproval ||
+                  (showSmartControls && parsedThreshold === null)
+                }
+                onClick={handleSaveApprovalPolicy}
+                className="btn-primary-action h-9 gap-1.5 rounded-[var(--radius-control)] px-4 text-[12.5px]"
+              >
+                {savingApproval ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
+                <span>{approvalDirty ? '保存审批策略' : '已生效'}</span>
+              </button>
+            </div>
+          </div>
+
+          <Collapse open={showSmartControls}>
+            <div className="border-t border-line-soft pt-3.5 space-y-3">
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <div className="flex items-start justify-between gap-3 rounded-[var(--radius-control)] border border-line-soft bg-surface/75 px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-semibold text-ink">事故卡自动放行</div>
+                    <p className="mt-0.5 text-[11.5px] text-ink-4">
+                      非私密、非破坏性的协作事故卡在智能审批下自动放行落盘。
+                    </p>
+                  </div>
+                  <Switch
+                    size="sm"
+                    checked={smartIncidentsDraft}
+                    disabled={savingApproval}
+                    onChange={setSmartIncidentsDraft}
+                    ariaLabel="事故卡自动放行"
+                  />
+                </div>
+
+                <div className="flex items-start justify-between gap-3 rounded-[var(--radius-control)] border border-line-soft bg-surface/75 px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-semibold text-ink">
+                      非涉密项目配置页自动放行
+                    </div>
+                    <p className="mt-0.5 text-[11.5px] text-ink-4">
+                      放行不含凭据且未标记私密的项目配置页；既有私密页仍强制审批。
+                    </p>
+                  </div>
+                  <Switch
+                    size="sm"
+                    checked={smartProjectConfigDraft}
+                    disabled={savingApproval}
+                    onChange={setSmartProjectConfigDraft}
+                    ariaLabel="非涉密项目配置页自动放行"
+                  />
+                </div>
+
+                <div className="flex items-start justify-between gap-3 rounded-[var(--radius-control)] border border-line-soft bg-surface/75 px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-semibold text-ink">
+                      同批常规与重大分流执行
+                    </div>
+                    <p className="mt-0.5 text-[11.5px] text-ink-4">
+                      常规项自动落盘，仅重大项推审批；取消分流子批不回退已结算对话。
+                    </p>
+                  </div>
+                  <Switch
+                    size="sm"
+                    checked={splitRoutineDraft}
+                    disabled={savingApproval}
+                    onChange={setSplitRoutineDraft}
+                    ariaLabel="同批常规与重大分流执行"
+                  />
+                </div>
+
+                <div className="flex items-start justify-between gap-3 rounded-[var(--radius-control)] border border-line-soft bg-surface/75 px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <label
+                      htmlFor="automation-high-write-threshold"
+                      className="block text-[12.5px] font-semibold text-ink"
+                    >
+                      自动放行条数阈值
+                    </label>
+                    <p className="mt-0.5 text-[11.5px] text-ink-4">
+                      单批常规写入超过此值时挂起人工审批（1–32 项）。
+                    </p>
+                    {parsedThreshold === null && (
+                      <p className="mt-1 text-[11.5px] text-hot">
+                        请输入 1 至 32 之间的整数
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <input
+                      id="automation-high-write-threshold"
+                      type="number"
+                      min={1}
+                      max={32}
+                      step={1}
+                      disabled={savingApproval}
+                      value={thresholdDraft}
+                      onChange={(e) => setThresholdDraft(e.target.value)}
+                      aria-label="自动放行条数阈值"
+                      className="field-input h-8 w-16 num px-2 text-right text-[13px]"
+                    />
+                    <span className="text-[12px] text-ink-3">项</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2 rounded-[var(--radius-control)] border border-line-soft bg-surface/60 px-3 py-2 text-[12px] text-ink-3">
+                <Shield className="w-3.5 h-3.5 text-accent shrink-0 mt-0.5" />
+                <span>
+                  硬护栏：Skill 新建/追加、删除/覆盖核心、含凭据/私密页始终由人工审批。
+                </span>
+              </div>
+            </div>
+          </Collapse>
+        </div>
+
         {/* 2 KPI readings on the sheet itself, split by one hairline instead of two boxed tiles. */}
         <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
           <div className="p-1">
@@ -755,7 +1031,8 @@ export const AutomationsPage: React.FC<Props> = ({
               <span>待整理对话 {metrics?.pending_sessions ?? 0} 段</span>
               <span>·</span>
               <span>
-                审批方式：{labelOf(APPROVAL_MODE_LABELS, policy?.effective_approval_mode || 'smart')}
+                审批方式：{labelOf(APPROVAL_MODE_LABELS, effectiveApprovalMode)}
+                {smartPolicySummary ? ` · ${smartPolicySummary}` : ''}
               </span>
             </div>
           </div>

@@ -20,6 +20,10 @@ class AutomationScheduleBody(BaseModel):
     daily_cron: str | None = None
     friday_weekly_enabled: bool | None = None
     approval_mode: str | None = None
+    high_write_count_threshold: int | None = None
+    smart_auto_approve_incidents: bool | None = None
+    smart_auto_approve_project_config: bool | None = None
+    split_routine_and_sensitive: bool | None = None
 
 
 class DreamRunBody(BaseModel):
@@ -48,6 +52,19 @@ def build_automations_router(rt: FlywheelRuntime) -> APIRouter:
             if mode not in {"smart", "always", "auto"}:
                 raise HTTPException(status_code=400, detail=f"Invalid approval_mode: {body.approval_mode}")
             wf_patch["approval_mode"] = mode
+        if body.high_write_count_threshold is not None:
+            if body.high_write_count_threshold < 1:
+                raise HTTPException(
+                    status_code=400,
+                    detail="high_write_count_threshold must be >= 1",
+                )
+            wf_patch["high_write_count_threshold"] = body.high_write_count_threshold
+        if body.smart_auto_approve_incidents is not None:
+            wf_patch["smart_auto_approve_incidents"] = body.smart_auto_approve_incidents
+        if body.smart_auto_approve_project_config is not None:
+            wf_patch["smart_auto_approve_project_config"] = body.smart_auto_approve_project_config
+        if body.split_routine_and_sensitive is not None:
+            wf_patch["split_routine_and_sensitive"] = body.split_routine_and_sensitive
         if not wf_patch:
             return {
                 "automations": rt.automation.get_snapshot(),

@@ -212,6 +212,18 @@ class WorkflowConfig(BaseModel):
     friday_weekly_enabled: bool = True
     approval_mode: str = "always"  # smart | always | auto
     high_write_count_threshold: int = 6
+    # Optional smart-approval stratification & same-batch split (all off by default so public
+    # safety defaults remain unchanged):
+    #   smart_auto_approve_incidents      - non-private incident cards pass without pausing under smart/auto.
+    #   smart_auto_approve_project_config - non-private project-config pages pass under smart; pages that
+    #                                       declare sensitivity: private_sensitive or contains_credentials: true
+    #                                       (draft OR existing file on disk) ALWAYS require manual approval.
+    #   split_routine_and_sensitive       - under smart mode, mixed batches auto-execute routine items first
+    #                                       (PASS) and spawn a follow-up approval run (trigger="approval_split")
+    #                                       carrying only the sensitive items.
+    smart_auto_approve_incidents: bool = False
+    smart_auto_approve_project_config: bool = False
+    split_routine_and_sensitive: bool = False
     max_writes_per_run: int = 8
     # Project-domain increment pages (the table / configuration / architecture /
     # algorithm pages the mounted Wiki's `deposit_routing` names) are counted

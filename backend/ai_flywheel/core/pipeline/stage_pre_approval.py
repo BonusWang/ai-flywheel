@@ -33,6 +33,7 @@ from ai_flywheel.adapters.runners.prompts import (
     p03_has_writable_input,
 )
 from ai_flywheel.core.activation import rule_content_version
+from ai_flywheel.core.markdown_utils import parse_frontmatter
 from ai_flywheel.core.pipeline.constants import (
     LANDING_FAILED_REASON,
     PLAN_SOURCE_LABELS,
@@ -57,6 +58,8 @@ from ai_flywheel.core.queue_service import (
 )
 from ai_flywheel.models import (
     INCIDENT_PAGE_TYPE,
+    SENSITIVE_ACTIONS,
+    SENSITIVE_CONFIG_PAGE_TYPE,
     DistillQueueItem,
     NodeStatus,
     PlannedWrite,
@@ -68,6 +71,8 @@ from ai_flywheel.models import (
     SessionRecord,
     SessionStatus,
     WorkflowRunRecord,
+    declares_private_page,
+    is_incident_write,
 )
 from ai_flywheel.plugins.wiki_schema import (
     PRACTICE_CARD_TYPES,
@@ -961,6 +966,41 @@ class PreApprovalStageRunner:
                 )
                 continue
             new_rel, new_md = adapted
+            if new_rel in used_norm_paths and not decision.domain:
+                stem = new_rel[:-3] if new_rel.endswith(".md") else new_rel
+                new_rel = f"{stem}-{len(used_norm_paths) + 1}.md"
+            if not decision.incremental and not decision.passthrough:
+                fm, _ = parse_frontmatter(new_md)
+                adapted_type = str(fm.get("type") or "").strip() if isinstance(fm, dict) else ""
+                if adapted_type and adapted_type != decision.page_type:
+                    decision.page_type = adapted_type
+                    if isinstance(decision.declared, dict):
+                        decision.declared["page_type"] = adapted_type
+                    if isinstance(w.wiki_route, dict):
+                        w.wiki_route = {**w.wiki_route, "page_type": adapted_type}
+                precheck = self.ctx.knowledge.wiki_gate.validate_document(new_rel, new_md)
+                if not precheck.ok:
+                    issue_summary = "；".join(
+                        f"{issue.get('code', 'ERROR')}: {issue.get('message', '')}"
+                        for issue in precheck.issues
+                    )
+                    result.unrouted_docs.append(
+                        {
+                            "title": w.title,
+                            "relative_path": new_rel,
+                            "source_session_keys": list(w.source_session_keys),
+                            "reason": (
+                                f"写前静态门禁校验失败：{issue_summary}"
+                                if issue_summary
+                                else "写前静态门禁校验失败"
+                            ),
+                            "reason_code": "pre_write_validation_failed",
+                            "issues": list(precheck.issues),
+                            "declared": decision.declared,
+                            "evidence": decision.evidence,
+                        }
+                    )
+                    continue
             if decision.page_type == "incident":
                 _, _, inc_file_name = new_rel.rpartition("/")
                 if inc_file_name:
@@ -968,9 +1008,6 @@ class PreApprovalStageRunner:
                 for sk in w.source_session_keys:
                     if str(sk).strip():
                         reserved_incident_sessions.add(f"ai-flywheel session: {str(sk).strip()}".lower())
-            if new_rel in used_norm_paths and not decision.domain:
-                stem = new_rel[:-3] if new_rel.endswith(".md") else new_rel
-                new_rel = f"{stem}-{len(used_norm_paths) + 1}.md"
             index_registration = self.ctx.knowledge.wiki_gate.plan_practice_index_registration(new_rel, new_md)
             wiki_index_registration = self.ctx.knowledge.wiki_gate.plan_wiki_index_registration(new_rel, new_md)
             side_effects: list[dict[str, Any]] = []
@@ -1305,6 +1342,49 @@ class PreApprovalStageRunner:
             },
         )
 
+    def _normalize_smart_approval_flags(self, planned_writes: list[PlannedWrite]) -> None:
+        """Normalize ``requires_approval`` / ``approval_reason`` according to workflow config.
+
+        Hard guardrail: Skill writes, destructive actions, and pages declaring private/credential
+        frontmatter (in the draft OR in the existing file on disk) NEVER lose ``requires_approval``.
+        """
+        wf = self.ctx.cfg.workflow
+        allow_incidents = bool(wf.smart_auto_approve_incidents)
+        allow_project_config = bool(wf.smart_auto_approve_project_config)
+        for w in planned_writes:
+            if w.target_kind != "knowledge_doc":
+                continue
+            if w.action in SENSITIVE_ACTIONS:
+                continue
+            existing_text = (
+                self.ctx.knowledge.wiki_gate.read_domain_page(w.relative_path)
+                if w.relative_path
+                else None
+            )
+            is_private = declares_private_page(w.content_preview) or declares_private_page(existing_text)
+            if is_private:
+                if not w.requires_approval:
+                    w.requires_approval = True
+                    w.approval_reason = w.approval_reason or "涉及含凭据或私密页面，需人工确认后才会落盘"
+                continue
+            if allow_incidents and is_incident_write(w):
+                w.requires_approval = False
+                w.approval_reason = ""
+                continue
+            if allow_project_config:
+                route_type = (
+                    str(w.wiki_route.get("page_type") or "").strip().lower()
+                    if isinstance(w.wiki_route, dict)
+                    else ""
+                )
+                draft_fm, _ = parse_frontmatter(w.content_preview or "")
+                draft_type = str(draft_fm.get("type") or "").strip().lower()
+                existing_fm, _ = parse_frontmatter(existing_text or "") if existing_text else ({}, "")
+                existing_type = str(existing_fm.get("type") or "").strip().lower()
+                if SENSITIVE_CONFIG_PAGE_TYPE in {route_type, draft_type, existing_type}:
+                    w.requires_approval = False
+                    w.approval_reason = ""
+
     def run_p03_route_plan(
         self,
         run: WorkflowRunRecord,
@@ -1342,6 +1422,7 @@ class PreApprovalStageRunner:
             max_physical_paths=routing_ctx.max_physical_paths,
         )
         planned_writes = routing_res.planned_writes
+        self._normalize_smart_approval_flags(planned_writes)
         plan_info.kept_count = len(planned_writes)
         run.planned_writes = planned_writes
         unrouted_reasons = self._record_p03_audit_events(
@@ -1379,6 +1460,8 @@ class PreApprovalStageRunner:
             planned_writes,
             effective_mode,
             high_write_threshold=self.ctx.cfg.workflow.high_write_count_threshold,
+            allow_auto_incidents=bool(self.ctx.cfg.workflow.smart_auto_approve_incidents),
+            allow_auto_project_config=bool(self.ctx.cfg.workflow.smart_auto_approve_project_config),
         )
         if should_pause:
             p04 = self.ctx.get_node(run, "P04_WRITE_VERIFY")

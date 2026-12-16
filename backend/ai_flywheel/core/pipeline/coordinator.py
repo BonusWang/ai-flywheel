@@ -65,6 +65,7 @@ from ai_flywheel.models import (
     RunStatus,
     SessionRecord,
     WorkflowRunRecord,
+    is_sensitive_write,
 )
 from ai_flywheel.storage.db import FlywheelDB
 from ai_flywheel.storage.fs_store import ImmutableFileStore
@@ -273,9 +274,16 @@ class WorkflowOrchestrator:
         planned_writes: list[PlannedWrite],
         approval_mode: str,
         high_write_threshold: int = 6,
+        *,
+        allow_auto_incidents: bool = False,
+        allow_auto_project_config: bool = False,
     ) -> tuple[bool, list[str]]:
         return PipelineContext.needs_manual_approval(
-            planned_writes, approval_mode, high_write_threshold=high_write_threshold
+            planned_writes,
+            approval_mode,
+            high_write_threshold=high_write_threshold,
+            allow_auto_incidents=allow_auto_incidents,
+            allow_auto_project_config=allow_auto_project_config,
         )
 
     @staticmethod
@@ -722,6 +730,7 @@ class WorkflowOrchestrator:
         self._emit_run("run_started", run)
 
         tracker = StageTracker(active_node="P00_PREPARE", t0=time.perf_counter())
+        deferred_sensitive_writes: list[PlannedWrite] = []
         try:
             selected_sessions = self._run_p00_prepare(
                 run,
@@ -756,15 +765,219 @@ class WorkflowOrchestrator:
                 resolved_phase=resolved_phase,
                 simulate_fail_node=simulate_fail_node,
             )
+            if init_approval_mode == "smart" and self.cfg.workflow.split_routine_and_sensitive:
+                allow_incidents = bool(self.cfg.workflow.smart_auto_approve_incidents)
+                allow_project_config = bool(self.cfg.workflow.smart_auto_approve_project_config)
+                routine_writes = [
+                    w
+                    for w in planned_writes
+                    if not is_sensitive_write(
+                        w,
+                        allow_auto_incidents=allow_incidents,
+                        allow_auto_project_config=allow_project_config,
+                    )
+                ]
+                sensitive_writes = [
+                    w.model_copy(deep=True)
+                    for w in planned_writes
+                    if is_sensitive_write(
+                        w,
+                        allow_auto_incidents=allow_incidents,
+                        allow_auto_project_config=allow_project_config,
+                    )
+                ]
+                if (
+                    routine_writes
+                    and sensitive_writes
+                    and len(routine_writes) <= self.cfg.workflow.high_write_count_threshold
+                ):
+                    run.planned_writes = routine_writes
+                    self.db.append_audit_event(
+                        entity_type="workflow_run",
+                        entity_id=run.run_id,
+                        event_type="approval_split_routine_pass",
+                        actor="smart_gate",
+                        summary=(
+                            f"同批分流：先自动放行 {len(routine_writes)} 项常规变更，"
+                            f"其余 {len(sensitive_writes)} 项敏感情项将在主批次完成后进入独立审批"
+                        ),
+                        payload={
+                            "routine_count": len(routine_writes),
+                            "sensitive_count": len(sensitive_writes),
+                            "routine_titles": [w.title for w in routine_writes],
+                            "sensitive_titles": [w.title for w in sensitive_writes],
+                        },
+                    )
+                    self.db.save_workflow_run(run)
+                    planned_writes = routine_writes
+                    deferred_sensitive_writes = sensitive_writes
             if self._handle_approval_gate(run, planned_writes, init_approval_mode):
                 return run
-            return self._execute_post_approval(run, simulate_fail_node=simulate_fail_node)
+            completed = self._execute_post_approval(run, simulate_fail_node=simulate_fail_node)
         except Exception as exc:
             return self._fail_run(
                 run, tracker.active_node, str(exc), tracker.t0, extra_payload=_error_payload_with_telemetry(exc)
             )
         finally:
             self._stop_heartbeat()
+
+        if deferred_sensitive_writes and completed.status == RunStatus.PASS:
+            self._spawn_sensitive_followup_run(
+                parent_run=completed,
+                sensitive_writes=deferred_sensitive_writes,
+                init_approval_mode=init_approval_mode,
+            )
+        return completed
+
+    def _spawn_sensitive_followup_run(
+        self,
+        *,
+        parent_run: WorkflowRunRecord,
+        sensitive_writes: list[PlannedWrite],
+        init_approval_mode: str,
+    ) -> WorkflowRunRecord | None:
+        """Spawn an isolated ``approval_split`` follow-up run holding ONLY the sensitive writes."""
+        child_run_id = self.new_run_id()
+        if not self.db.acquire_workflow_lock(child_run_id):
+            lock = self.db.get_workflow_lock()
+            logger.warning(
+                "Run %s: could not acquire lock for approval_split follow-up %s (held by %s)",
+                parent_run.run_id,
+                child_run_id,
+                lock,
+            )
+            self.db.append_audit_event(
+                entity_type="workflow_run",
+                entity_id=parent_run.run_id,
+                event_type="approval_split_followup_lock_busy",
+                actor="smart_gate",
+                summary=f"无法为 {len(sensitive_writes)} 项敏感情项创建分流审批批次（独占锁被占用）",
+                payload={"child_run_id": child_run_id, "lock": lock},
+            )
+            return None
+
+        child_writes = [w.model_copy(deep=True) for w in sensitive_writes]
+        child_run = WorkflowRunRecord(
+            run_id=child_run_id,
+            trigger="approval_split",
+            phase="daily",
+            runner_mode=parent_run.runner_mode,
+            approval_mode=init_approval_mode,
+            status=RunStatus.RUNNING,
+            admitted_sessions=[],
+            planned_writes=child_writes,
+            nodes=self._new_nodes(),
+            lock_released=False,
+        )
+        try:
+            self.db.save_workflow_run(child_run)
+            self.db.append_audit_event(
+                entity_type="workflow_run",
+                entity_id=child_run_id,
+                event_type="run_started",
+                actor="approval_split",
+                summary=(
+                    f"启动敏感情项分流审批批次（来源父批次={parent_run.run_id}，"
+                    f"待审批={len(child_writes)} 项）"
+                ),
+                payload={
+                    "parent_run_id": parent_run.run_id,
+                    "phase": "daily",
+                    "approval_mode": init_approval_mode,
+                    "runner": parent_run.runner_mode,
+                    "sensitive_count": len(child_writes),
+                },
+            )
+            self._emit_run("run_started", child_run, {"parent_run_id": parent_run.run_id})
+
+            t0 = self._begin_node(child_run, "P00_PREPARE")
+            self._finish_node(
+                child_run,
+                "P00_PREPARE",
+                t0,
+                status=NodeStatus.PASS,
+                summary=f"继承父批次 {parent_run.run_id} 拆分出的 {len(child_writes)} 项敏感情项",
+                payload={"parent_run_id": parent_run.run_id, "split_followup": True},
+            )
+            t0 = self._begin_node(child_run, "P01_BEGIN")
+            self._finish_node(
+                child_run,
+                "P01_BEGIN",
+                t0,
+                status=NodeStatus.PASS,
+                summary=f"独占锁已获取，不重复认领会话（父批次 {parent_run.run_id} 已结算常规项）",
+                payload={
+                    "admitted_sessions": [],
+                    "claimed_queue_ids": [],
+                    "parent_run_id": parent_run.run_id,
+                    "parent_admitted_sessions": list(parent_run.admitted_sessions),
+                },
+            )
+            t0 = self._begin_node(child_run, "P02_REVIEW")
+            self._finish_node(
+                child_run,
+                "P02_REVIEW",
+                t0,
+                status=NodeStatus.PASS,
+                summary=f"复用父批次 {parent_run.run_id} 审查结果（错题与分歧不重复写入）",
+                payload={
+                    "parent_run_id": parent_run.run_id,
+                    "findings": [],
+                    "candidate_mistakes": [],
+                    "candidate_dissents": [],
+                    "rule_evaluations": [],
+                    "preflight_rule_ids": [],
+                    "preflight_rule_sessions": {},
+                    "preflight_rule_versions": {},
+                    "sent_session_keys": [],
+                },
+            )
+            t0 = self._begin_node(child_run, "P03_ROUTE_PLAN")
+            self._finish_node(
+                child_run,
+                "P03_ROUTE_PLAN",
+                t0,
+                status=NodeStatus.PASS,
+                summary=f"待人工确认敏感情项共 {len(child_writes)} 项（父批次 {parent_run.run_id}）",
+                payload={
+                    "parent_run_id": parent_run.run_id,
+                    "planned_count": len(child_writes),
+                    "routine_writes_count": len(parent_run.planned_writes),
+                    "parent_admitted_sessions": list(parent_run.admitted_sessions),
+                },
+            )
+            paused = self._handle_approval_gate(child_run, child_writes, init_approval_mode)
+            if not paused:
+                self.db.release_workflow_lock(child_run_id)
+            self.db.append_audit_event(
+                entity_type="workflow_run",
+                entity_id=parent_run.run_id,
+                event_type="approval_split_followup_created",
+                actor="smart_gate",
+                summary=f"已为 {len(child_writes)} 项敏感情项创建独立审批批次 {child_run.run_id}",
+                payload={
+                    "child_run_id": child_run.run_id,
+                    "sensitive_count": len(child_writes),
+                    "sensitive_titles": [w.title for w in child_writes],
+                },
+            )
+            return child_run
+        except Exception as exc:
+            logger.exception(
+                "Run %s: failed spawning approval_split follow-up %s",
+                parent_run.run_id,
+                child_run_id,
+            )
+            self.db.release_workflow_lock(child_run_id)
+            self.db.append_audit_event(
+                entity_type="workflow_run",
+                entity_id=parent_run.run_id,
+                event_type="approval_split_followup_failed",
+                actor="smart_gate",
+                summary=f"创建敏感情项分流审批批次失败：{exc}",
+                payload={"child_run_id": child_run_id, "error": str(exc)},
+            )
+            return None
 
     def start_run_async(
         self,

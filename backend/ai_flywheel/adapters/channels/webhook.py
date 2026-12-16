@@ -53,7 +53,12 @@ def _read(write: PlannedWrite | dict[str, Any], key: str) -> Any:
     return write.get(key)
 
 
-def _compact_write(write: PlannedWrite | dict[str, Any]) -> dict[str, Any]:
+def _compact_write(
+    write: PlannedWrite | dict[str, Any],
+    *,
+    allow_auto_incidents: bool = False,
+    allow_auto_project_config: bool = False,
+) -> dict[str, Any]:
     """One planned write, reduced to what a webhook receiver needs, fully sanitized."""
     relative_path = _read(write, "relative_path")
     return {
@@ -61,7 +66,11 @@ def _compact_write(write: PlannedWrite | dict[str, Any]) -> dict[str, Any]:
         "target_kind": str(_read(write, "target_kind") or ""),
         "title": sanitize_outbound(str(_read(write, "title") or "")),
         "relative_path": sanitize_outbound(str(relative_path)) if relative_path else None,
-        "sensitive": is_sensitive_write(write),
+        "sensitive": is_sensitive_write(
+            write,
+            allow_auto_incidents=allow_auto_incidents,
+            allow_auto_project_config=allow_auto_project_config,
+        ),
         "approval_reason": sanitize_outbound(str(_read(write, "approval_reason") or "")),
     }
 
@@ -77,6 +86,8 @@ def build_webhook_payload(
     reasons: list[str] | None = None,
     planned_writes: list[PlannedWrite | dict[str, Any]] | None = None,
     sent_at: str | None = None,
+    allow_auto_incidents: bool = False,
+    allow_auto_project_config: bool = False,
 ) -> dict[str, Any]:
     """The wire payload: every string sanitized, every planned write compacted."""
     if event_type not in EVENT_TYPES:
@@ -89,7 +100,14 @@ def build_webhook_payload(
         "summary": sanitize_outbound(summary),
         "portal_url": sanitize_outbound(portal_url),
         "reasons": [sanitize_outbound(reason) for reason in (reasons or [])],
-        "planned_writes": [_compact_write(write) for write in (planned_writes or [])],
+        "planned_writes": [
+            _compact_write(
+                write,
+                allow_auto_incidents=allow_auto_incidents,
+                allow_auto_project_config=allow_auto_project_config,
+            )
+            for write in (planned_writes or [])
+        ],
         "sent_at": sent_at or utc_now_iso(),
     }
 
@@ -164,6 +182,8 @@ class WebhookChannel:
         portal_url: str = "",
         reasons: list[str] | None = None,
         planned_writes: list[PlannedWrite | dict[str, Any]] | None = None,
+        allow_auto_incidents: bool = False,
+        allow_auto_project_config: bool = False,
     ) -> dict[str, Any]:
         """Send one event; routine ``fyi`` notices are opt-in via ``notify_on_fyi``."""
         if not self.cfg.enabled:
@@ -179,5 +199,7 @@ class WebhookChannel:
             portal_url=portal_url,
             reasons=reasons,
             planned_writes=planned_writes,
+            allow_auto_incidents=allow_auto_incidents,
+            allow_auto_project_config=allow_auto_project_config,
         )
         return send_webhook_notification(self.cfg, payload, client=self._client)

@@ -477,41 +477,49 @@ def is_incident_write(write: "PlannedWrite | dict[str, Any]") -> bool:
     return fields is not None and _is_incident(fields)
 
 
-def is_sensitive_write(write: "PlannedWrite | dict[str, Any]") -> bool:
+def is_sensitive_write(
+    write: "PlannedWrite | dict[str, Any]",
+    *,
+    allow_auto_incidents: bool = False,
+    allow_auto_project_config: bool = False,
+) -> bool:
     """The one canonical sensitivity predicate for a planned write.
 
-    The portal, the orchestrator's approval gate and the Feishu card all have to
+    The portal, the orchestrator's approval gate, Webhook and the Feishu card all have to
     agree on which writes are sensitive: if they drift, "approve the routine items
     only" would approve a Skill rewrite the gate meant to hold back.
 
     Accepts both a :class:`PlannedWrite` and the plain dict the Feishu card
     renders, so both sides of the boundary share one implementation.
 
-    A knowledge document is sensitive when it is a page of a Wiki's incident
-    ledger, when it is declared as the project configuration page, or when its
-    draft declares itself a private page. A write the pipeline recognised as one
-    through the mounted Wiki's contract carries ``requires_approval`` and is
-    covered by that flag.
+    Skill changes, destructive actions, drafts declaring a private/credential page,
+    and writes explicitly flagged with ``requires_approval`` are ALWAYS sensitive.
+    Incident ledger pages and non-private ``project-config`` pages are sensitive by
+    default unless exempted by ``allow_auto_incidents`` / ``allow_auto_project_config``.
     """
     fields = _write_fields(write)
     if fields is None:  # defensive: an unknown shape is never "routine"
         return True
     target_kind = fields["target_kind"]
+    content_preview = fields["content_preview"]
     if (
         target_kind == "skill_improvement"
         or fields["requires_approval"]
         or fields["action"] in SENSITIVE_ACTIONS
-        or _is_incident(fields)
+        or declares_private_page(content_preview if isinstance(content_preview, str) else "")
     ):
         return True
+    if _is_incident(fields):
+        return not allow_auto_incidents
     if target_kind != "knowledge_doc":
         return False
     wiki_route = fields["wiki_route"]
-    content_preview = fields["content_preview"]
-    page_type = str(wiki_route.get("page_type") or "").strip().lower() if isinstance(wiki_route, dict) else ""
-    return page_type == SENSITIVE_CONFIG_PAGE_TYPE or declares_private_page(
-        content_preview if isinstance(content_preview, str) else ""
-    )
+    route_type = str(wiki_route.get("page_type") or "").strip().lower() if isinstance(wiki_route, dict) else ""
+    own_type = str(fields["page_type"] or "").strip().lower()
+    page_type = route_type or own_type
+    if page_type == SENSITIVE_CONFIG_PAGE_TYPE:
+        return not allow_auto_project_config
+    return False
 
 
 class NodeExecution(BaseModel):

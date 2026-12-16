@@ -127,6 +127,7 @@ class FeishuChannel:
                 # knowledge_doc / flywheel_rule that needs approval would look routine
                 # and "仅同意常规项" would approve it.
                 "requires_approval": bool(w.requires_approval),
+                "wiki_route": dict(w.wiki_route) if isinstance(w.wiki_route, dict) else None,
                 "side_effects": [dict(effect) for effect in w.side_effects],
             }
             for w in run.planned_writes
@@ -323,6 +324,14 @@ class FeishuChannel:
     def _render_ask(self, card_id: str, run, reasons: list[str]) -> str:
         mode = APPROVAL_MODE_LABEL.get(getattr(run, "approval_mode", ""), "人工审批")
         label = f"{run.batch_date} #{run.batch_seq:02d}"
+        routine_count = 0
+        if getattr(run, "trigger", "") == "approval_split":
+            for node in getattr(run, "nodes", []) or []:
+                if getattr(node, "node_id", "") == "P03_ROUTE_PLAN" and isinstance(
+                    getattr(node, "payload", None), dict
+                ):
+                    routine_count = int(node.payload.get("routine_writes_count") or 0)
+                    break
         return render_ask_card(
             card_id=card_id,
             batch_label=label,
@@ -330,6 +339,9 @@ class FeishuChannel:
             reasons=reasons,
             writes=self._card_writes(run),
             portal_url=self._portal_url(),
+            routine_count=routine_count,
+            allow_auto_incidents=bool(self.cfg.workflow.smart_auto_approve_incidents),
+            allow_auto_project_config=bool(self.cfg.workflow.smart_auto_approve_project_config),
         )
 
     def _ask_card_json(self, row: dict, card: dict, run) -> str:
@@ -468,7 +480,17 @@ class FeishuChannel:
         indices = None
         if mode == "routine":
             card_writes = self._card_writes(run)
-            indices = [i for i, card_write in enumerate(card_writes) if not is_sensitive(card_write)]
+            allow_incidents = bool(self.cfg.workflow.smart_auto_approve_incidents)
+            allow_project_config = bool(self.cfg.workflow.smart_auto_approve_project_config)
+            indices = [
+                i
+                for i, card_write in enumerate(card_writes)
+                if not is_sensitive(
+                    card_write,
+                    allow_auto_incidents=allow_incidents,
+                    allow_auto_project_config=allow_project_config,
+                )
+            ]
         # The chosen option is recorded on the card, so the outcome says which of the
         # three buttons was pressed.
         self._execute(
