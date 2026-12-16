@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from datetime import date
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Collection
 
 import yaml
 
@@ -178,33 +178,61 @@ def routable_page_types(schema: dict[str, Any], card_body_mappers: dict[str, Any
     return routable
 
 
-def discover_domain_pages(domain_dir: Path, *, limit: int = DOMAIN_INVENTORY_LIMIT) -> list[str]:
+def discover_domain_pages(
+    domain_dir: Path,
+    *,
+    limit: int = DOMAIN_INVENTORY_LIMIT,
+    allowed_types: Collection[str] | None = None,
+) -> list[str]:
     """Basenames of the pages a project already holds in one domain directory.
 
     Direct children only: hidden files, archived pages and nested folders are not pages
-    of the domain. Sorted by name and capped at ``limit``, which is all the planning
-    prompt needs.
+    of the domain. When ``allowed_types`` is given, pages whose frontmatter explicitly
+    declares another ``type`` (such as ``project-config-index`` or
+    ``project-knowledge-index``) are omitted so P03 never picks a non-domain index page
+    as an update target only for the route gate to refuse it. Sorted by name and capped
+    at ``limit``, which is all the planning prompt needs.
     """
+    allowed = (
+        {str(item).strip().lower() for item in allowed_types if str(item).strip()}
+        if allowed_types is not None
+        else None
+    )
     try:
         if not domain_dir.is_dir():
             return []
-        names = sorted(
+        candidates = sorted(
             (
-                page.stem
+                page
                 for page in domain_dir.iterdir()
                 if page.is_file()
                 and page.suffix.lower() == ".md"
                 and not page.name.startswith(".")
                 and not page.name.startswith("archive-")
             ),
-            key=str.lower,
+            key=lambda page: page.stem.lower(),
         )
     except OSError:
         return []
-    return names[:limit]
+    names: list[str] = []
+    for page in candidates:
+        if allowed:
+            fm = parse_frontmatter_file(page)
+            declared_type = str((fm or {}).get("type") or "").strip().lower()
+            if declared_type and declared_type not in allowed:
+                continue
+        names.append(page.stem)
+        if len(names) >= limit:
+            break
+    return names
 
 
-def discover_practice_projects(projects_root: Path, *, domain_subdirs: Any = ()) -> list[dict[str, Any]]:
+def discover_practice_projects(
+    projects_root: Path,
+    *,
+    domain_subdirs: Any = (),
+    domain_allowed_types: dict[str, Collection[str]] | None = None,
+) -> list[dict[str, Any]]:
     """Dynamically inspect mounted Wiki project dirs that host a 实战笔记/ folder (zero hardcoded names).
 
     Each candidate carries the identifiers and the one-line description declared on its
@@ -236,7 +264,11 @@ def discover_practice_projects(projects_root: Path, *, domain_subdirs: Any = ())
                 candidate["aliases"] = _index_aliases(fm.get("aliases"))
                 candidate["description"] = " ".join(str(fm.get("description") or "").split())
         if domain_subdirs:
-            candidate["domain_inventory"] = {subdir: discover_domain_pages(child / subdir) for subdir in domain_subdirs}
+            allowed_map = domain_allowed_types or {}
+            candidate["domain_inventory"] = {
+                subdir: discover_domain_pages(child / subdir, allowed_types=allowed_map.get(subdir))
+                for subdir in domain_subdirs
+            }
         found.append(candidate)
     return found
 

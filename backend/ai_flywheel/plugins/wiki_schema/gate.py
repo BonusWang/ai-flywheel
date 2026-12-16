@@ -149,7 +149,16 @@ class WikiGate:
                 )
             ),
             projects=self._discover_practice_projects(
-                projects_root, domain_subdirs=deposit.subdirs if deposit is not None else ()
+                projects_root,
+                domain_subdirs=deposit.subdirs if deposit is not None else (),
+                domain_allowed_types=(
+                    {
+                        item["subdir"]: set(item.get("page_types") or ())
+                        for item in deposit.domains
+                    }
+                    if deposit is not None
+                    else None
+                ),
             ),
             evidence_page_types=card_types,
             deposit_routing=deposit,
@@ -193,9 +202,17 @@ class WikiGate:
         return routable_page_types(schema, _CARD_BODY_MAPPERS)
 
     def _discover_practice_projects(
-        self, projects_root: Path, *, domain_subdirs: Any = ()
+        self,
+        projects_root: Path,
+        *,
+        domain_subdirs: Any = (),
+        domain_allowed_types: dict[str, set[str]] | None = None,
     ) -> list[dict[str, Any]]:
-        return discover_practice_projects(projects_root, domain_subdirs=domain_subdirs)
+        return discover_practice_projects(
+            projects_root,
+            domain_subdirs=domain_subdirs,
+            domain_allowed_types=domain_allowed_types,
+        )
 
     def _route_context(self, schema: dict[str, Any], candidates: RoutingCandidates) -> RouteContext:
         projects_root_rel = self.schema_loader.projects_root_rel(schema)

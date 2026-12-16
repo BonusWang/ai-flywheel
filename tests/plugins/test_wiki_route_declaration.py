@@ -2421,6 +2421,55 @@ def test_routing_candidates_offer_the_domain_pages_and_each_projects_inventory(t
     assert DOMAIN_INVENTORY_LIMIT == 100
 
 
+def test_domain_inventory_excludes_non_domain_index_pages(tmp_path: Path):
+    """领域目录下的非领域正文索引页（如 project-config-index）不进入 domain_inventory，且路由门仍 fail-closed。"""
+    rt = _deposit_runtime(tmp_path)
+    root = rt.knowledge.root
+    _write(root, DATABASE_REL, DATABASE_PAGE)
+    config_index = (
+        "---\n"
+        "title: alpha 配置索引\n"
+        "description: 项目配置索引页\n"
+        "type: project-config-index\n"
+        "project_id: alpha\n"
+        "created: 2026-11-01\n"
+        "updated: 2026-11-01\n"
+        "status: active\n"
+        "---\n\n"
+        "# alpha 配置索引\n"
+    )
+    algo_index = (
+        "---\n"
+        "title: alpha 算法索引\n"
+        "description: 业务算法索引页\n"
+        "type: project-knowledge-index\n"
+        "project_id: alpha\n"
+        "created: 2026-11-01\n"
+        "updated: 2026-11-01\n"
+        "status: active\n"
+        "---\n\n"
+        "# alpha 算法索引\n"
+    )
+    _write(root, _page(CONFIG_DIR, "配置索引"), config_index)
+    _write(root, _page("业务算法", "算法索引"), algo_index)
+
+    candidates = rt.knowledge.wiki_gate.routing_candidates()
+    alpha = candidates.projects[0]
+    assert alpha["domain_inventory"][CONFIG_DIR] == ["database"]
+    assert alpha["domain_inventory"]["业务算法"] == []
+
+    # 直接以 project-config 路由更新配置索引页时，路由门仍按类型不匹配 fail-closed 拒绝。
+    wrong = _domain_route(
+        rt,
+        _page(CONFIG_DIR, "配置索引"),
+        DATABASE_INCREMENT,
+        action="update",
+        wiki_route={"page_type": "project-config", "project": "alpha", "reason": "会话查证了本项目配置"},
+    )
+    assert (wrong.routed, wrong.reason_code) == (False, "update_target_type_mismatch")
+    assert "project-config-index" in wrong.detail and "project-config" in wrong.detail
+
+
 def test_candidates_of_a_wiki_without_deposit_routing_keep_their_shape(tmp_path: Path):
     rt = _deposit_runtime(tmp_path, schema=SCHEMA)
     gate = rt.knowledge.wiki_gate
