@@ -7,7 +7,6 @@ import type {
   GrowthMetricsLive,
   KnowledgeDocSummary,
   MistakeObservation,
-  OutcomeRecord,
   PolicyItem,
   PolicySet,
   RetroItem,
@@ -16,16 +15,15 @@ import type {
   SkillAssetRecord,
 } from '../../types'
 
-export type GovernanceTabKey = 'rules' | 'clues' | 'assets' | 'outcomes' | 'guidelines'
+export type GovernanceTabKey = 'rules' | 'guidelines' | 'action' | 'assets'
 
 type SliceKey = 'growth' | 'coreCard' | GovernanceTabKey
 
 const INITIAL_LOADED_TABS: Record<GovernanceTabKey, boolean> = {
   rules: false,
-  clues: false,
-  assets: false,
-  outcomes: false,
   guidelines: false,
+  action: false,
+  assets: false,
 }
 
 interface UseGovernanceDataOptions {
@@ -38,8 +36,7 @@ interface UseGovernanceDataOptions {
 /**
  * Per-tab lazy data loader for GovernancePage.
  *
- * Replaces the previous 11-request `Promise.all` fan-out:
- * - Always fetches lightweight `growthMetrics` for the top 3-metric health bar.
+ * - Always fetches lightweight `growthMetrics` for inactive-tab alert hints and active-rule count.
  * - Fetches ONLY the active tab's endpoints on mount and caches each tab slice by epoch.
  * - Loads inactive tabs lazily on first switch (or after staleness from SSE / mutations).
  * - Fetches `coreCard` lazily when the user opens the modal.
@@ -67,8 +64,6 @@ export function useGovernanceData({
   const [skills, setSkills] = useState<SkillAssetRecord[]>([])
   const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDocSummary[]>([])
 
-  const [outcomes, setOutcomes] = useState<OutcomeRecord[]>([])
-
   const [policies, setPolicies] = useState<PolicySet | null>(null)
   const [policiesError, setPoliciesError] = useState<string | null>(null)
 
@@ -82,10 +77,9 @@ export function useGovernanceData({
     growth: 0,
     coreCard: 0,
     rules: 0,
-    clues: 0,
-    assets: 0,
-    outcomes: 0,
     guidelines: 0,
+    action: 0,
+    assets: 0,
   })
   const loadedEpochRef = useRef<Partial<Record<SliceKey, number>>>({})
   const inflightEpochRef = useRef<Partial<Record<SliceKey, number>>>({})
@@ -174,28 +168,6 @@ export function useGovernanceData({
         setDissentsByRule(rRes.dissents_by_rule || {})
         setAudit(aRes)
         setAuditError(aRes ? null : auditFailure ? errorMessage(auditFailure, '规则审计不可用') : null)
-      } else if (tabKey === 'clues') {
-        const [oRes, dRes, qRes] = await Promise.all([
-          api.listObservations(),
-          api.listDissents().catch(() => ({ dissents: [] })),
-          api.listRetro(),
-        ])
-        if (seq !== seqRef.current.clues) return
-        setObservations(oRes.observations)
-        setDissents(dRes.dissents || [])
-        setRetros(qRes.items)
-      } else if (tabKey === 'assets') {
-        const [sRes, kRes] = await Promise.all([
-          api.listSkills().catch(() => ({ skills: [], probed_count: 0 })),
-          api.listKnowledge().catch(() => ({ sink_type: '', root: '', documents: [] })),
-        ])
-        if (seq !== seqRef.current.assets) return
-        setSkills(sRes.skills)
-        setKnowledgeDocs(kRes.documents)
-      } else if (tabKey === 'outcomes') {
-        const outRes = await api.listOutcomes().catch(() => ({ outcomes: [] }))
-        if (seq !== seqRef.current.outcomes) return
-        setOutcomes(outRes.outcomes)
       } else if (tabKey === 'guidelines') {
         let policyFailure: unknown = null
         const pRes = await api.listPolicies().catch((e: unknown) => {
@@ -209,6 +181,24 @@ export function useGovernanceData({
           setLoadedTabs((prev) => (prev.guidelines ? prev : { ...prev, guidelines: true }))
           return
         }
+      } else if (tabKey === 'action') {
+        const [oRes, dRes, qRes] = await Promise.all([
+          api.listObservations(),
+          api.listDissents().catch(() => ({ dissents: [] })),
+          api.listRetro(),
+        ])
+        if (seq !== seqRef.current.action) return
+        setObservations(oRes.observations)
+        setDissents(dRes.dissents || [])
+        setRetros(qRes.items)
+      } else if (tabKey === 'assets') {
+        const [sRes, kRes] = await Promise.all([
+          api.listSkills().catch(() => ({ skills: [], probed_count: 0 })),
+          api.listKnowledge().catch(() => ({ sink_type: '', root: '', documents: [] })),
+        ])
+        if (seq !== seqRef.current.assets) return
+        setSkills(sRes.skills)
+        setKnowledgeDocs(kRes.documents)
       }
       loadedEpochRef.current[tabKey] = targetEpoch
       setLoadedTabs((prev) => (prev[tabKey] ? prev : { ...prev, [tabKey]: true }))
@@ -269,7 +259,7 @@ export function useGovernanceData({
   /**
    * Reload after a user mutation inside the active tab.
    * Marks inactive tabs & coreCard stale (for next open/switch) and refreshes ONLY
-   * `growth` + the active tab, avoiding the old 11-request storm and self-refresh double-fetch.
+   * `growth` + the active tab, avoiding request storms and self-refresh double-fetches.
    */
   const reloadActive = useCallback(async () => {
     const nextEpoch = (epochRef.current += 1)
@@ -308,7 +298,6 @@ export function useGovernanceData({
     retros,
     skills,
     knowledgeDocs,
-    outcomes,
     policies,
     policiesError,
     coreCard,

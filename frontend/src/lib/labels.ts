@@ -164,12 +164,28 @@ export const DISSENT_STATUS_LABELS: Record<string, string> = {
   dismissed: '已忽略',
 }
 
-/** Unified outcome status labels (used by OutcomesLedgerTab & StatusBadge). */
+/** Unified outcome status labels (used by StatusBadge and backend enum parity). */
 export const OUTCOME_STATUS_LABELS: Record<string, string> = {
   success: '已通过',
   partial: '部分完成',
   failed: '未通过',
   unverified: '未验证',
+}
+
+/** Evidence verification kinds matching backend `VerificationKind`. */
+export const CHECK_KIND_LABELS: Record<string, string> = {
+  real: '实测',
+  test: '单测',
+  static: '静态',
+  unknown: '未知',
+}
+
+/** Check execution outcomes matching backend `CheckResult`. */
+export const CHECK_RESULT_LABELS: Record<string, string> = {
+  pass: '通过',
+  fail: '失败',
+  skipped: '跳过',
+  unknown: '未知',
 }
 
 export const DOMAIN_LABELS: Record<string, string> = {

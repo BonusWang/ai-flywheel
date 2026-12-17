@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { useEscapeLayer } from '../../lib/overlayEscape'
 
 /**
  * Two-step inline confirmation button for destructive or irreversible actions.
@@ -40,17 +41,9 @@ export const ConfirmButton: React.FC<{
     if (disabled && armed) disarm()
   }, [disabled, armed])
 
-  useEffect(() => {
-    if (!armed) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation()
-        disarm()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [armed])
+  useEscapeLayer(armed, () => {
+    disarm()
+  })
 
   useEffect(() => {
     return () => {

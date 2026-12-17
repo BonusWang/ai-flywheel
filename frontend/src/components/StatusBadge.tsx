@@ -83,11 +83,57 @@ const SEVERITY_DOT: Record<string, string> = {
   green_minor: 'bg-ok',
 }
 
+const DOT_COLOR_MAP: Record<string, { dot: string; text: string }> = {
+  PASS: { dot: 'bg-ok', text: 'text-ok-ink' },
+  success: { dot: 'bg-ok', text: 'text-ok-ink' },
+  verified_active: { dot: 'bg-ok', text: 'text-ok-ink' },
+  processed: { dot: 'bg-ok', text: 'text-ok-ink' },
+  resolved: { dot: 'bg-ok', text: 'text-ok-ink' },
+  merged: { dot: 'bg-ok', text: 'text-ok-ink' },
+  green_minor: { dot: 'bg-ok', text: 'text-ok-ink' },
+  promoted: { dot: 'bg-ok', text: 'text-ok-ink' },
+
+  RUNNING: { dot: 'bg-accent', text: 'text-accent-ink' },
+  in_progress: { dot: 'bg-accent', text: 'text-accent-ink' },
+  in_review: { dot: 'bg-accent', text: 'text-accent-ink' },
+  queued: { dot: 'bg-accent', text: 'text-accent-ink' },
+
+  AWAITING_APPROVAL: { dot: 'bg-amber', text: 'text-amber-ink' },
+  unverified_active: { dot: 'bg-amber', text: 'text-amber-ink' },
+  unverified: { dot: 'bg-amber', text: 'text-amber-ink' },
+  PARTIAL: { dot: 'bg-amber', text: 'text-amber-ink' },
+  partial: { dot: 'bg-amber', text: 'text-amber-ink' },
+  pending: { dot: 'bg-amber', text: 'text-amber-ink' },
+  open: { dot: 'bg-amber', text: 'text-amber-ink' },
+  yellow_caught: { dot: 'bg-amber', text: 'text-amber-ink' },
+  observing: { dot: 'bg-amber', text: 'text-amber-ink' },
+  needs_recheck: { dot: 'bg-amber', text: 'text-amber-ink' },
+  parked: { dot: 'bg-amber', text: 'text-amber-ink' },
+
+  FAILED: { dot: 'bg-hot', text: 'text-hot' },
+  failed: { dot: 'bg-hot', text: 'text-hot' },
+  needs_revision: { dot: 'bg-hot', text: 'text-hot' },
+  high: { dot: 'bg-hot', text: 'text-hot' },
+  red_silent: { dot: 'bg-hot', text: 'text-hot' },
+  dead_letter: { dot: 'bg-hot', text: 'text-hot' },
+
+  CANCELLED: { dot: 'bg-ink-4', text: 'text-ink-3' },
+  PENDING: { dot: 'bg-ink-4', text: 'text-ink-4' },
+  SKIPPED: { dot: 'bg-ink-4', text: 'text-ink-4' },
+  dormant: { dot: 'bg-ink-4', text: 'text-ink-3' },
+  retired: { dot: 'bg-ink-4', text: 'text-ink-4' },
+  archived: { dot: 'bg-ink-4', text: 'text-ink-4' },
+  dismissed: { dot: 'bg-ink-4', text: 'text-ink-4' },
+  excluded: { dot: 'bg-ink-4', text: 'text-ink-4' },
+  withdrawn: { dot: 'bg-ink-4', text: 'text-ink-4' },
+}
+
 export const StatusBadge: React.FC<{
   status: string
   dictType?: string
+  variant?: 'pill' | 'dot'
   className?: string
-}> = ({ status, dictType, className = '' }) => {
+}> = ({ status, dictType, variant = 'pill', className = '' }) => {
   const dicts = useDicts()
   const style = STATUS_STYLES[status] || 'bg-bg-sunk text-ink-3 border-line'
   const fallback = LABELS[status] || status
@@ -106,6 +152,20 @@ export const StatusBadge: React.FC<{
       )
   const dotColor = SEVERITY_DOT[status]
   const isLive = status === 'RUNNING' || status === 'in_progress'
+
+  if (variant === 'dot') {
+    const tone = DOT_COLOR_MAP[status] || { dot: 'bg-ink-4', text: 'text-ink-3' }
+    return (
+      <span
+        className={`inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium ${tone.text} ${className}`}
+      >
+        <span
+          className={`${isLive ? 'status-dot-live' : 'size-1.5 rounded-full'} shrink-0 ${tone.dot}`}
+        />
+        <span>{label}</span>
+      </span>
+    )
+  }
 
   return (
     <span

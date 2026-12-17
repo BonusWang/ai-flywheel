@@ -58,7 +58,7 @@ export const ThemeSwitch: React.FC<{ className?: string }> = ({ className = '' }
     >
       <span
         aria-hidden="true"
-        className="absolute inset-y-[3px] left-[3px] w-[calc((100%-6px)/3)] rounded-full border border-line bg-surface shadow-[var(--shadow-card)] transition-transform duration-[220ms] ease-[var(--ease-out-quint)]"
+        className="pointer-events-none absolute inset-y-[3px] left-[3px] w-[calc((100%-6px)/3)] rounded-full border border-line bg-surface shadow-[var(--shadow-card)] transition-transform duration-[220ms] ease-[var(--ease-out-quint)]"
         style={{ transform: `translate3d(${index * 100}%, 0, 0)` }}
       />
       {OPTIONS.map((o) => (

@@ -1,22 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { ChevronDown, Layers, Plus } from 'lucide-react'
+import { Layers, Plus } from 'lucide-react'
 import type { RouteIntent } from '../App'
-import { PillTabs } from '../components/PageLayout'
-import { AssetsFreshnessTab } from '../components/rules/AssetsFreshnessTab'
-import { CluesObservationsTab } from '../components/rules/CluesObservationsTab'
+import { PageHeader, PageShell, UnderlineTabs } from '../components/PageLayout'
+import { AssetsFreshnessTab, countAssetAlerts } from '../components/rules/AssetsFreshnessTab'
+import { CluesObservationsTab, countActionableClues } from '../components/rules/CluesObservationsTab'
 import { CoreCardModal } from '../components/rules/CoreCardModal'
-import { OutcomesLedgerTab } from '../components/rules/OutcomesLedgerTab'
 import { PolicyYamlTab } from '../components/rules/PolicyYamlTab'
 import { RulesListTab } from '../components/rules/RulesListTab'
-import {
-  useGovernanceData,
-  type GovernanceTabKey,
-} from '../components/rules/useGovernanceData'
-import { AnimatedNumber } from '../components/ui/AnimatedNumber'
-import { Collapse } from '../components/ui/Collapse'
-import { dictLabel, useDicts } from '../lib/DictsContext'
-import { RULE_AUDIT_ACTION_LABELS, RULE_STATUS_LABELS } from '../lib/labels'
-import type { OverviewResponse, RuleAuditItem, RuleRecord } from '../types'
+import { RulesSlotBar } from '../components/rules/RulesSlotBar'
+import { useGovernanceData, type GovernanceTabKey } from '../components/rules/useGovernanceData'
+import type { OverviewResponse, RuleAuditItem } from '../types'
 
 interface Props {
   overview?: OverviewResponse | null
@@ -25,33 +18,20 @@ interface Props {
   intent?: RouteIntent
 }
 
-const RULE_STATUS_ORDER: Array<'all' | RuleRecord['status']> = [
-  'all',
-  'verified_active',
-  'unverified_active',
-  'needs_revision',
-  'dormant',
-  'parked',
-  'retired',
-]
-
-/** The audit's verdicts, most actionable first; `keep` is the one that asks for nothing. */
-const AUDIT_ORDER: ReadonlyArray<RuleAuditItem['action']> = [
-  'merge',
-  'demote_to_card',
-  'suggest_park',
-  'graduate_to_code',
-  'keep',
-]
-
 const TabSkeleton: React.FC = () => (
-  <div className="card p-5 space-y-3" aria-busy="true">
-    <div className="skeleton-block h-5 w-44" />
-    <div className="skeleton-block h-14 w-full" />
-    <div className="skeleton-block h-14 w-full" />
-    <div className="skeleton-block h-14 w-full" />
+  <div className="wb-list p-4 space-y-2.5" aria-busy="true">
+    <div className="skeleton-block h-10 w-full" />
+    <div className="skeleton-block h-10 w-full" />
+    <div className="skeleton-block h-10 w-full" />
   </div>
 )
+
+function resolveIntentTab(intent?: RouteIntent): GovernanceTabKey | null {
+  if (intent?.rulesTab) return intent.rulesTab
+  if (intent?.cluesSub) return 'action'
+  if (intent?.assetsDocFilter || intent?.assetsSkillFilter) return 'assets'
+  return null
+}
 
 export const GovernancePage: React.FC<Props> = ({
   overview,
@@ -59,435 +39,201 @@ export const GovernancePage: React.FC<Props> = ({
   onGlobalRefresh,
   intent,
 }) => {
-  const dicts = useDicts()
-  const [tab, setTab] = useState<GovernanceTabKey>(intent?.rulesTab || 'rules')
-  const [auditOpen, setAuditOpen] = useState(false)
+  const [tab, setTab] = useState<GovernanceTabKey>(() => resolveIntentTab(intent) || 'rules')
   const [showCoreCard, setShowCoreCard] = useState(false)
-  const [filter, setFilter] = useState<string>('all')
   const [showCreate, setShowCreate] = useState(false)
+  const [focusRuleRequest, setFocusRuleRequest] = useState<{
+    ruleId: string
+    nonce: number
+  } | null>(null)
 
   useEffect(() => {
     if (!intent?.nonce) return
-    if (intent.rulesTab) setTab(intent.rulesTab)
-  }, [intent?.nonce, intent?.rulesTab])
+    const next = resolveIntentTab(intent)
+    if (next) setTab(next)
+  }, [
+    intent,
+    intent?.nonce,
+    intent?.rulesTab,
+    intent?.cluesSub,
+    intent?.assetsDocFilter,
+    intent?.assetsSkillFilter,
+  ])
 
-  const {
-    growth,
-    growthLoaded,
-    rules,
-    dissentsByRule,
-    audit,
-    auditError,
-    observations,
-    dissents,
-    retros,
-    skills,
-    knowledgeDocs,
-    outcomes,
-    policies,
-    policiesError,
-    coreCard,
-    coreCardLoading,
-    loadedTabs,
-    reloadActive,
-    retryPolicies,
-    updatePolicyInCache,
-    updateCoreCardInCache,
-  } = useGovernanceData({
+  const gov = useGovernanceData({
     activeTab: tab,
     refreshToken,
     coreCardOpen: showCoreCard,
     onGlobalRefresh,
   })
 
-  const actionRequiredCount = useMemo(
-    () =>
-      observations.filter(
-        (o) =>
-          o.status === 'observing' &&
-          (o.severity_grade === 'red_silent' || o.occurrence_count >= 3)
-      ).length + dissents.filter((d) => d.status === 'open').length,
-    [observations, dissents]
-  )
-
-  const statusCounts = useMemo(() => {
-    const counts: Record<string, number> = { all: rules.length }
-    for (const r of rules) {
-      counts[r.status] = (counts[r.status] || 0) + 1
-    }
-    return counts
-  }, [rules])
-
-  // Hide empty secondary status chips so users never click into dead ends
-  const visibleStatusFilters = useMemo(
-    () =>
-      RULE_STATUS_ORDER.filter(
-        (k) =>
-          k === 'all' ||
-          k === filter ||
-          k === 'verified_active' ||
-          k === 'unverified_active' ||
-          (statusCounts[k] || 0) > 0
-      ),
-    [filter, statusCounts]
-  )
-
-  const filteredRules = filter === 'all' ? rules : rules.filter((r) => r.status === filter)
-
-  /** The audit's verdict on each rule, by rule id; absent until the audit has loaded. */
   const auditById = useMemo(() => {
     const out: Record<string, RuleAuditItem> = {}
-    for (const item of audit?.items ?? []) out[item.rule_id] = item
+    for (const item of gov.audit?.items ?? []) out[item.rule_id] = item
     return out
-  }, [audit])
+  }, [gov.audit])
 
-  // Both counts mean the same thing to the backend (`verified_active` + `unverified_active`);
-  // the audit is the one that also knows the cap.
-  const activeRules = audit?.active_rules ?? growth?.active_rule_count ?? 0
-  const maxActive = audit?.max_active_rules ?? 0
-  const overCap = audit?.over_cap ?? false
-  const fill = maxActive > 0 ? Math.min(100, (activeRules / maxActive) * 100) : 0
-  const auditDetailCount =
-    (audit?.merge_candidates.length ?? 0) +
-    (audit?.demote_to_card_candidates.length ?? 0) +
-    (audit?.graduate_to_code_candidates.length ?? 0)
+  const rulesTabCount = useMemo(() => {
+    if (gov.audit?.active_rules !== undefined) return gov.audit.active_rules
+    if (gov.growth?.active_rule_count !== undefined) return gov.growth.active_rule_count
+    if (gov.loadedTabs.rules) {
+      return gov.rules.filter(
+        (r) => r.status === 'verified_active' || r.status === 'unverified_active'
+      ).length
+    }
+    const byStatus = overview?.metrics.rules_by_status
+    if (!byStatus) return undefined
+    return (byStatus.verified_active || 0) + (byStatus.unverified_active || 0)
+  }, [gov.audit, gov.growth, gov.loadedTabs.rules, gov.rules, overview?.metrics.rules_by_status])
+
+  const activeRules = rulesTabCount ?? 0
   const overridden = useMemo(
-    () => Object.values(policies ?? {}).filter((item) => item._has_ui_override).length,
-    [policies]
+    () => Object.values(gov.policies ?? {}).filter((item) => item._has_ui_override).length,
+    [gov.policies]
+  )
+  const actionRequiredCount = useMemo(
+    () => countActionableClues(gov.observations, gov.dissents, gov.retros),
+    [gov.observations, gov.dissents, gov.retros]
+  )
+  const assetsIssueCount = useMemo(
+    () => countAssetAlerts(gov.skills, gov.knowledgeDocs),
+    [gov.skills, gov.knowledgeDocs]
   )
 
+  const actionHintCount =
+    (gov.growth ? gov.growth.red_count + gov.growth.open_dissent_count : 0) +
+    (overview?.metrics.open_retro_count ?? 0)
+  const assetsAlertCount = gov.growth
+    ? gov.growth.expired_card_count + gov.growth.stale_skill_count
+    : 0
+
   return (
-    <div className="mx-auto max-w-[var(--page-max-wide)] space-y-5">
-      <header className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-line">
-        <div>
-          <h1 className="text-[24px] font-semibold leading-[1.3] text-ink">规则与进化</h1>
-          <p className="text-[13.5px] text-ink-3 mt-1">
-            管理避坑规则、错题与分歧、Skill 使用效果与笔记保鲜、完工验收记录及 AI 执行规矩。
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowCoreCard(true)}
-            className="pressable inline-flex items-center gap-1.5 h-8 px-3 rounded-[var(--radius-control)] border border-line bg-surface text-[12.5px] text-ink-2 hover:border-line-strong hover:text-ink"
-          >
-            <Layers className="w-3.5 h-3.5 text-accent" />
-            <span>随身速查卡{coreCard ? ` (${coreCard.lines}/200)` : ''}</span>
-          </button>
-          {tab === 'rules' && (
+    <PageShell>
+      <PageHeader
+        title="规则与规矩"
+        subtitle="管理避坑规则、执行规矩、待拍板异常与资产保鲜，保持规则少而精、始终有效。"
+        actions={
+          <>
             <button
               type="button"
-              onClick={() => setShowCreate((v) => !v)}
-              aria-expanded={showCreate}
-              className={`pressable inline-flex items-center gap-1.5 h-8 px-3.5 rounded-[var(--radius-control)] text-[12.5px] font-medium ${
-                showCreate
-                  ? 'border border-accent/45 bg-accent-soft text-accent-ink'
-                  : 'bg-accent text-accent-contrast hover:bg-accent-ink'
-              }`}
+              onClick={() => setShowCoreCard(true)}
+              className="btn-secondary"
             >
-              <Plus
-                className={`w-3.5 h-3.5 transition-transform duration-200 ease-[var(--ease-out-quint)] ${
-                  showCreate ? 'rotate-45' : ''
-                }`}
-              />
-              <span>{showCreate ? '收起表单' : '新增规则'}</span>
+              <Layers className="w-3.5 h-3.5 text-accent" />
+              <span>随身速查卡{gov.coreCard ? ` (${gov.coreCard.lines}/200)` : ''}</span>
             </button>
-          )}
-        </div>
-      </header>
-
-      {/* Compact 3-metric growth health bar */}
-      {growth ? (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[12.5px]">
-          <button
-            type="button"
-            onClick={() => setTab('clues')}
-            className="card-interactive px-4 py-3 flex items-center justify-between gap-2 text-left"
-          >
-            <div>
-              <div className="text-[11.5px] text-ink-4">错题观察池</div>
-              <div className="mt-0.5 text-[15px] font-semibold text-ink num flex items-center gap-2 flex-wrap">
-                <span>
-                  <AnimatedNumber value={growth.observing_pool_count} /> 条待观察
-                </span>
-                {growth.red_count > 0 && (
-                  <span className="inline-flex items-center gap-1 text-[12px] text-hot font-medium">
-                    <span className="size-1.5 rounded-full bg-hot" />
-                    {growth.red_count} 条漏检
-                  </span>
-                )}
-              </div>
-            </div>
-            <span className="text-[11.5px] text-ink-4 shrink-0 whitespace-nowrap">
-              {growth.sample_sufficient
-                ? `自查拦截 ${Math.round(growth.self_catch_rate * 100)}%`
-                : '样本 < 5 条'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab('rules')}
-            className="card-interactive px-4 py-3 flex items-center justify-between gap-2 text-left"
-          >
-            <div>
-              <div className="text-[11.5px] text-ink-4">规则健康度</div>
-              <div
-                className={`mt-0.5 text-[15px] font-semibold num ${
-                  overCap ? 'text-hot' : 'text-ink'
-                }`}
+            {tab === 'rules' && (
+              <button
+                type="button"
+                onClick={() => setShowCreate((v) => !v)}
+                aria-expanded={showCreate}
+                className={
+                  showCreate
+                    ? 'pressable inline-flex items-center gap-1.5 h-8 px-3.5 rounded-[var(--radius-control)] border border-accent/45 bg-accent-soft text-[12.5px] font-medium text-accent-ink'
+                    : 'btn-primary-action h-8 px-3.5 rounded-[var(--radius-control)] text-[12.5px]'
+                }
               >
-                <AnimatedNumber value={activeRules} />
-                {maxActive > 0 && (
-                  <span className="text-[12px] text-ink-4 font-normal"> / {maxActive}</span>
-                )}{' '}
-                条生效
-                <span className="ml-2 text-[12px] text-ink-4 font-normal">
-                  · {growth.dormant_rule_count} 条休眠
-                </span>
-              </div>
-            </div>
-            <span
-              className={`text-[11.5px] shrink-0 whitespace-nowrap ${
-                overCap ? 'text-hot font-medium' : 'text-ink-4'
-              }`}
-            >
-              {overCap ? `超出上限 ${activeRules - maxActive} 条` : '60天零命中停放'}
-            </span>
-          </button>
+                <Plus
+                  className={`w-3.5 h-3.5 transition-transform duration-200 ease-[var(--ease-out-quint)] ${
+                    showCreate ? 'rotate-45' : ''
+                  }`}
+                />
+                <span>{showCreate ? '收起表单' : '新增规则'}</span>
+              </button>
+            )}
+          </>
+        }
+      />
 
-          <button
-            type="button"
-            onClick={() => setTab(growth.open_dissent_count > 0 ? 'clues' : 'assets')}
-            className="card-interactive px-4 py-3 flex items-center justify-between gap-2 text-left"
-          >
-            <div>
-              <div className="text-[11.5px] text-ink-4">分歧与笔记保鲜</div>
-              <div className="mt-0.5 text-[15px] font-semibold text-ink num">
-                <AnimatedNumber value={growth.open_dissent_count} /> 条分歧
-                <span className="ml-2 text-[12px] text-ink-4 font-normal">
-                  · {growth.expired_card_count} 篇待复核
-                </span>
-              </div>
-            </div>
-            <span className="text-[11.5px] text-ink-4 shrink-0 whitespace-nowrap">
-              反例保留不覆盖
-            </span>
-          </button>
-        </div>
-      ) : !growthLoaded ? (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3" aria-busy="true">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="card px-4 py-3.5">
-              <div className="skeleton-block h-10 w-full" />
-            </div>
-          ))}
-        </div>
-      ) : null}
+      <UnderlineTabs
+        ariaLabel="规则与规矩视图切换"
+        items={[
+          { key: 'rules', label: '避坑规则', count: rulesTabCount },
+          {
+            key: 'guidelines',
+            label: '执行规矩',
+            count: gov.policies ? Object.keys(gov.policies).length : undefined,
+          },
+          {
+            key: 'action',
+            label: '待拍板',
+            count: gov.loadedTabs.action ? actionRequiredCount : undefined,
+            badge:
+              !gov.loadedTabs.action && actionHintCount > 0 ? (
+                <span
+                  className="size-1.5 rounded-full bg-amber"
+                  title="存在待拍板错题、分歧或异常线索"
+                />
+              ) : undefined,
+          },
+          {
+            key: 'assets',
+            label: '资产保鲜',
+            count: gov.loadedTabs.assets ? assetsIssueCount : undefined,
+            badge:
+              !gov.loadedTabs.assets && assetsAlertCount > 0 ? (
+                <span
+                  className="size-1.5 rounded-full bg-amber"
+                  title="存在待检修 Skill 或待复核笔记"
+                />
+              ) : undefined,
+          },
+        ]}
+        active={tab}
+        onChange={(k) => setTab(k as GovernanceTabKey)}
+      />
 
-      {/* Main 5 governance tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <PillTabs
-          items={[
-            {
-              key: 'rules',
-              label: '避坑规则',
-              count: loadedTabs.rules ? rules.length : overview?.metrics.rules_total,
-            },
-            {
-              key: 'clues',
-              label: '错题与分歧',
-              count: loadedTabs.clues ? actionRequiredCount : undefined,
-            },
-            {
-              key: 'assets',
-              label: 'Skill 与保鲜',
-              count: loadedTabs.assets
-                ? skills.length + knowledgeDocs.filter((d) => d.is_expired).length
-                : undefined,
-            },
-            {
-              key: 'outcomes',
-              label: '完工验收',
-              count: loadedTabs.outcomes ? outcomes.length : undefined,
-            },
-            {
-              key: 'guidelines',
-              label: '执行规矩',
-              // Every policy in force, not only the locally overridden ones: with no
-              // local override the old count read 0 and made an intact tab look empty.
-              count: policies ? Object.keys(policies).length : undefined,
-            },
-          ]}
-          active={tab}
-          onChange={(k) => setTab(k as GovernanceTabKey)}
+      {/* Keep Rules and Policy YAML drafts alive across tab switches */}
+      <div className={tab === 'rules' ? 'animate-tab-enter space-y-4' : 'hidden'}>
+        <RulesSlotBar
+          audit={gov.audit}
+          auditError={gov.auditError}
+          activeRules={activeRules}
+          onSelectRuleId={(ruleId) =>
+            setFocusRuleRequest((prev) => ({ ruleId, nonce: (prev?.nonce ?? 0) + 1 }))
+          }
         />
 
-        {tab === 'rules' && rules.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 text-[12px]">
-            {visibleStatusFilters.map((k) => {
-              const label =
-                k === 'all' ? '全部' : dictLabel(dicts, 'rule_status', k, RULE_STATUS_LABELS[k] || k)
-              const count = statusCounts[k] || 0
-              const active = filter === k
-              return (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => setFilter(k)}
-                  className={`pressable inline-flex items-center gap-1 px-2.5 py-1 rounded-full ${
-                    active
-                      ? 'bg-accent-soft text-accent-ink font-semibold'
-                      : 'text-ink-4 hover:text-ink hover:bg-bg-sunk'
-                  }`}
-                >
-                  <span>{label}</span>
-                  <span className="num text-[11.5px] text-ink-4">{count}</span>
-                </button>
-              )
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* Keep Rules and Policy drafts alive across tab switches */}
-      <div className={tab === 'rules' ? 'animate-tab-enter space-y-4' : 'hidden'}>
-        {/* The slot bar: how many of the allowed active rules are in use, and what the read-only audit would change. */}
-        <div className="card px-4 py-3 text-[12.5px]">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <span className="shrink-0 text-ink-3">活跃规则</span>
-            <span className="num shrink-0 text-[15px] font-semibold text-ink">
-              {audit ? activeRules : '—'}
-              <span className="text-[12.5px] font-normal text-ink-4">
-                {' '}
-                / {audit ? maxActive : '—'}
-              </span>
-            </span>
-            <div
-              role="progressbar"
-              aria-label="活跃规则名额"
-              aria-valuemin={0}
-              aria-valuemax={audit ? maxActive : undefined}
-              aria-valuenow={audit ? activeRules : undefined}
-              className="h-1.5 w-full max-w-[14rem] shrink-0 overflow-hidden rounded-full bg-bg-muted"
-            >
-              <div
-                className={`h-full rounded-full transition-[width] duration-[220ms] ease-[var(--ease-out-quint)] motion-reduce:transition-none ${
-                  overCap ? 'bg-hot' : fill >= 100 ? 'bg-amber' : 'bg-accent'
-                }`}
-                style={{ width: `${fill}%` }}
-              />
-            </div>
-            <span className={`min-w-0 ${overCap ? 'font-medium text-hot' : 'text-ink-4'}`}>
-              {!audit
-                ? auditError ?? '正在读取审计…'
-                : overCap
-                  ? `超出上限 ${activeRules - maxActive} 条，请按下面的审计建议停放或合并`
-                  : `还可新增 ${Math.max(0, maxActive - activeRules)} 条`}
-            </span>
-            <div className="ml-auto flex flex-wrap items-center gap-1.5">
-              {audit &&
-                AUDIT_ORDER.filter((action) => audit.counts[action] > 0).map((action) => (
-                  <span
-                    key={action}
-                    className={`chip ${action === 'keep' ? 'text-ink-3' : 'border-amber/40 text-amber-ink'}`}
-                  >
-                    {RULE_AUDIT_ACTION_LABELS[action]}
-                    <span className="num font-semibold text-ink">{audit.counts[action]}</span>
-                  </span>
-                ))}
-              {audit && audit.incomplete_active_count > 0 && (
-                <span
-                  className="chip border-amber/40 text-amber-ink"
-                  title="why / apply_when / sunset_condition 三件套没有填全的生效或待改规则"
-                >
-                  缺三件套
-                  <span className="num font-semibold text-ink">{audit.incomplete_active_count}</span>
-                </span>
-              )}
-              {auditDetailCount > 0 && (
-                <button
-                  type="button"
-                  aria-expanded={auditOpen}
-                  onClick={() => setAuditOpen((v) => !v)}
-                  className="pressable inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-ink-3 hover:bg-bg-sunk hover:text-ink"
-                >
-                  审计明细
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 transition-transform duration-200 ease-[var(--ease-out-quint)] ${
-                      auditOpen ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* What the read-only audit would change; it writes nothing by itself. */}
-          <Collapse open={auditOpen && Boolean(audit)}>
-            <div className="mt-2.5 space-y-1.5 border-t border-line-soft pt-2.5 text-[12px]">
-              <p className="text-ink-4">
-                生成于 {audit?.generated_at.slice(0, 19).replace('T', ' ')} · 只读评估，不改动任何规则
-              </p>
-              {audit?.merge_candidates.map((pair) => (
-                <div
-                  key={`${pair.rule_a}-${pair.rule_b}`}
-                  className="flex flex-wrap items-center gap-2 text-ink-2"
-                >
-                  <span className="chip shrink-0 text-accent-ink">合并</span>
-                  <span className="min-w-0 break-words">
-                    {pair.title_a} ↔ {pair.title_b}
-                  </span>
-                  <span className="num shrink-0 text-ink-4">触发词重叠 {pair.trigger_overlap}</span>
-                </div>
-              ))}
-              {audit?.demote_to_card_candidates.map((item) => (
-                <div key={item.rule_id} className="flex flex-wrap items-center gap-2 text-ink-2">
-                  <span className="chip shrink-0">降级为项目卡</span>
-                  <span className="min-w-0 break-words">{item.title}</span>
-                  <span className="min-w-0 break-words text-ink-4">{item.reason}</span>
-                </div>
-              ))}
-              {audit?.graduate_to_code_candidates.map((item) => (
-                <div key={item.rule_id} className="flex flex-wrap items-center gap-2 text-ink-2">
-                  <span className="chip shrink-0 text-accent-ink">毕业进代码</span>
-                  <span className="min-w-0 break-words">{item.title}</span>
-                  <span className="min-w-0 break-words text-ink-4">
-                    {item.suggested_mechanism} · {item.reason}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </Collapse>
-        </div>
-
-        {!loadedTabs.rules && rules.length === 0 ? (
+        {!gov.loadedTabs.rules && gov.rules.length === 0 ? (
           <TabSkeleton />
         ) : (
           <RulesListTab
-            rules={filteredRules}
-            dissentsByRule={dissentsByRule}
+            rules={gov.rules}
+            dissentsByRule={gov.dissentsByRule}
             auditById={auditById}
+            isActive={tab === 'rules'}
             showCreate={showCreate}
             onCloseCreate={() => setShowCreate(false)}
-            onChanged={reloadActive}
-            onResetStatusFilter={filter !== 'all' ? () => setFilter('all') : undefined}
+            onChanged={gov.reloadActive}
+            focusRuleRequest={focusRuleRequest}
           />
         )}
       </div>
 
-      {tab === 'clues' && (
-        <div key="clues-tab" className="animate-tab-enter">
-          {!loadedTabs.clues ? (
+      <div className={tab === 'guidelines' ? 'animate-tab-enter' : 'hidden'}>
+        <div className="card p-3.5 md:h-[calc(100dvh-188px)] md:min-h-[540px]">
+          <PolicyYamlTab
+            policies={gov.policies}
+            error={gov.policiesError}
+            overrideCount={overridden}
+            onRetry={gov.retryPolicies}
+            onPolicySaved={gov.updatePolicyInCache}
+          />
+        </div>
+      </div>
+
+      {tab === 'action' && (
+        <div key="action-tab" className="animate-tab-enter">
+          {!gov.loadedTabs.action ? (
             <TabSkeleton />
           ) : (
             <CluesObservationsTab
-              observations={observations}
-              dissents={dissents}
-              retros={retros}
+              observations={gov.observations}
+              dissents={gov.dissents}
+              retros={gov.retros}
               initialSubView={intent?.cluesSub}
               intentNonce={intent?.nonce}
-              onChanged={reloadActive}
+              onChanged={gov.reloadActive}
             />
           )}
         </div>
@@ -495,47 +241,28 @@ export const GovernancePage: React.FC<Props> = ({
 
       {tab === 'assets' && (
         <div key="assets-tab" className="animate-tab-enter">
-          {!loadedTabs.assets ? (
+          {!gov.loadedTabs.assets ? (
             <TabSkeleton />
           ) : (
             <AssetsFreshnessTab
-              skills={skills}
-              knowledgeDocs={knowledgeDocs}
+              skills={gov.skills}
+              knowledgeDocs={gov.knowledgeDocs}
               initialDocFilter={intent?.assetsDocFilter}
               initialSkillFilter={intent?.assetsSkillFilter}
               intentNonce={intent?.nonce}
-              onChanged={reloadActive}
+              onChanged={gov.reloadActive}
             />
           )}
         </div>
       )}
 
-      {tab === 'outcomes' && (
-        <div key="outcomes-tab" className="animate-tab-enter">
-          {!loadedTabs.outcomes ? <TabSkeleton /> : <OutcomesLedgerTab outcomes={outcomes} />}
-        </div>
-      )}
-
-      <div className={tab === 'guidelines' ? 'animate-tab-enter' : 'hidden'}>
-        {/* A fixed height on desktop so both panes scroll inside the card; on small screens the card grows with its stacked panes. */}
-        <div className="card p-4 md:h-[min(76vh,720px)] md:min-h-[520px]">
-          <PolicyYamlTab
-            policies={policies}
-            error={policiesError}
-            overrideCount={overridden}
-            onRetry={retryPolicies}
-            onPolicySaved={updatePolicyInCache}
-          />
-        </div>
-      </div>
-
       <CoreCardModal
         open={showCoreCard}
-        card={coreCard}
-        loading={coreCardLoading}
+        card={gov.coreCard}
+        loading={gov.coreCardLoading}
         onClose={() => setShowCoreCard(false)}
-        onRebuilt={updateCoreCardInCache}
+        onRebuilt={gov.updateCoreCardInCache}
       />
-    </div>
+    </PageShell>
   )
 }

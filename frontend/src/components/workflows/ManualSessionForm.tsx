@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { dictLabel, useDicts } from '../../lib/DictsContext'
 import { CLIENT_LABELS } from '../../lib/labels'
@@ -10,36 +10,30 @@ export interface ManualSessionInput {
 }
 
 const CLIENT_OPTIONS = ['codex', 'claude-code', 'claude', 'antigravity', 'generic'] as const
+const LAST_CLIENT_STORAGE_KEY = 'flywheel-manual-client'
 
 /**
- * The manual session quick-entry form.
- * Auto-focuses the title input when opened, closes on Escape, and preserves draft text.
+ * Self-contained manual session quick-entry form.
+ * Auto-focuses the title input when opened, closes on Escape, and preserves draft text
+ * while collapsed.
  */
 export const ManualSessionForm: React.FC<{
   open?: boolean
   busy: boolean
-  client: string
-  title: string
-  summary: string
-  onClientChange: (value: string) => void
-  onTitleChange: (value: string) => void
-  onSummaryChange: (value: string) => void
   onClose?: () => void
-  onSubmit: (data: ManualSessionInput) => void | Promise<void>
-}> = ({
-  open = true,
-  busy,
-  client,
-  title,
-  summary,
-  onClientChange,
-  onTitleChange,
-  onSummaryChange,
-  onClose,
-  onSubmit,
-}) => {
+  onSubmit: (data: ManualSessionInput) => Promise<boolean> | boolean
+}> = ({ open = true, busy, onClose, onSubmit }) => {
   const dicts = useDicts()
   const titleRef = useRef<HTMLInputElement>(null)
+  const [client, setClient] = useState(() => {
+    try {
+      return localStorage.getItem(LAST_CLIENT_STORAGE_KEY) || 'claude-code'
+    } catch {
+      return 'claude-code'
+    }
+  })
+  const [title, setTitle] = useState('')
+  const [summary, setSummary] = useState('')
 
   useEffect(() => {
     if (!open) return
@@ -47,10 +41,16 @@ export const ManualSessionForm: React.FC<{
     return () => window.clearTimeout(timer)
   }, [open])
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!title.trim()) return
-    onSubmit({ client, title: title.trim(), summary: summary.trim() })
+    const cleanTitle = title.trim()
+    if (!cleanTitle) return
+    const ok = await onSubmit({ client, title: cleanTitle, summary: summary.trim() })
+    if (ok) {
+      setTitle('')
+      setSummary('')
+      onClose?.()
+    }
   }
 
   return (
@@ -68,7 +68,7 @@ export const ManualSessionForm: React.FC<{
         <label className="block text-[11.5px] text-ink-4 mb-1">来源工具</label>
         <select
           value={client}
-          onChange={(e) => onClientChange(e.target.value)}
+          onChange={(e) => setClient(e.target.value)}
           className="field-input w-full h-8 px-2.5 text-[12px]"
         >
           {CLIENT_OPTIONS.map((key) => (
@@ -84,7 +84,7 @@ export const ManualSessionForm: React.FC<{
           ref={titleRef}
           required
           value={title}
-          onChange={(e) => onTitleChange(e.target.value)}
+          onChange={(e) => setTitle(e.target.value)}
           placeholder="例如：排查接口超时并加上重试机制"
           className="field-input w-full h-8 px-2.5 text-[12px]"
         />
@@ -93,7 +93,7 @@ export const ManualSessionForm: React.FC<{
         <label className="block text-[11.5px] text-ink-4 mb-1">关键结论（选填）</label>
         <input
           value={summary}
-          onChange={(e) => onSummaryChange(e.target.value)}
+          onChange={(e) => setSummary(e.target.value)}
           placeholder="一句话记下踩坑原因和有效解法"
           className="field-input w-full h-8 px-2.5 text-[12px]"
         />

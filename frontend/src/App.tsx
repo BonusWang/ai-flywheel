@@ -1,9 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Activity,
-  Clock,
   GitBranch,
-  Info,
   RefreshCw,
   Settings,
   Shield,
@@ -14,25 +12,23 @@ import { BackToTop } from './components/ui/BackToTop'
 import { ToastProvider } from './components/ui/Toast'
 import { DictsProvider } from './lib/DictsContext'
 import { formatShanghaiToday } from './lib/labels'
-import { AboutPage } from './pages/AboutPage'
-import { AutomationsPage } from './pages/AutomationsPage'
 import { GovernancePage } from './pages/GovernancePage'
 import { HomePage } from './pages/HomePage'
 import { RunsPage } from './pages/RunsPage'
 import { SettingsPage } from './pages/SettingsPage'
 import type { OverviewResponse } from './types'
 
-export type PageKey = 'home' | 'runs' | 'automations' | 'rules' | 'settings' | 'about'
+export type PageKey = 'home' | 'runs' | 'rules' | 'settings'
 
 export interface RouteIntent {
   runsTab?: 'queue' | 'pipeline'
   queueStatus?: string
   runId?: string
-  rulesTab?: 'rules' | 'clues' | 'assets' | 'outcomes' | 'guidelines'
+  rulesTab?: 'rules' | 'guidelines' | 'action' | 'assets'
   cluesSub?: 'action' | 'observations' | 'dissents' | 'retros'
   assetsDocFilter?: 'all' | 'expired' | 'fresh'
-  assetsSkillFilter?: 'all' | 'used' | 'untested' | 'failing' | 'stale' | 'external'
-  settingsTab?: 'connect' | 'storage' | 'test'
+  assetsSkillFilter?: 'all' | 'used' | 'untested' | 'attention' | 'failing' | 'stale' | 'external'
+  settingsTab?: 'schedule' | 'storage' | 'connect'
   /** Increments on each explicit navigation so deep-link effects always fire cleanly. */
   nonce?: number
 }
@@ -42,15 +38,14 @@ export type NavigateFn = (page: PageKey, intent?: RouteIntent) => void
 const PAGE_PATHS: Record<PageKey, string> = {
   home: '/',
   runs: '/runs',
-  automations: '/automations',
   rules: '/rules',
   settings: '/settings',
-  about: '/about',
 }
 
 function parseLocation(pathname: string, search: string): {
   page: PageKey
   intent: RouteIntent
+  redirected: boolean
 } {
   const clean = pathname.replace(/\/+$/, '') || '/'
   const params = new URLSearchParams(search)
@@ -63,24 +58,26 @@ function parseLocation(pathname: string, search: string): {
     if (status) intent.queueStatus = status
     const run = params.get('run')
     if (run) intent.runId = run
-    return { page: 'runs', intent }
+    return { page: 'runs', intent, redirected: clean === '/workflows' }
   }
   if (clean === '/automations' || clean === '/scheduler') {
-    return { page: 'automations', intent }
+    intent.settingsTab = 'schedule'
+    return { page: 'settings', intent, redirected: true }
   }
   if (clean === '/policies') {
     intent.rulesTab = 'guidelines'
-    return { page: 'rules', intent }
+    return { page: 'rules', intent, redirected: true }
   }
   if (clean === '/rules') {
-    if (
-      tab === 'rules' ||
-      tab === 'clues' ||
-      tab === 'assets' ||
-      tab === 'outcomes' ||
-      tab === 'guidelines'
-    ) {
+    let redirected = false
+    if (tab === 'rules' || tab === 'guidelines' || tab === 'action' || tab === 'assets') {
       intent.rulesTab = tab
+    } else if (tab === 'clues') {
+      intent.rulesTab = 'action'
+      redirected = true
+    } else if (tab === 'outcomes') {
+      intent.rulesTab = 'rules'
+      redirected = true
     }
     const sub = params.get('sub')
     if (sub === 'action' || sub === 'observations' || sub === 'dissents' || sub === 'retros') {
@@ -93,32 +90,37 @@ function parseLocation(pathname: string, search: string): {
       skill === 'all' ||
       skill === 'used' ||
       skill === 'untested' ||
+      skill === 'attention' ||
       skill === 'failing' ||
       skill === 'stale' ||
       skill === 'external'
     ) {
       intent.assetsSkillFilter = skill
     }
-    return { page: 'rules', intent }
+    return { page: 'rules', intent, redirected }
   }
   if (clean === '/connect') {
     intent.settingsTab = 'connect'
-    return { page: 'settings', intent }
+    return { page: 'settings', intent, redirected: true }
   }
   if (clean === '/adapters') {
     intent.settingsTab = 'storage'
-    return { page: 'settings', intent }
+    return { page: 'settings', intent, redirected: true }
   }
   if (clean === '/settings') {
-    if (tab === 'connect' || tab === 'storage' || tab === 'test') {
+    let redirected = false
+    if (tab === 'schedule' || tab === 'storage' || tab === 'connect') {
       intent.settingsTab = tab
+    } else if (tab === 'test') {
+      intent.settingsTab = 'schedule'
+      redirected = true
     }
-    return { page: 'settings', intent }
+    return { page: 'settings', intent, redirected }
   }
   if (clean === '/about') {
-    return { page: 'about', intent }
+    return { page: 'home', intent, redirected: true }
   }
-  return { page: 'home', intent }
+  return { page: 'home', intent, redirected: clean !== '/' }
 }
 
 function buildUrl(page: PageKey, intent?: RouteIntent): string {
@@ -154,12 +156,23 @@ function AppShell() {
   const [refreshToken, setRefreshToken] = useState(0)
   const [runsRefreshToken, setRunsRefreshToken] = useState(0)
 
+  // Normalize legacy retired URLs (/automations, /about, /workflows, /policies, etc.) in place
+  useEffect(() => {
+    if (!initial.redirected) return
+    const canonical = buildUrl(initial.page, initial.intent)
+    const current = `${window.location.pathname}${window.location.search}`
+    if (current !== canonical) {
+      window.history.replaceState(null, '', canonical)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   // Measured sliding indicator for desktop sidebar nav
   const navRef = useRef<HTMLElement>(null)
   const navItemRefs = useRef<Map<PageKey, HTMLButtonElement>>(new Map())
   const [navPill, setNavPill] = useState<{ y: number; h: number; visible: boolean }>({
     y: 0,
-    h: 40,
+    h: 36,
     visible: false,
   })
   const [navAnimated, setNavAnimated] = useState(false)
@@ -180,6 +193,10 @@ function AppShell() {
       const parsed = parseLocation(window.location.pathname, window.location.search)
       setPageState(parsed.page)
       setRouteIntent({ ...parsed.intent, nonce: Date.now() })
+      if (parsed.redirected) {
+        const canonical = buildUrl(parsed.page, parsed.intent)
+        window.history.replaceState(null, '', canonical)
+      }
     }
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
@@ -203,8 +220,6 @@ function AppShell() {
     const es = new EventSource('/api/events')
     es.addEventListener('connected', () => setSseConnected(true))
 
-    // Scoped SSE refresh: live node/queue updates refresh overview + runs/automations
-    // without needlessly resetting unrelated governance/policy forms.
     const onRunLive = () => {
       refreshOverview()
       setRunsRefreshToken((n) => n + 1)
@@ -224,7 +239,11 @@ function AppShell() {
   }, [refreshAll, refreshOverview])
 
   const brandName = overview?.site?.brand?.name || 'AI Flywheel'
+  const brandVersion = overview?.site?.brand?.version || ''
   const hasApprovalWaiting = overview?.latest_run?.status === 'AWAITING_APPROVAL'
+  const queuedCount =
+    overview?.queue_summary?.by_status?.queued ?? overview?.metrics?.sessions_pending ?? 0
+  const openRetroCount = overview?.metrics?.open_retro_count ?? 0
 
   const mainNav: Array<{
     key: PageKey
@@ -232,18 +251,28 @@ function AppShell() {
     shortLabel: string
     icon: React.FC<{ className?: string }>
     dot?: boolean
+    badgeText?: string
+    badgeTone?: 'amber' | 'neutral'
   }> = [
-    { key: 'home', label: '今日态势', shortLabel: '态势', icon: Activity },
+    { key: 'home', label: '今日', shortLabel: '今日', icon: Activity },
     {
       key: 'runs',
-      label: '沉淀与审批',
+      label: '沉淀',
       shortLabel: '沉淀',
       icon: GitBranch,
       dot: hasApprovalWaiting,
+      badgeText: hasApprovalWaiting ? '待审' : queuedCount > 0 ? String(queuedCount) : undefined,
+      badgeTone: hasApprovalWaiting ? 'amber' : 'neutral',
     },
-    { key: 'automations', label: '自动化调度', shortLabel: '调度', icon: Clock },
-    { key: 'rules', label: '规则与进化', shortLabel: '规则', icon: Shield },
-    { key: 'settings', label: '接入与设置', shortLabel: '设置', icon: Settings },
+    {
+      key: 'rules',
+      label: '规则与规矩',
+      shortLabel: '规则',
+      icon: Shield,
+      badgeText: openRetroCount > 0 ? String(openRetroCount) : undefined,
+      badgeTone: 'neutral',
+    },
+    { key: 'settings', label: '设置', shortLabel: '设置', icon: Settings },
   ]
 
   useLayoutEffect(() => {
@@ -261,33 +290,32 @@ function AppShell() {
 
   return (
     <div className="min-h-dvh flex bg-bg text-ink">
-      {/* Minimal Desktop Left Sidebar (5 main + About) */}
-      <aside className="sticky top-0 hidden h-dvh w-[204px] shrink-0 flex-col border-r border-line bg-sidebar px-3 pb-3.5 pt-6 lg:flex">
+      {/* Focused 4-Space Desktop Left Sidebar */}
+      <aside className="sticky top-0 hidden h-dvh w-[212px] shrink-0 flex-col border-r border-line bg-sidebar px-3 pb-3.5 pt-5 lg:flex">
         <button
           type="button"
           onClick={() => navigate('home')}
-          className="pressable mb-5 flex h-[44px] items-center gap-2 px-1.5 text-left text-ink rounded-[var(--radius-control)]"
+          className="pressable mb-4 flex h-[40px] items-center gap-2.5 px-2 text-left text-ink rounded-[var(--radius-control)] hover:bg-bg-sunk/60"
         >
-          <span className="flex size-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-accent text-accent-contrast">
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-accent text-accent-contrast shadow-[var(--shadow-card)]">
             <RefreshCw className="w-3.5 h-3.5" />
           </span>
-          <span className="min-w-0 truncate text-[14px] font-bold tracking-tight">
+          <span className="min-w-0 truncate text-[14px] font-bold tracking-[-0.015em]">
             {brandName}
           </span>
         </button>
 
         <nav
           ref={navRef}
-          className="relative -mx-1 flex-1 overflow-y-auto px-1 flex flex-col gap-1"
+          className="relative -mx-1 flex-1 overflow-y-auto px-1 flex flex-col gap-0.5"
           aria-label="主导航"
         >
-          {/* Smooth sliding active pill */}
           {navPill.visible && (
             <span
               aria-hidden="true"
-              className={`pointer-events-none absolute inset-x-1 top-0 rounded-[var(--radius-control)] bg-accent/10 dark:bg-accent-soft ${
+              className={`pointer-events-none absolute inset-x-1 top-0 rounded-[var(--radius-control)] bg-surface shadow-[var(--shadow-card)] ring-1 ring-line/85 dark:bg-surface-2 ${
                 navAnimated
-                  ? 'transition-[transform,height,opacity] duration-[220ms] ease-[var(--ease-out-quint)]'
+                  ? 'transition-[transform,height,opacity] duration-[200ms] ease-[var(--ease-out-quint)]'
                   : ''
               }`}
               style={{
@@ -309,73 +337,71 @@ function AppShell() {
                 type="button"
                 onClick={() => navigate(item.key)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`pressable relative z-10 flex h-10 w-full items-center gap-2.5 rounded-[var(--radius-control)] px-2.5 text-[14px] ${
+                className={`pressable relative z-10 flex h-9 w-full items-center gap-2.5 rounded-[var(--radius-control)] px-2.5 text-[13.5px] ${
                   isActive
                     ? 'font-semibold text-ink'
                     : 'font-medium text-ink-3 hover:bg-bg-sunk/70 hover:text-ink'
                 }`}
               >
                 <span
-                  className={`flex w-[20px] shrink-0 justify-center transition-colors duration-150 ${
-                    isActive ? 'text-accent' : ''
+                  className={`flex w-[18px] shrink-0 justify-center transition-colors duration-150 ${
+                    isActive ? 'text-accent' : 'text-ink-4'
                   }`}
                 >
-                  <Icon className="w-[17px] h-[17px]" />
+                  <Icon className="w-[16px] h-[16px]" />
                 </span>
                 <span className="min-w-0 truncate">{item.label}</span>
-                {item.dot && (
+                {item.badgeText && (
                   <span
-                    className="status-dot-live ml-auto shrink-0 bg-amber"
-                    title="有批次等待审批"
-                  />
+                    title={item.dot ? '有批次等待审批' : undefined}
+                    className={`ml-auto inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium num ${
+                      item.badgeTone === 'amber'
+                        ? 'bg-amber-soft text-amber-ink'
+                        : isActive
+                          ? 'bg-accent-soft text-accent-ink'
+                          : 'text-ink-4'
+                    }`}
+                  >
+                    {item.dot && <span className="status-dot-live bg-amber" />}
+                    {item.badgeText}
+                  </span>
                 )}
               </button>
             )
           })}
         </nav>
 
-        {/* Bottom quiet area: About + Theme + Status */}
+        {/* Bottom quiet area: Theme + Status + Version + llms.txt */}
         <div className="mt-2 space-y-2.5 px-1 pt-2.5 border-t border-line-soft">
-          <button
-            type="button"
-            onClick={() => navigate('about')}
-            aria-current={page === 'about' ? 'page' : undefined}
-            className={`pressable flex h-9 w-full items-center gap-2.5 rounded-[var(--radius-control)] px-2 text-[13.5px] ${
-              page === 'about'
-                ? 'bg-accent/10 font-semibold text-ink dark:bg-accent-soft'
-                : 'font-medium text-ink-3 hover:bg-bg-sunk hover:text-ink'
-            }`}
-          >
-            <Info className={`w-4 h-4 ${page === 'about' ? 'text-accent' : ''}`} />
-            <span>关于</span>
-          </button>
-
           <ThemeSwitch className="mx-0.5" />
 
-          <div className="flex items-center justify-between px-1.5 text-[11px] text-ink-4">
-            <span className="inline-flex items-center gap-1.5">
+          <div className="flex items-center justify-between gap-2 px-1.5 text-[11px] text-ink-4">
+            <span className="inline-flex items-center gap-1.5 truncate">
               <span
-                className={`size-1.5 rounded-full transition-colors duration-200 ${
+                className={`size-1.5 shrink-0 rounded-full transition-colors duration-200 ${
                   sseConnected ? 'bg-ok' : 'status-dot-live bg-amber'
                 }`}
               />
-              <span>{sseConnected ? '实时同步中' : '重连中…'}</span>
+              <span>{sseConnected ? '实时同步' : '重连中…'}</span>
             </span>
-            <a
-              href="/llms.txt"
-              target="_blank"
-              rel="noreferrer"
-              className="hover:text-ink-2 transition-colors"
-            >
-              llms.txt
-            </a>
+            <span className="inline-flex items-center gap-2 shrink-0 num">
+              {brandVersion && <span className="text-ink-4/85">v{brandVersion}</span>}
+              <a
+                href="/llms.txt"
+                target="_blank"
+                rel="noreferrer"
+                className="hover:text-ink-2 transition-colors"
+              >
+                llms.txt
+              </a>
+            </span>
           </div>
         </div>
       </aside>
 
       {/* Main Content Column */}
       <div className="min-w-0 flex-1 flex flex-col">
-        {/* Mobile Header (now includes ThemeCycleButton so mobile can switch light/dark!) */}
+        {/* Mobile Header */}
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-line bg-sidebar/95 backdrop-blur-md px-4 lg:hidden">
           <button
             type="button"
@@ -389,34 +415,24 @@ function AppShell() {
           </button>
           <div className="flex items-center gap-2.5">
             <TodayLabel />
-            <button
-              type="button"
-              onClick={() => navigate('about')}
-              className={`pressable-sm px-2 py-1 rounded-[var(--radius-mark)] text-[12.5px] font-medium ${
-                page === 'about' ? 'bg-accent-soft text-accent' : 'text-ink-3 hover:text-ink'
-              }`}
-            >
-              关于
-            </button>
             <ThemeCycleButton />
           </div>
         </header>
 
-        <main className="flex-1 px-4 pb-24 pt-5 lg:px-10 lg:pb-10 lg:pt-8">
+        <main className="flex-1 px-4 pb-24 pt-5 lg:px-8 lg:pb-10 lg:pt-6">
           <div key={page} className="animate-page-enter">
-            {page === 'home' && <HomePage overview={overview} onNavigate={navigate} />}
+            {page === 'home' && (
+              <HomePage
+                overview={overview}
+                onNavigate={navigate}
+                onGlobalRefresh={refreshAll}
+              />
+            )}
             {page === 'runs' && (
               <RunsPage
                 refreshToken={runsRefreshToken}
                 onGlobalRefresh={refreshAll}
                 intent={routeIntent}
-              />
-            )}
-            {page === 'automations' && (
-              <AutomationsPage
-                refreshToken={runsRefreshToken}
-                onNavigate={navigate}
-                onGlobalRefresh={refreshAll}
               />
             )}
             {page === 'rules' && (
@@ -430,27 +446,26 @@ function AppShell() {
             {page === 'settings' && (
               <SettingsPage
                 intent={routeIntent}
+                refreshToken={runsRefreshToken}
+                queuedCount={queuedCount}
                 onNavigate={navigate}
                 onGlobalRefresh={refreshAll}
               />
-            )}
-            {page === 'about' && (
-              <AboutPage onNavigate={navigate} refreshToken={refreshToken} />
             )}
           </div>
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar (5 clean items, sliding top accent bar + approval dot) */}
+      {/* Mobile Bottom Tab Bar (4 clean spaces) */}
       <nav
         aria-label="移动端导航"
         className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-sidebar/95 backdrop-blur-md lg:hidden"
       >
-        <div className="relative grid grid-cols-5 py-1.5">
+        <div className="relative grid grid-cols-4 py-1.5">
           {activeMobileIdx >= 0 && (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute top-0 left-0 h-[2px] w-[20%] px-4 transition-transform duration-[220ms] ease-[var(--ease-out-quint)]"
+              className="pointer-events-none absolute top-0 left-0 h-[2px] w-[25%] px-5 transition-transform duration-[220ms] ease-[var(--ease-out-quint)]"
               style={{ transform: `translate3d(${activeMobileIdx * 100}%, 0, 0)` }}
             >
               <span className="block h-full w-full rounded-full bg-accent" />

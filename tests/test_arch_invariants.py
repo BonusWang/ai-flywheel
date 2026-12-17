@@ -467,9 +467,6 @@ def _extract_ts_record_keys(source: str, const_name: str) -> set[str]:
 def test_frontend_labels_cover_all_backend_enums():
     """前端标签映射必须完整覆盖后端 OutcomeStatus / CheckResult / VerificationKind / RuleStatus 与 antigravity 客户端。"""
     labels_src = (FRONTEND_SRC / "lib" / "labels.ts").read_text(encoding="utf-8")
-    outcomes_tab_src = (
-        FRONTEND_SRC / "components" / "rules" / "OutcomesLedgerTab.tsx"
-    ).read_text(encoding="utf-8")
 
     outcome_keys = _extract_ts_record_keys(labels_src, "OUTCOME_STATUS_LABELS")
     assert {status.value for status in OutcomeStatus} <= outcome_keys
@@ -482,10 +479,10 @@ def test_frontend_labels_cover_all_backend_enums():
     rule_status_keys = _extract_ts_record_keys(labels_src, "RULE_STATUS_LABELS")
     assert {status.value for status in RuleStatus} <= rule_status_keys
 
-    check_result_keys = _extract_ts_record_keys(outcomes_tab_src, "CHECK_RESULT_LABELS")
+    check_result_keys = _extract_ts_record_keys(labels_src, "CHECK_RESULT_LABELS")
     assert {res.value for res in CheckResult} <= check_result_keys
 
-    check_kind_keys = _extract_ts_record_keys(outcomes_tab_src, "CHECK_KIND_LABELS")
+    check_kind_keys = _extract_ts_record_keys(labels_src, "CHECK_KIND_LABELS")
     assert {kind.value for kind in VerificationKind} <= check_kind_keys
 
 

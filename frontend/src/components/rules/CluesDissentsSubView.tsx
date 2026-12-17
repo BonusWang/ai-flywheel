@@ -1,17 +1,18 @@
-import React, { useMemo, useState } from 'react'
-import { ChevronRight, GitBranch } from 'lucide-react'
+import React, { useEffect, useMemo, useState } from 'react'
+import { CheckCheck, Eye, EyeOff, GitBranch } from 'lucide-react'
 import { dictLabel, useDicts } from '../../lib/DictsContext'
-import { DISSENT_STATUS_LABELS, formatDateYMD } from '../../lib/labels'
+import { RULE_STATUS_LABELS, formatDateYMD } from '../../lib/labels'
 import type { DissentRecord } from '../../types'
 import { ListToolbar, PaginationBar, usePagination } from '../ListControls'
-import { Collapse } from '../ui/Collapse'
+import { SegmentedControl } from '../PageLayout'
+import { StatusBadge } from '../StatusBadge'
+import { ActionMenu } from '../ui/ActionMenu'
+import { ClueDetailDrawer, getDissentTargetStatus } from './ClueDetailDrawer'
 import { DISSENT_TARGET_LABELS, byCreatedDesc } from './cluesUtils'
 
 interface Props {
   dissents: DissentRecord[]
   busy: boolean
-  expandedIds: Record<string, boolean>
-  onToggleExpand: (id: string) => void
   onDissentStatus: (dissentId: string, status: 'merged' | 'dismissed') => void
   onBulkDissents: (ids: string[], status: 'merged' | 'dismissed') => Promise<boolean>
 }
@@ -19,8 +20,6 @@ interface Props {
 export const CluesDissentsSubView: React.FC<Props> = ({
   dissents,
   busy,
-  expandedIds,
-  onToggleExpand: toggleExpand,
   onDissentStatus: handleDissentStatus,
   onBulkDissents: onBulkDissentsProp,
 }) => {
@@ -28,6 +27,17 @@ export const CluesDissentsSubView: React.FC<Props> = ({
   const [query, setQuery] = useState('')
   const [dissentStatus, setDissentStatus] = useState<string>('open')
   const [selectedDissents, setSelectedDissents] = useState<string[]>([])
+  const [inspectDissentId, setInspectDissentId] = useState<string | null>(null)
+
+  const statusCounts = useMemo(() => {
+    const counts = { all: dissents.length, open: 0, merged: 0, dismissed: 0 }
+    for (const d of dissents) {
+      if (d.status === 'open') counts.open += 1
+      else if (d.status === 'merged') counts.merged += 1
+      else if (d.status === 'dismissed') counts.dismissed += 1
+    }
+    return counts
+  }, [dissents])
 
   const filteredDissents = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -45,12 +55,40 @@ export const CluesDissentsSubView: React.FC<Props> = ({
 
   const dissentPager = usePagination(filteredDissents, 10)
 
-  const toggleSelect = (
-    id: string,
-    list: string[],
-    setter: React.Dispatch<React.SetStateAction<string[]>>
-  ) => {
-    setter(list.includes(id) ? list.filter((x) => x !== id) : [...list, id])
+  const openDissentIdSet = useMemo(
+    () => new Set(dissents.filter((d) => d.status === 'open').map((d) => d.dissent_id)),
+    [dissents]
+  )
+
+  const activeSelectedDissents = useMemo(
+    () => selectedDissents.filter((id) => openDissentIdSet.has(id)),
+    [selectedDissents, openDissentIdSet]
+  )
+
+  const inspectedDissent = useMemo(
+    () =>
+      inspectDissentId ? dissents.find((d) => d.dissent_id === inspectDissentId) ?? null : null,
+    [dissents, inspectDissentId]
+  )
+
+  useEffect(() => {
+    if (inspectDissentId && !inspectedDissent) {
+      setInspectDissentId(null)
+    }
+  }, [inspectDissentId, inspectedDissent])
+
+  const activePageIndex = useMemo(
+    () =>
+      inspectDissentId
+        ? dissentPager.pageItems.findIndex((d) => d.dissent_id === inspectDissentId)
+        : -1,
+    [dissentPager.pageItems, inspectDissentId]
+  )
+
+  const toggleSelect = (id: string) => {
+    setSelectedDissents((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    )
   }
 
   const handleBulkDissents = async (ids: string[], status: 'merged' | 'dismissed') => {
@@ -59,190 +97,226 @@ export const CluesDissentsSubView: React.FC<Props> = ({
   }
 
   return (
-  <section key="sub-dissents" className="animate-tab-enter card p-5 space-y-3.5">
-    <div className="rounded-[var(--radius-tile)] bg-amber-soft/50 border border-amber/25 px-4 py-2.5 text-[12px] text-ink-2 flex items-center gap-2">
-      <GitBranch className="w-4 h-4 text-amber-ink shrink-0" />
-      <span>
-        <strong className="text-ink">规则分歧与反例</strong>
-        ：既有规则在特定场景不适用时保留反例不直接覆盖。已补充进规则请点「已纳入规则」，无效反例请点「忽略」。
-      </span>
-    </div>
+    <section key="sub-dissents" className="animate-tab-enter space-y-3">
+      <div className="flex items-center gap-2 text-[12px] text-ink-3 px-0.5">
+        <GitBranch className="w-3.5 h-3.5 text-amber-ink shrink-0" />
+        <span>
+          <strong className="text-ink font-medium">规则分歧与反例</strong>
+          ：既有规则在特定场景不适用时保留反例不直接覆盖。已补充进规则请标「已纳入规则」，无效反例可「忽略」。
+        </span>
+      </div>
 
-    <ListToolbar
-      query={query}
-      onQueryChange={(q) => {
-        setQuery(q)
-        dissentPager.resetPage()
-      }}
-      placeholder="搜索反例内容、适用边界或关联规则…"
-      enableSlashShortcut
-      hasActiveFilters={Boolean(query.trim()) || dissentStatus !== 'open'}
-      onResetFilters={() => {
-        setQuery('')
-        setDissentStatus('open')
-        dissentPager.resetPage()
-      }}
-      actions={
-        selectedDissents.length > 0 ? (
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleBulkDissents(selectedDissents, 'merged')}
-              className="pressable h-8 px-2.5 rounded-[var(--radius-control)] bg-ok-soft text-ok-ink text-[12px] font-medium"
-            >
-              批量纳入规则 ({selectedDissents.length})
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleBulkDissents(selectedDissents, 'dismissed')}
-              className="pressable h-8 px-2.5 rounded-[var(--radius-control)] border border-line bg-surface text-ink-3 text-[12px] hover:text-ink"
-            >
-              批量忽略
-            </button>
-          </div>
-        ) : null
-      }
-    >
-      <select
-        aria-label="分歧状态筛选"
-        value={dissentStatus}
-        onChange={(e) => {
-          setDissentStatus(e.target.value)
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <SegmentedControl
+          size="sm"
+          ariaLabel="分歧状态筛选"
+          items={[
+            { key: 'open', label: '待处理', count: statusCounts.open },
+            { key: 'all', label: '全部', count: statusCounts.all },
+            { key: 'merged', label: '已纳入规则', count: statusCounts.merged },
+            { key: 'dismissed', label: '已忽略', count: statusCounts.dismissed },
+          ]}
+          active={dissentStatus}
+          onChange={(next) => {
+            setDissentStatus(next)
+            setSelectedDissents([])
+            dissentPager.resetPage()
+          }}
+        />
+      </div>
+
+      <ListToolbar
+        query={query}
+        onQueryChange={(q) => {
+          setQuery(q)
+          dissentPager.resetPage()
+        }}
+        placeholder="搜索反例内容、适用边界或关联规则…"
+        enableSlashShortcut
+        hasActiveFilters={Boolean(query.trim()) || dissentStatus !== 'open'}
+        onResetFilters={() => {
+          setQuery('')
+          setDissentStatus('open')
           setSelectedDissents([])
           dissentPager.resetPage()
         }}
-        className="field-input h-8 px-2.5 text-[12px]"
-      >
-        <option value="open">仅看待处理</option>
-        <option value="all">全部状态</option>
-        <option value="merged">已纳入规则</option>
-        <option value="dismissed">已忽略</option>
-      </select>
-    </ListToolbar>
+        actions={
+          activeSelectedDissents.length > 0 ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleBulkDissents(activeSelectedDissents, 'merged')}
+                className="pressable h-8 px-2.5 rounded-[var(--radius-control)] bg-ok-soft text-ok-ink border border-ok/25 text-[12px] font-medium disabled:opacity-50"
+              >
+                批量纳入规则 ({activeSelectedDissents.length})
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleBulkDissents(activeSelectedDissents, 'dismissed')}
+                className="btn-secondary"
+              >
+                批量忽略
+              </button>
+            </div>
+          ) : null
+        }
+      />
 
-    {filteredDissents.length === 0 ? (
-      <p className="text-[13px] text-ink-4 py-8 text-center">当前没有符合条件的规则分歧记录。</p>
-    ) : (
-      <div className="divide-y divide-line-soft">
-        {dissentPager.pageItems.map((d) => {
-          const key = `dis:${d.dissent_id}`
-          const expanded = Boolean(expandedIds[key])
-          const checked = selectedDissents.includes(d.dissent_id)
-          return (
-            <div key={d.dissent_id} className="py-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-start gap-2 min-w-0 flex-1">
+      {filteredDissents.length === 0 ? (
+        <div className="wb-list py-12 px-6 text-center text-[13px] text-ink-4">
+          当前没有符合条件的规则分歧记录。
+        </div>
+      ) : (
+        <div className="wb-list divide-y divide-line-soft">
+          {dissentPager.pageItems.map((d) => {
+            const checked = selectedDissents.includes(d.dissent_id)
+            const isActive = inspectDissentId === d.dissent_id
+            const targetTypeLabel = dictLabel(
+              dicts,
+              'entity_type',
+              d.target_type,
+              DISSENT_TARGET_LABELS[d.target_type] || d.target_type
+            )
+            const targetStatus = getDissentTargetStatus(d)
+            const targetStatusLabel = targetStatus
+              ? dictLabel(
+                  dicts,
+                  'rule_status',
+                  targetStatus,
+                  RULE_STATUS_LABELS[targetStatus] || targetStatus
+                )
+              : ''
+
+            return (
+              <div
+                key={d.dissent_id}
+                data-active={isActive ? 'true' : undefined}
+                data-checked={checked ? 'true' : undefined}
+                onClick={() => setInspectDissentId(d.dissent_id)}
+                className="wb-row group flex items-center justify-between gap-3 px-4 py-2.5 cursor-pointer"
+              >
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
                   {d.status === 'open' && (
                     <input
                       type="checkbox"
+                      aria-label={`选择分歧：${d.counter_claim}`}
                       checked={checked}
-                      onChange={() =>
-                        toggleSelect(d.dissent_id, selectedDissents, setSelectedDissents)
-                      }
-                      className="mt-1 size-3.5 accent-[var(--accent)] cursor-pointer"
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={() => toggleSelect(d.dissent_id)}
+                      className="mt-1 size-3.5 accent-[var(--accent)] cursor-pointer shrink-0"
                     />
                   )}
-                  <button
-                    type="button"
-                    aria-expanded={expanded}
-                    onClick={() => toggleExpand(key)}
-                    className="flex items-start gap-1.5 min-w-0 flex-1 text-left group"
-                  >
-                    <ChevronRight
-                      className={`w-4 h-4 shrink-0 mt-0.5 transition-transform duration-200 ease-[var(--ease-out-quint)] ${
-                        expanded
-                          ? 'rotate-90 text-accent'
-                          : 'text-ink-4 group-hover:text-ink'
-                      }`}
-                    />
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${
-                            d.status === 'open'
-                              ? 'bg-amber-soft text-amber-ink'
-                              : d.status === 'merged'
-                                ? 'bg-ok-soft text-ok-ink'
-                                : 'bg-bg-sunk text-ink-4'
-                          }`}
-                        >
-                          {DISSENT_STATUS_LABELS[d.status] || d.status}
-                        </span>
-                        <span className="chip truncate max-w-[300px]">
-                          {dictLabel(
-                            dicts,
-                            'entity_type',
-                            d.target_type,
-                            DISSENT_TARGET_LABELS[d.target_type] || d.target_type
-                          )}
-                          ：{d.target_title || d.target_id}
-                        </span>
-                        <span className="num text-[11.5px] text-ink-4">
-                          {formatDateYMD(d.created_at)}
-                        </span>
-                      </div>
-                      <div className="text-[13.5px] font-medium text-ink line-clamp-1">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <StatusBadge status={d.status} variant="dot" />
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setInspectDissentId(d.dissent_id)
+                        }}
+                        className="min-w-0 text-left text-[13.5px] font-medium text-ink truncate group-hover:text-accent-ink transition-colors duration-150"
+                      >
                         {d.counter_claim}
-                      </div>
+                      </button>
                     </div>
-                  </button>
-                </div>
-                {d.status === 'open' && (
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleDissentStatus(d.dissent_id, 'merged')}
-                      className="pressable h-7 px-2.5 rounded-[var(--radius-mark)] bg-ok-soft text-ok-ink text-[12px] font-medium disabled:opacity-50"
-                    >
-                      已纳入规则
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleDissentStatus(d.dissent_id, 'dismissed')}
-                      className="pressable h-7 px-2.5 rounded-[var(--radius-mark)] border border-line text-ink-3 text-[12px] hover:border-line-strong hover:text-ink disabled:opacity-50"
-                    >
-                      忽略
-                    </button>
-                  </div>
-                )}
-              </div>
-              <Collapse open={expanded} lazy>
-                <div className="ml-8 mt-2 rounded-[var(--radius-tile)] bg-bg-sunk/60 border border-line-soft p-3 text-[12.5px] space-y-1.5">
-                  <p className="text-ink-2">
-                    <span className="text-ink-4">完整反例：</span>
-                    {d.counter_claim}
-                  </p>
-                  {d.condition_scope && (
-                    <p className="text-ink-3">
-                      <span className="text-ink-4">适用条件：</span>
-                      {d.condition_scope}
-                    </p>
-                  )}
-                  <div className="flex flex-wrap gap-3 text-[11.5px] text-ink-4 mono">
-                    <span>目标 ID：{d.target_id}</span>
-                    {d.evidence_pointer && <span>证据：{d.evidence_pointer}</span>}
-                    {d.session_key && <span>会话：{d.session_key}</span>}
+                    <div className="wb-meta">
+                      <span className="truncate max-w-[320px]">
+                        {targetTypeLabel}：{d.target_title || d.target_id}
+                        {targetStatusLabel ? `（${targetStatusLabel}）` : ''}
+                      </span>
+                      {d.condition_scope && (
+                        <span className="wb-dot-sep truncate max-w-[200px]">
+                          边界：{d.condition_scope}
+                        </span>
+                      )}
+                      <span className="wb-dot-sep num">{formatDateYMD(d.created_at)}</span>
+                    </div>
                   </div>
                 </div>
-              </Collapse>
-            </div>
-          )
-        })}
-      </div>
-    )}
 
-    <PaginationBar
-      total={dissentPager.total}
-      page={dissentPager.page}
-      pageSize={dissentPager.pageSize}
-      totalPages={dissentPager.totalPages}
-      onPageChange={dissentPager.setPage}
-      onPageSizeChange={dissentPager.setPageSize}
-    />
-  </section>
+                <div
+                  className="flex items-center gap-1.5 shrink-0"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {d.status === 'open' && (
+                    <div className="wb-row-actions flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleDissentStatus(d.dissent_id, 'merged')}
+                        className="pressable h-7 px-2.5 rounded-[var(--radius-mark)] bg-ok-soft text-ok-ink text-[11.5px] font-medium hover:opacity-90 disabled:opacity-50"
+                      >
+                        已纳入规则
+                      </button>
+                    </div>
+                  )}
+
+                  <ActionMenu
+                    ariaLabel={`更多操作：${d.counter_claim}`}
+                    disabled={busy}
+                    items={[
+                      {
+                        key: 'view',
+                        label: '查看详情',
+                        icon: <Eye className="w-3.5 h-3.5" />,
+                        onSelect: () => setInspectDissentId(d.dissent_id),
+                      },
+                      ...(d.status === 'open'
+                        ? [
+                            {
+                              key: 'merged',
+                              label: '已纳入规则',
+                              icon: <CheckCheck className="w-3.5 h-3.5" />,
+                              onSelect: () => handleDissentStatus(d.dissent_id, 'merged'),
+                            },
+                            {
+                              key: 'dismissed',
+                              label: '忽略',
+                              icon: <EyeOff className="w-3.5 h-3.5" />,
+                              onSelect: () => handleDissentStatus(d.dissent_id, 'dismissed'),
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      <PaginationBar
+        total={dissentPager.total}
+        page={dissentPager.page}
+        pageSize={dissentPager.pageSize}
+        totalPages={dissentPager.totalPages}
+        onPageChange={dissentPager.setPage}
+        onPageSizeChange={dissentPager.setPageSize}
+      />
+
+      <ClueDetailDrawer
+        target={inspectedDissent ? { kind: 'dissent', dissent: inspectedDissent } : null}
+        open={Boolean(inspectedDissent)}
+        onClose={() => setInspectDissentId(null)}
+        busy={busy}
+        nav={
+          activePageIndex >= 0
+            ? {
+                index: activePageIndex,
+                total: dissentPager.pageItems.length,
+                onNavigate: (nextIdx) => {
+                  const next = dissentPager.pageItems[nextIdx]
+                  if (next) setInspectDissentId(next.dissent_id)
+                },
+              }
+            : undefined
+        }
+        onDissentStatus={handleDissentStatus}
+      />
+    </section>
   )
 }

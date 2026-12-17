@@ -1,35 +1,41 @@
 import React, { useEffect } from 'react'
-import { Check, Loader2 } from 'lucide-react'
+import { Check, Loader2, PanelRightOpen } from 'lucide-react'
 import { MarkdownView } from '../MarkdownView'
 import { ConfirmButton } from '../ui/ConfirmButton'
+import { isTextEditableTarget } from '../../lib/useListKeyboardNav'
 import { SkillUpdatePanel } from './SkillUpdatePanel'
 import type { WorkflowRunRecord } from '../../types'
 
 /**
  * The in-row approval drawer of one batch:
+ * - Optional CTA to pop open the full-height split-pane `BatchApprovalDrawer`.
  * - Two-step ConfirmButton on "整批放弃" so a misclick never cancels a batch.
  * - "同意并写入" disables when 0 items are selected ("请至少勾选 1 项").
  * - Smooth card check-state transitions and optional select-all toggle.
- * - Cmd/Ctrl + Enter approves currently selected items.
+ * - Cmd/Ctrl + Enter approves currently selected items when `active` is true.
  */
 export const ApprovalDrawer: React.FC<{
   run: WorkflowRunRecord
   active?: boolean
+  emitFeishuTestId?: boolean
   approvedIndices: number[]
   busy: boolean
   feishuLabel: string
   onToggleIndex: (idx: number) => void
   onSelectAll?: (selectAll: boolean) => void
+  onOpenFocused?: () => void
   onApprove: () => void
   onReject: () => void
 }> = ({
   run,
   active = true,
+  emitFeishuTestId = true,
   approvedIndices,
   busy,
   feishuLabel,
   onToggleIndex,
   onSelectAll,
+  onOpenFocused,
   onApprove,
   onReject,
 }) => {
@@ -42,8 +48,7 @@ export const ApprovalDrawer: React.FC<{
     if (!active) return
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !busy && !noneSelected) {
-        const tag = (e.target as HTMLElement | null)?.tagName
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+        if (isTextEditableTarget(e.target)) return
         e.preventDefault()
         onApprove()
       }
@@ -73,11 +78,25 @@ export const ApprovalDrawer: React.FC<{
           <p className="text-[12px] text-ink-3 mt-0.5">
             勾选同意的条目将写入知识库或生效为避坑规则；若整批都不需要可点击「整批放弃」。
           </p>
-          <p className="text-[11.5px] text-ink-4 mt-0.5" data-testid="feishu-link-status">
+          <p
+            className="text-[11.5px] text-ink-4 mt-0.5"
+            data-testid={emitFeishuTestId ? 'feishu-link-status' : undefined}
+          >
             飞书审批：{feishuLabel}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenFocused && (
+            <button
+              type="button"
+              onClick={onOpenFocused}
+              className="btn-secondary text-[12px]"
+              title="打开双栏专注审批抽屉，全高阅读正文"
+            >
+              <PanelRightOpen className="w-3.5 h-3.5" />
+              专注分栏审批
+            </button>
+          )}
           <ConfirmButton
             label="整批放弃"
             confirmLabel="确认整批放弃？"

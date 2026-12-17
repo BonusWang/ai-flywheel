@@ -1,6 +1,5 @@
 import React from 'react'
-import { CheckCircle2, ChevronRight, RefreshCw, Shield } from 'lucide-react'
-import type { NavigateFn } from '../../App'
+import { CheckCircle2, RefreshCw } from 'lucide-react'
 import { FEISHU_LISTENER_STATE_LABELS, labelOf } from '../../lib/labels'
 import type { FeishuCheckStatus } from '../../types'
 import { Collapse } from '../ui/Collapse'
@@ -11,111 +10,88 @@ interface Props {
   draft: StorageDraft
   apiKey: string
   apiKeyConfigured: boolean
-  scheduleEnabled: boolean
-  dailyCron: string
+  webhookSecret: string
+  webhookSecretConfigured: boolean
+  webhookTimeoutValid: boolean
   feishuCheck: FeishuCheckStatus | null
   feishuCheckBusy: boolean
   feishuCheckError: string | null
   onFieldChange: <K extends keyof StorageDraft>(key: K, value: StorageDraft[K]) => void
   onApiKeyChange: (value: string) => void
+  onWebhookSecretChange: (value: string) => void
   onRunFeishuCheck: () => void
-  onNavigate?: NavigateFn
 }
 
-/** Tab 2 of SettingsPage: safety valves, directories, runner model, and Feishu approval settings. */
+/** Tab 2 of SettingsPage: knowledge sink, external profile/skills directories, runner model, and notification channels (Feishu & Webhook). */
 export const SettingsStorageTab: React.FC<Props> = ({
   draft,
   apiKey,
   apiKeyConfigured,
-  scheduleEnabled,
-  dailyCron,
+  webhookSecret,
+  webhookSecretConfigured,
+  webhookTimeoutValid,
   feishuCheck,
   feishuCheckBusy,
   feishuCheckError,
   onFieldChange,
   onApiKeyChange,
+  onWebhookSecretChange,
   onRunFeishuCheck,
-  onNavigate,
 }) => (
-  <div key="tab-storage" className="animate-tab-enter space-y-4 text-[12.5px]">
-    <section className="card p-5 space-y-3.5 border-accent/25">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Shield className="w-4 h-4 text-accent" />
-          <h2 className="text-[14.5px] font-bold text-ink">1. 运行护栏与审批方式</h2>
+  <div key="tab-storage" className="animate-tab-enter space-y-5 text-[12.5px]">
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      {/* Section 1: Knowledge Sink */}
+      <section className="card p-5 space-y-3.5">
+        <div className="border-b border-line-soft pb-3">
+          <h2 className="text-[14.5px] font-semibold text-ink">1. 知识笔记目录</h2>
+          <p className="mt-0.5 text-[12px] text-ink-4">
+            沉淀产出与增量 FTS5 索引所指向的本地 Markdown 知识库。
+          </p>
         </div>
-        <span className="chip">写入前护栏优先于自动模式</span>
-      </div>
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div>
-          <label className="block text-ink-3 mb-1">写入审批方式</label>
+          <label className="block text-[12px] font-medium text-ink-3 mb-1">保存方式</label>
           <select
-            value={draft.approvalMode}
-            onChange={(e) => onFieldChange('approvalMode', e.target.value)}
-            className="field-input w-full px-3 py-2 text-[12.5px]"
+            value={draft.kbType}
+            onChange={(e) => onFieldChange('kbType', e.target.value)}
+            className="field-input h-9 w-full px-3 text-[12.5px]"
           >
-            <option value="smart">
-              智能审批（推荐：常规笔记与规则自动通过，仅 Skill 或高风险变更需确认）
-            </option>
-            <option value="always">每次写入都要我手动确认</option>
-            <option value="auto">全部自动通过并落盘</option>
+            <option value="builtin_kb">使用自带的笔记文件夹（开箱即用）</option>
+            <option value="local_markdown_wiki">保存到我自己的本地知识库目录</option>
           </select>
         </div>
-        <div className="flex flex-col justify-center gap-3 pt-1 text-[12.5px] text-ink-2">
-          <div className="flex items-center justify-between gap-3">
-            <span>开启后台自动整理</span>
-            <Switch
-              size="sm"
-              checked={draft.workflowEnabled}
-              onChange={(next) => onFieldChange('workflowEnabled', next)}
-              ariaLabel="开启后台自动整理"
-            />
-          </div>
-          <div className="flex items-center justify-between gap-3">
-            <span>允许审批后追加写入本地 Skill 文件</span>
-            <Switch
-              size="sm"
-              checked={draft.skillWriteEnabled}
-              onChange={(next) => onFieldChange('skillWriteEnabled', next)}
-              ariaLabel="允许追加写入本地 Skill 文件"
-            />
-          </div>
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] bg-bg-sunk/70 border border-line-soft px-3 py-2 text-[12px]">
-        <span className="text-ink-3">
-          后台定时调度：
-          <strong className="text-ink font-medium ml-1">
-            {scheduleEnabled ? `已开启（${dailyCron}）` : '已暂停'}
-          </strong>
-        </span>
-        {onNavigate && (
-          <button
-            type="button"
-            onClick={() => onNavigate('automations')}
-            className="pressable inline-flex items-center gap-0.5 text-accent font-semibold hover:text-accent-ink"
-          >
-            前往「自动化调度」调整
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
-        )}
-      </div>
-    </section>
-
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-      <section className="card p-5 space-y-3">
-        <h2 className="text-[14.5px] font-bold text-ink">2. 个人策略与技能目录</h2>
         <div>
-          <label className="block text-ink-3 mb-1">个人规矩覆盖目录（选填）</label>
+          <label className="block text-[12px] font-medium text-ink-3 mb-1">笔记根目录</label>
+          <input
+            value={draft.kbRoot}
+            onChange={(e) => onFieldChange('kbRoot', e.target.value)}
+            className="field-input mono h-9 w-full px-3 text-[12px]"
+          />
+        </div>
+      </section>
+
+      {/* Section 2: External Profile & Skills */}
+      <section className="card p-5 space-y-3.5">
+        <div className="border-b border-line-soft pb-3">
+          <h2 className="text-[14.5px] font-semibold text-ink">2. 个人策略与技能目录</h2>
+          <p className="mt-0.5 text-[12px] text-ink-4">
+            外部个人配置按只读挂载，Skill 目录用于本地探测与审批后追加。
+          </p>
+        </div>
+        <div>
+          <label className="block text-[12px] font-medium text-ink-3 mb-1">
+            个人规矩覆盖目录（选填）
+          </label>
           <input
             value={draft.overrideDir}
             onChange={(e) => onFieldChange('overrideDir', e.target.value)}
             placeholder="例如：/path/to/your-home-repo/flywheel-profile"
-            className="field-input mono w-full px-3 py-2 text-[12px]"
+            className="field-input mono h-9 w-full px-3 text-[12px]"
           />
         </div>
         <div>
-          <label className="block text-ink-3 mb-1">本地技能目录（每行一个，只读识别）</label>
+          <label className="block text-[12px] font-medium text-ink-3 mb-1">
+            本地技能目录（每行一个，只读识别）
+          </label>
           <textarea
             rows={2}
             value={draft.skillsDirs}
@@ -126,37 +102,20 @@ export const SettingsStorageTab: React.FC<Props> = ({
         </div>
       </section>
 
-      <section className="card p-5 space-y-3">
-        <h2 className="text-[14.5px] font-bold text-ink">3. 知识笔记目录</h2>
-        <div>
-          <label className="block text-ink-3 mb-1">保存方式</label>
-          <select
-            value={draft.kbType}
-            onChange={(e) => onFieldChange('kbType', e.target.value)}
-            className="field-input w-full px-3 py-2 text-[12.5px]"
-          >
-            <option value="builtin_kb">使用自带的笔记文件夹（开箱即用）</option>
-            <option value="local_markdown_wiki">保存到我自己的本地知识库目录</option>
-          </select>
+      {/* Section 3: Runner Model */}
+      <section className="card p-5 space-y-3.5">
+        <div className="border-b border-line-soft pb-3">
+          <h2 className="text-[14.5px] font-semibold text-ink">3. 后台整理模型</h2>
+          <p className="mt-0.5 text-[12px] text-ink-4">
+            驱动 P02 审查与 P03 规划的执行通道，无静默降级。
+          </p>
         </div>
         <div>
-          <label className="block text-ink-3 mb-1">笔记根目录</label>
-          <input
-            value={draft.kbRoot}
-            onChange={(e) => onFieldChange('kbRoot', e.target.value)}
-            className="field-input mono w-full px-3 py-2 text-[12px]"
-          />
-        </div>
-      </section>
-
-      <section className="card p-5 space-y-3">
-        <h2 className="text-[14.5px] font-bold text-ink">4. 后台整理模型</h2>
-        <div>
-          <label className="block text-ink-3 mb-1">运行方式</label>
+          <label className="block text-[12px] font-medium text-ink-3 mb-1">运行方式</label>
           <select
             value={draft.runnerMode}
             onChange={(e) => onFieldChange('runnerMode', e.target.value)}
-            className="field-input w-full px-3 py-2 text-[12.5px]"
+            className="field-input h-9 w-full px-3 text-[12.5px]"
           >
             <option value="api">调用模型 API（推荐：接本地网关或云端模型）</option>
             <option value="cli">调用本机命令行工具</option>
@@ -164,33 +123,35 @@ export const SettingsStorageTab: React.FC<Props> = ({
           </select>
         </div>
         <Collapse open={draft.runnerMode === 'api'}>
-          <div className="space-y-2.5 pt-0.5">
+          <div className="space-y-3 pt-1">
             <div>
-              <label className="block text-ink-3 mb-1">接口地址（Base URL）</label>
+              <label className="block text-[12px] font-medium text-ink-3 mb-1">
+                接口地址（Base URL）
+              </label>
               <input
                 value={draft.apiBaseUrl}
                 onChange={(e) => onFieldChange('apiBaseUrl', e.target.value)}
                 placeholder="http://127.0.0.1:3425/v1"
-                className="field-input mono w-full px-3 py-2 text-[12px]"
+                className="field-input mono h-9 w-full px-3 text-[12px]"
               />
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-ink-3 mb-1">模型名或路由组</label>
+                <label className="block text-[12px] font-medium text-ink-3 mb-1">
+                  模型名或路由组
+                </label>
                 <input
                   value={draft.apiModel}
                   onChange={(e) => onFieldChange('apiModel', e.target.value)}
                   placeholder="group/cheap-first"
-                  className="field-input mono w-full px-3 py-2 text-[12px]"
+                  className="field-input mono h-9 w-full px-3 text-[12px]"
                 />
               </div>
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="text-ink-3">API 密钥</label>
+                  <label className="text-[12px] font-medium text-ink-3">API 密钥</label>
                   {apiKeyConfigured && (
-                    <span className="text-[11px] text-ok-ink font-medium">
-                      已配置 · 留空不变
-                    </span>
+                    <span className="text-[11px] text-ok-ink font-medium">已配置 · 留空不变</span>
                   )}
                 </div>
                 <input
@@ -198,157 +159,276 @@ export const SettingsStorageTab: React.FC<Props> = ({
                   value={apiKey}
                   onChange={(e) => onApiKeyChange(e.target.value)}
                   placeholder={apiKeyConfigured ? '留空即保留当前密钥' : '输入 API Key'}
-                  className="field-input mono w-full px-3 py-2 text-[12px]"
+                  className="field-input mono h-9 w-full px-3 text-[12px]"
                 />
               </div>
             </div>
           </div>
         </Collapse>
         <Collapse open={draft.runnerMode === 'cli'}>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
             <div>
-              <label className="block text-ink-3 mb-1">命令名</label>
+              <label className="block text-[12px] font-medium text-ink-3 mb-1">命令名</label>
               <input
                 value={draft.cliCmd}
                 onChange={(e) => onFieldChange('cliCmd', e.target.value)}
                 placeholder="如 claude / codex"
-                className="field-input mono w-full px-3 py-2 text-[12px]"
+                className="field-input mono h-9 w-full px-3 text-[12px]"
               />
             </div>
             <div>
-              <label className="block text-ink-3 mb-1">参数模板</label>
+              <label className="block text-[12px] font-medium text-ink-3 mb-1">参数模板</label>
               <input
                 value={draft.cliArgs}
                 onChange={(e) => onFieldChange('cliArgs', e.target.value)}
                 placeholder="-p {prompt}"
-                className="field-input mono w-full px-3 py-2 text-[12px]"
+                className="field-input mono h-9 w-full px-3 text-[12px]"
               />
             </div>
           </div>
         </Collapse>
       </section>
 
-      <section className="card p-5 space-y-3">
-        <h2 className="text-[14.5px] font-bold text-ink">5. 外部审批与通知（可选）</h2>
-        <div className="p-3 rounded-[var(--radius-control)] bg-bg-sunk/70 border border-line-soft space-y-2.5">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <div className="font-medium text-ink">重要待审批通过飞书通知我</div>
-              <div className="text-[11.5px] text-ink-4">
-                平时自动通过不打扰，有 Skill 变更或报错才发飞书消息
+      {/* Section 4: External Approval & Notification Channels (Feishu + Generic Webhook) */}
+      <section className="card p-5 space-y-3.5">
+        <div className="border-b border-line-soft pb-3">
+          <h2 className="text-[14.5px] font-semibold text-ink">4. 外部审批与通知通道（可选）</h2>
+          <p className="mt-0.5 text-[12px] text-ink-4">
+            平时自动通过不打扰，有 Skill 变更、敏感项或报错时通过飞书或 Webhook 触达。
+          </p>
+        </div>
+
+        <div className="divide-y divide-line-soft">
+          {/* Channel A: Feishu CLI & Interactive Card */}
+          <div className="pb-3.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium text-ink">飞书审批与私聊通知</div>
+                <div className="text-[11.5px] text-ink-4 mt-0.5">
+                  开启后将敏感审批或异常推送至指定飞书私聊
+                </div>
               </div>
+              <Switch
+                size="sm"
+                checked={draft.feishuEnabled}
+                onChange={(next) => onFieldChange('feishuEnabled', next)}
+                ariaLabel="开启飞书通知"
+              />
             </div>
-            <Switch
-              size="sm"
-              checked={draft.feishuEnabled}
-              onChange={(next) => onFieldChange('feishuEnabled', next)}
-              ariaLabel="开启飞书通知"
-            />
-          </div>
-          <Collapse open={draft.feishuEnabled}>
-            <div className="space-y-2.5 pt-2 border-t border-line-soft/70">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
-                <input
-                  value={draft.feishuUserId}
-                  onChange={(e) => onFieldChange('feishuUserId', e.target.value)}
-                  placeholder="飞书接收人 open_id（ou_xxx）"
-                  className="field-input mono px-2.5 py-1.5 text-[12px]"
-                />
-                <div className="flex items-center justify-between gap-2 text-[12px] text-ink-3 px-1">
-                  <span>常规自动通过时也发简报</span>
+
+            <Collapse open={draft.feishuEnabled}>
+              <div className="mt-3 border-t border-line-soft divide-y divide-line-soft">
+                <div className="py-3 grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-ink-3 mb-1">
+                      飞书接收人 open_id
+                    </label>
+                    <input
+                      value={draft.feishuUserId}
+                      onChange={(e) => onFieldChange('feishuUserId', e.target.value)}
+                      placeholder="ou_xxx"
+                      className="field-input mono h-8 w-full px-2.5 text-[12px]"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[12.5px] text-ink-2 sm:pt-4">
+                    <span>常规自动通过时也发简报</span>
+                    <Switch
+                      size="sm"
+                      checked={draft.feishuNotifyFyi}
+                      onChange={(next) => onFieldChange('feishuNotifyFyi', next)}
+                      ariaLabel="常规通过也发简报"
+                    />
+                  </div>
+                </div>
+
+                <div className="py-3 flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-medium text-ink">
+                      开启飞书交互审批卡片（在飞书内直接点击批准 / 放弃）
+                    </div>
+                    <div className="text-[11.5px] text-ink-4 mt-0.5">
+                      需要机器人身份与私聊 open_id，并通过下方链路自检
+                    </div>
+                  </div>
                   <Switch
                     size="sm"
-                    checked={draft.feishuNotifyFyi}
-                    onChange={(next) => onFieldChange('feishuNotifyFyi', next)}
-                    ariaLabel="常规通过也发简报"
+                    checked={draft.feishuInteractive}
+                    onChange={(next) => onFieldChange('feishuInteractive', next)}
+                    ariaLabel="开启飞书交互卡片"
                   />
                 </div>
-              </div>
-              <div className="flex items-start justify-between gap-3 pt-2 border-t border-line-soft/70">
-                <div>
-                  <div className="text-[12.5px] font-medium text-ink">
-                    开启飞书交互审批卡片（在飞书内直接点击批准/放弃）
-                  </div>
-                  <div className="text-[11.5px] text-ink-4">
-                    需要机器人身份与私聊 open_id，并通过下方链路自检
-                  </div>
-                </div>
-                <Switch
-                  size="sm"
-                  checked={draft.feishuInteractive}
-                  onChange={(next) => onFieldChange('feishuInteractive', next)}
-                  ariaLabel="开启飞书交互卡片"
-                />
-              </div>
-              <Collapse open={draft.feishuInteractive}>
-                <div className="space-y-2 pt-1">
-                  <input
-                    value={draft.feishuApproverIds}
-                    onChange={(e) => onFieldChange('feishuApproverIds', e.target.value)}
-                    placeholder="额外审批人 open_id（选填，逗号分隔）"
-                    className="field-input mono w-full px-2.5 py-1.5 text-[12px]"
-                  />
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] bg-surface border border-line-soft px-3 py-2 text-[12px]">
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-1.5 text-ink-2">
-                        {feishuCheck?.valid ? (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-ok-ink shrink-0" />
-                        ) : (
-                          <RefreshCw
-                            className={`w-3.5 h-3.5 text-ink-4 shrink-0 ${
-                              feishuCheck?.running ? 'animate-spin text-accent' : ''
-                            }`}
-                          />
+
+                <Collapse open={draft.feishuInteractive}>
+                  <div className="pt-3 space-y-3">
+                    <div>
+                      <label className="block text-[11.5px] font-medium text-ink-3 mb-1">
+                        额外审批人 open_id（选填，逗号分隔）
+                      </label>
+                      <input
+                        value={draft.feishuApproverIds}
+                        onChange={(e) => onFieldChange('feishuApproverIds', e.target.value)}
+                        placeholder="ou_aaa, ou_bbb"
+                        className="field-input mono h-8 w-full px-2.5 text-[12px]"
+                      />
+                    </div>
+
+                    <div className="border-t border-line-soft pt-3 flex flex-wrap items-center justify-between gap-2.5 text-[12px]">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex items-center gap-1.5 text-ink-2">
+                          {feishuCheck?.valid ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-ok-ink shrink-0" />
+                          ) : (
+                            <RefreshCw
+                              className={`w-3.5 h-3.5 text-ink-4 shrink-0 ${
+                                feishuCheck?.running ? 'animate-spin text-accent' : ''
+                              }`}
+                            />
+                          )}
+                          <span>
+                            {feishuCheck?.running
+                              ? '自检中：请到飞书点击测试卡上的「我收到了」'
+                              : feishuCheck?.valid
+                                ? '飞书交互审批链路已验证通过'
+                                : `监听状态：${labelOf(
+                                    FEISHU_LISTENER_STATE_LABELS,
+                                    feishuCheck?.listener?.state || 'stopped',
+                                    '未知'
+                                  )} · 待自检`}
+                          </span>
+                        </div>
+                        {!feishuCheck?.running && !feishuCheck?.valid && feishuCheck?.reason && (
+                          <div className="text-[11.5px] text-ink-4">
+                            上次说明：{feishuCheck.reason}
+                          </div>
                         )}
+                        {feishuCheckError && (
+                          <div className="text-[11.5px] text-hot">{feishuCheckError}</div>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={onRunFeishuCheck}
+                        disabled={
+                          feishuCheckBusy ||
+                          Boolean(feishuCheck?.running) ||
+                          !draft.feishuUserId.trim()
+                        }
+                        className="btn-secondary shrink-0"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${
+                            feishuCheckBusy || feishuCheck?.running ? 'animate-spin' : ''
+                          }`}
+                        />
                         <span>
                           {feishuCheck?.running
-                            ? '自检中：请到飞书点击测试卡上的「我收到了」'
+                            ? '等待飞书点击…'
                             : feishuCheck?.valid
-                              ? '飞书交互审批链路已验证通过'
-                              : `监听状态：${labelOf(
-                                  FEISHU_LISTENER_STATE_LABELS,
-                                  feishuCheck?.listener?.state || 'stopped',
-                                  '未知'
-                                )} · 待自检`}
+                              ? '重新自检'
+                              : '保存并自检'}
                         </span>
-                      </div>
-                      {!feishuCheck?.running && !feishuCheck?.valid && feishuCheck?.reason && (
-                        <div className="text-[11px] text-ink-4">
-                          上次说明：{feishuCheck.reason}
-                        </div>
-                      )}
-                      {feishuCheckError && (
-                        <div className="text-[11px] text-hot">{feishuCheckError}</div>
+                      </button>
+                    </div>
+                  </div>
+                </Collapse>
+              </div>
+            </Collapse>
+          </div>
+
+          {/* Channel B: Vendor-Neutral Sanitized Webhook */}
+          <div className="pt-3.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium text-ink">通用 Webhook 通知</div>
+                <div className="text-[11.5px] text-ink-4 mt-0.5">
+                  推送待审批与异常 JSON 事件；正文自动经隐私脱敏，可选 HMAC-SHA256 签名
+                </div>
+              </div>
+              <Switch
+                size="sm"
+                checked={draft.webhookEnabled}
+                onChange={(next) => onFieldChange('webhookEnabled', next)}
+                ariaLabel="开启通用 Webhook 通知"
+              />
+            </div>
+
+            <Collapse open={draft.webhookEnabled}>
+              <div className="mt-3 border-t border-line-soft pt-3 space-y-3">
+                <div>
+                  <label className="block text-[11.5px] font-medium text-ink-3 mb-1">
+                    Webhook 接收地址（POST JSON）
+                  </label>
+                  <input
+                    value={draft.webhookUrl}
+                    onChange={(e) => onFieldChange('webhookUrl', e.target.value)}
+                    placeholder="https://example.com/hooks/flywheel"
+                    className="field-input mono h-8 w-full px-2.5 text-[12px]"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11.5px] font-medium text-ink-3">
+                        签名密钥（选填）
+                      </label>
+                      {webhookSecretConfigured && (
+                        <span className="text-[11px] text-ok-ink font-medium">
+                          已配置 · 留空不变
+                        </span>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={onRunFeishuCheck}
-                      disabled={
-                        feishuCheckBusy ||
-                        Boolean(feishuCheck?.running) ||
-                        !draft.feishuUserId.trim()
+                    <input
+                      type="password"
+                      value={webhookSecret}
+                      onChange={(e) => onWebhookSecretChange(e.target.value)}
+                      placeholder={
+                        webhookSecretConfigured
+                          ? '留空即保留当前签名密钥'
+                          : '配置后附带 X-Flywheel-Signature'
                       }
-                      className="pressable inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-control)] border border-line bg-bg-sunk text-ink text-[12px] font-medium hover:border-accent hover:text-accent-ink disabled:opacity-50"
+                      className="field-input mono h-8 w-full px-2.5 text-[12px]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="settings-webhook-timeout"
+                      className="block text-[11.5px] font-medium text-ink-3 mb-1"
                     >
-                      <RefreshCw
-                        className={`w-3 h-3 ${
-                          feishuCheckBusy || feishuCheck?.running ? 'animate-spin' : ''
-                        }`}
-                      />
-                      <span>
-                        {feishuCheck?.running
-                          ? '等待飞书点击…'
-                          : feishuCheck?.valid
-                            ? '重新自检'
-                            : '保存并自检'}
-                      </span>
-                    </button>
+                      请求超时（1–120 秒）
+                    </label>
+                    <input
+                      id="settings-webhook-timeout"
+                      type="number"
+                      min={1}
+                      max={120}
+                      step={1}
+                      value={draft.webhookTimeoutSeconds}
+                      onChange={(e) => onFieldChange('webhookTimeoutSeconds', e.target.value)}
+                      className={`field-input mono h-8 w-full px-2.5 text-[12px] ${
+                        webhookTimeoutValid ? '' : 'field-input-error'
+                      }`}
+                    />
+                    {!webhookTimeoutValid && (
+                      <p className="mt-1 text-[11px] text-hot">请输入 1 至 120 之间的整数秒</p>
+                    )}
                   </div>
                 </div>
-              </Collapse>
-            </div>
-          </Collapse>
+
+                <div className="flex items-center justify-between gap-2 pt-0.5 text-[12.5px] text-ink-2">
+                  <span>常规自动通过时也发送 Webhook 简报</span>
+                  <Switch
+                    size="sm"
+                    checked={draft.webhookNotifyFyi}
+                    onChange={(next) => onFieldChange('webhookNotifyFyi', next)}
+                    ariaLabel="常规通过时也发送 Webhook 简报"
+                  />
+                </div>
+              </div>
+            </Collapse>
+          </div>
         </div>
       </section>
     </div>

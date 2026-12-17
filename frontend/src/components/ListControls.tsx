@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, RotateCcw, Search, X } from 'lucide-react'
+import { isTextEditableTarget } from '../lib/useListKeyboardNav'
 
 const PAGE_SIZE_OPTIONS = [10, 20, 50] as const
 
@@ -68,11 +69,12 @@ export const ListToolbar: React.FC<{
     if (!enableSlashShortcut) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return
-      const tag = (e.target as HTMLElement | null)?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-      if ((e.target as HTMLElement | null)?.isContentEditable) return
+      if (e.isComposing || e.keyCode === 229) return
+      const input = inputRef.current
+      if (!input || input.disabled || input.offsetParent === null) return
+      if (isTextEditableTarget(e.target)) return
       e.preventDefault()
-      inputRef.current?.focus()
+      input.focus()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)

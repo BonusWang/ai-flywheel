@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer } from 'react'
 import { api } from '../../api'
 import { errorMessage } from '../../lib/errors'
-import type { ConnectPayload, FeishuCheckStatus } from '../../types'
+import type { ConnectConfigSnapshot, ConnectPayload, FeishuCheckStatus } from '../../types'
 import { useToast } from '../ui/Toast'
 
 export interface StorageDraft {
@@ -14,14 +14,29 @@ export interface StorageDraft {
   apiModel: string
   cliCmd: string
   cliArgs: string
-  approvalMode: string
-  workflowEnabled: boolean
-  skillWriteEnabled: boolean
   feishuEnabled: boolean
   feishuUserId: string
   feishuNotifyFyi: boolean
   feishuInteractive: boolean
   feishuApproverIds: string
+  webhookEnabled: boolean
+  webhookUrl: string
+  webhookNotifyFyi: boolean
+  webhookTimeoutSeconds: string
+}
+
+interface WebhookDeliveryRuntime {
+  enabled?: boolean
+  url?: string
+  secret_configured?: boolean
+  timeout_seconds?: number
+  notify_on_fyi?: boolean
+}
+
+interface ExtendedConnectConfig extends ConnectConfigSnapshot {
+  delivery?: ConnectConfigSnapshot['delivery'] & {
+    webhook?: WebhookDeliveryRuntime
+  }
 }
 
 const INITIAL_DRAFT: StorageDraft = {
@@ -34,14 +49,15 @@ const INITIAL_DRAFT: StorageDraft = {
   apiModel: '',
   cliCmd: '',
   cliArgs: '',
-  approvalMode: 'smart',
-  workflowEnabled: true,
-  skillWriteEnabled: true,
   feishuEnabled: false,
   feishuUserId: '',
   feishuNotifyFyi: false,
   feishuInteractive: false,
   feishuApproverIds: '',
+  webhookEnabled: false,
+  webhookUrl: '',
+  webhookNotifyFyi: false,
+  webhookTimeoutSeconds: '10',
 }
 
 const DRAFT_KEYS: ReadonlyArray<keyof StorageDraft> = [
@@ -54,14 +70,15 @@ const DRAFT_KEYS: ReadonlyArray<keyof StorageDraft> = [
   'apiModel',
   'cliCmd',
   'cliArgs',
-  'approvalMode',
-  'workflowEnabled',
-  'skillWriteEnabled',
   'feishuEnabled',
   'feishuUserId',
   'feishuNotifyFyi',
   'feishuInteractive',
   'feishuApproverIds',
+  'webhookEnabled',
+  'webhookUrl',
+  'webhookNotifyFyi',
+  'webhookTimeoutSeconds',
 ]
 
 interface SettingsFormState {
@@ -70,10 +87,9 @@ interface SettingsFormState {
   baseline: StorageDraft | null
   apiKey: string
   apiKeyConfigured: boolean
-  scheduleEnabled: boolean
-  dailyCron: string
+  webhookSecret: string
+  webhookSecretConfigured: boolean
   saving: boolean
-  restartNotice: string[]
   feishuCheck: FeishuCheckStatus | null
   feishuCheckBusy: boolean
   feishuCheckError: string | null
@@ -85,10 +101,9 @@ const INITIAL_STATE: SettingsFormState = {
   baseline: null,
   apiKey: '',
   apiKeyConfigured: false,
-  scheduleEnabled: false,
-  dailyCron: '0 20 * * *',
+  webhookSecret: '',
+  webhookSecretConfigured: false,
   saving: false,
-  restartNotice: [],
   feishuCheck: null,
   feishuCheckBusy: false,
   feishuCheckError: null,
@@ -104,14 +119,17 @@ type SettingsFormAction =
       connectData: ConnectPayload
       draft: StorageDraft
       apiKeyConfigured: boolean
-      scheduleEnabled: boolean
-      dailyCron: string
+      webhookSecretConfigured: boolean
+    }
+  | {
+      type: 'refresh_connect_only'
+      connectData: ConnectPayload
     }
   | FieldAction
   | { type: 'set_api_key'; value: string }
+  | { type: 'set_webhook_secret'; value: string }
   | { type: 'discard' }
   | { type: 'set_saving'; saving: boolean }
-  | { type: 'set_restart_notice'; reasons: string[] }
   | { type: 'sync_feishu_baseline' }
   | { type: 'set_feishu_check'; status: FeishuCheckStatus | null }
   | { type: 'set_feishu_check_busy'; busy: boolean }
@@ -130,8 +148,13 @@ function settingsFormReducer(
         baseline: action.draft,
         apiKey: '',
         apiKeyConfigured: action.apiKeyConfigured,
-        scheduleEnabled: action.scheduleEnabled,
-        dailyCron: action.dailyCron,
+        webhookSecret: '',
+        webhookSecretConfigured: action.webhookSecretConfigured,
+      }
+    case 'refresh_connect_only':
+      return {
+        ...state,
+        connectData: action.connectData,
       }
     case 'set_field':
       return {
@@ -140,14 +163,14 @@ function settingsFormReducer(
       }
     case 'set_api_key':
       return { ...state, apiKey: action.value }
+    case 'set_webhook_secret':
+      return { ...state, webhookSecret: action.value }
     case 'discard':
       return state.baseline
-        ? { ...state, draft: state.baseline, apiKey: '' }
-        : { ...state, apiKey: '' }
+        ? { ...state, draft: state.baseline, apiKey: '', webhookSecret: '' }
+        : { ...state, apiKey: '', webhookSecret: '' }
     case 'set_saving':
       return { ...state, saving: action.saving }
-    case 'set_restart_notice':
-      return { ...state, restartNotice: action.reasons }
     case 'sync_feishu_baseline': {
       const trimmedUserId = state.draft.feishuUserId.trim()
       const nextDraft: StorageDraft = { ...state.draft, feishuUserId: trimmedUserId }
@@ -188,57 +211,59 @@ function buildFeishuConfigPatch(draft: StorageDraft) {
   }
 }
 
+export function parseWebhookTimeout(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) return null
+  const value = Number.parseInt(trimmed, 10)
+  if (!Number.isInteger(value) || value < 1 || value > 120) return null
+  return value
+}
+
 function draftFromConnectConfig(cfg: ConnectPayload['config']): {
   draft: StorageDraft
   apiKeyConfigured: boolean
-  scheduleEnabled: boolean
-  dailyCron: string
+  webhookSecretConfigured: boolean
 } {
-  const configuredMode = String(cfg.workflow?.approval_mode || 'always')
-  const workflowAuto = Boolean(cfg.workflow?.auto_approve_writes)
-  const valveAuto = Boolean(cfg.safety_valves?.auto_approve_writes)
-  const resolvedMode =
-    configuredMode === 'auto'
-      ? valveAuto
-        ? 'auto'
-        : 'smart'
-      : workflowAuto && valveAuto
-        ? 'auto'
-        : configuredMode
+  const ext: ExtendedConnectConfig = cfg
+  const webhook = ext.delivery?.webhook
 
   return {
-    apiKeyConfigured: Boolean(cfg.runner?.api?.api_key_configured),
-    scheduleEnabled: Boolean(cfg.workflow?.schedule_enabled),
-    dailyCron: String(cfg.workflow?.daily_cron || '0 20 * * *'),
+    apiKeyConfigured: Boolean(ext.runner?.api?.api_key_configured),
+    webhookSecretConfigured: Boolean(webhook?.secret_configured),
     draft: {
-      overrideDir: cfg.profile?.override_dir || '',
-      skillsDirs: (cfg.capabilities?.skills_dirs || []).join('\n'),
-      kbType: cfg.knowledge_sink?.type || 'builtin_kb',
-      kbRoot: cfg.knowledge_sink?.root || './data/knowledge',
-      runnerMode: cfg.runner?.mode || 'dry_run',
-      apiBaseUrl: cfg.runner?.api?.base_url || '',
-      apiModel: cfg.runner?.api?.model || '',
-      cliCmd: cfg.runner?.cli?.command || '',
-      cliArgs: (cfg.runner?.cli?.args || []).join(' '),
-      approvalMode: resolvedMode,
-      workflowEnabled: cfg.safety_valves?.workflow_enabled !== false,
-      skillWriteEnabled: cfg.safety_valves?.skill_write_enabled !== false,
-      feishuEnabled: Boolean(cfg.delivery?.feishu_cli?.enabled),
-      feishuUserId: cfg.delivery?.feishu_cli?.user_id || '',
-      feishuNotifyFyi: Boolean(cfg.delivery?.feishu_cli?.notify_on_fyi),
-      feishuInteractive: Boolean(cfg.delivery?.feishu_cli?.interactive),
-      feishuApproverIds: (cfg.delivery?.feishu_cli?.approver_open_ids || []).join(', '),
+      overrideDir: ext.profile?.override_dir || '',
+      skillsDirs: (ext.capabilities?.skills_dirs || []).join('\n'),
+      kbType: ext.knowledge_sink?.type || 'builtin_kb',
+      kbRoot: ext.knowledge_sink?.root || './data/knowledge',
+      runnerMode: ext.runner?.mode || 'dry_run',
+      apiBaseUrl: ext.runner?.api?.base_url || '',
+      apiModel: ext.runner?.api?.model || '',
+      cliCmd: ext.runner?.cli?.command || '',
+      cliArgs: (ext.runner?.cli?.args || []).join(' '),
+      feishuEnabled: Boolean(ext.delivery?.feishu_cli?.enabled),
+      feishuUserId: ext.delivery?.feishu_cli?.user_id || '',
+      feishuNotifyFyi: Boolean(ext.delivery?.feishu_cli?.notify_on_fyi),
+      feishuInteractive: Boolean(ext.delivery?.feishu_cli?.interactive),
+      feishuApproverIds: (ext.delivery?.feishu_cli?.approver_open_ids || []).join(', '),
+      webhookEnabled: Boolean(webhook?.enabled),
+      webhookUrl: webhook?.url || '',
+      webhookNotifyFyi: Boolean(webhook?.notify_on_fyi),
+      webhookTimeoutSeconds: String(webhook?.timeout_seconds ?? 10),
     },
   }
 }
 
 /**
- * Structured state and persistence hook for SettingsPage.
+ * Structured state and persistence hook for Tab 2 (`目录、模型与通道`) of SettingsPage.
  *
- * Replaces the loose per-field `useState` hooks with a typed reducer for the
- * storage / runner / safety-valves / Feishu settings form and self-check lifecycle.
+ * Strictly owns directories (`profile`, `capabilities`, `knowledge_sink`),
+ * `runner`, and `delivery` (`feishu_cli` & `webhook`) — never writes `workflow` or
+ * `safety_valves`, preventing cross-tab stale overwrites with Tab 1 (`调度与审批`).
  */
-export function useSettingsForm(onGlobalRefresh: () => void) {
+export function useSettingsForm(
+  onGlobalRefresh?: () => void,
+  onRestartNotice?: (reasons: string[]) => void
+) {
   const toast = useToast()
   const [state, dispatch] = useReducer(settingsFormReducer, INITIAL_STATE)
 
@@ -257,6 +282,19 @@ export function useSettingsForm(onGlobalRefresh: () => void) {
       .catch(() => dispatch({ type: 'set_feishu_check', status: null }))
   }, [])
 
+  /**
+   * Refreshes the shared `connectData` snapshot (used by Tab 1 safety valves & Tab 3 guides)
+   * without touching any unsaved edits in Tab 2's form draft.
+   */
+  const refreshConnectMeta = useCallback(async () => {
+    try {
+      const cRes = await api.connectInfo()
+      dispatch({ type: 'refresh_connect_only', connectData: cRes })
+    } catch {
+      // Keep existing snapshot on transient refresh failure.
+    }
+  }, [])
+
   useEffect(() => {
     loadAll().catch(() => {})
   }, [loadAll])
@@ -268,17 +306,24 @@ export function useSettingsForm(onGlobalRefresh: () => void) {
         .feishuCheckStatus()
         .then((status) => {
           dispatch({ type: 'set_feishu_check', status })
-          if (!status.running) onGlobalRefresh()
+          if (!status.running) onGlobalRefresh?.()
         })
         .catch(() => {})
     }, 2000)
     return () => window.clearInterval(timer)
   }, [state.feishuCheck?.running, onGlobalRefresh])
 
+  const parsedWebhookTimeout = useMemo(
+    () => parseWebhookTimeout(state.draft.webhookTimeoutSeconds),
+    [state.draft.webhookTimeoutSeconds]
+  )
+
+  const webhookTimeoutValid = !state.draft.webhookEnabled || parsedWebhookTimeout !== null
+
   const isDirty = useMemo(() => {
-    const { baseline, draft, apiKey } = state
+    const { baseline, draft, apiKey, webhookSecret } = state
     if (!baseline) return false
-    if (apiKey.trim()) return true
+    if (apiKey.trim() || webhookSecret.trim()) return true
     return DRAFT_KEYS.some((key) => draft[key] !== baseline[key])
   }, [state])
 
@@ -293,21 +338,38 @@ export function useSettingsForm(onGlobalRefresh: () => void) {
     dispatch({ type: 'set_api_key', value })
   }, [])
 
+  const setWebhookSecret = useCallback((value: string) => {
+    dispatch({ type: 'set_webhook_secret', value })
+  }, [])
+
   const discardChanges = useCallback(() => {
     dispatch({ type: 'discard' })
-    toast.push({ tone: 'info', message: '已还原未保存的设置' })
+    toast.push({ tone: 'info', message: '已还原未保存的目录、模型与通道设置' })
   }, [toast])
 
   const saveSettings = useCallback(async () => {
     if (state.saving || !isDirty) return
+    if (state.draft.webhookEnabled && parsedWebhookTimeout === null) {
+      toast.push({ tone: 'error', message: 'Webhook 超时时间须为 1 至 120 之间的整数秒' })
+      return
+    }
     dispatch({ type: 'set_saving', saving: true })
     try {
-      const { draft, apiKey } = state
+      const { draft, apiKey, webhookSecret } = state
       const apiPatch: Record<string, string> = {
         base_url: draft.apiBaseUrl.trim(),
         model: draft.apiModel.trim(),
       }
       if (apiKey.trim()) apiPatch.api_key = apiKey.trim()
+
+      const webhookPatch: Record<string, unknown> = {
+        enabled: draft.webhookEnabled,
+        url: draft.webhookUrl.trim(),
+        notify_on_fyi: draft.webhookNotifyFyi,
+        timeout_seconds: parsedWebhookTimeout ?? 10,
+      }
+      if (webhookSecret.trim()) webhookPatch.secret = webhookSecret.trim()
+
       const saved = await api.updateConfig({
         profile: { override_dir: draft.overrideDir.trim() || null },
         capabilities: {
@@ -328,26 +390,21 @@ export function useSettingsForm(onGlobalRefresh: () => void) {
             args: draft.cliArgs.trim() ? draft.cliArgs.trim().split(/\s+/) : [],
           },
         },
-        workflow: {
-          approval_mode: draft.approvalMode,
-          auto_approve_writes: draft.approvalMode === 'auto',
-        },
         delivery: {
           feishu_cli: buildFeishuConfigPatch(draft),
-        },
-        safety_valves: {
-          workflow_enabled: draft.workflowEnabled,
-          skill_write_enabled: draft.skillWriteEnabled,
-          auto_approve_writes: draft.approvalMode === 'auto',
+          webhook: webhookPatch,
         },
       })
       await loadAll()
-      onGlobalRefresh()
+      onGlobalRefresh?.()
       if (saved.restart_required) {
-        dispatch({ type: 'set_restart_notice', reasons: saved.restart_reasons || [] })
+        const reasons =
+          saved.restart_reasons && saved.restart_reasons.length > 0
+            ? saved.restart_reasons
+            : ['flywheel.yaml（请重启后台服务使启动项生效）']
+        onRestartNotice?.(reasons)
         toast.push({ tone: 'warn', message: '设置已保存，部分项需重启服务后生效' })
       } else {
-        dispatch({ type: 'set_restart_notice', reasons: [] })
         toast.push('设置已保存并立即生效')
       }
     } catch (e: unknown) {
@@ -355,18 +412,25 @@ export function useSettingsForm(onGlobalRefresh: () => void) {
     } finally {
       dispatch({ type: 'set_saving', saving: false })
     }
-  }, [state, isDirty, loadAll, onGlobalRefresh, toast])
+  }, [state, isDirty, parsedWebhookTimeout, loadAll, onGlobalRefresh, onRestartNotice, toast])
 
   const runFeishuCheck = useCallback(async () => {
     if (state.feishuCheckBusy || state.feishuCheck?.running) return
     dispatch({ type: 'set_feishu_check_error', error: null })
     dispatch({ type: 'set_feishu_check_busy', busy: true })
     try {
-      await api.updateConfig({
+      const saved = await api.updateConfig({
         delivery: {
           feishu_cli: buildFeishuConfigPatch(state.draft),
         },
       })
+      if (saved.restart_required) {
+        const reasons =
+          saved.restart_reasons && saved.restart_reasons.length > 0
+            ? saved.restart_reasons
+            : ['delivery.feishu_cli']
+        onRestartNotice?.(reasons)
+      }
       dispatch({ type: 'sync_feishu_baseline' })
       await api.startFeishuCheck(120)
       const st = await api.feishuCheckStatus()
@@ -380,15 +444,18 @@ export function useSettingsForm(onGlobalRefresh: () => void) {
     } finally {
       dispatch({ type: 'set_feishu_check_busy', busy: false })
     }
-  }, [state.draft, state.feishuCheck?.running, state.feishuCheckBusy, toast])
+  }, [state.draft, state.feishuCheck?.running, state.feishuCheckBusy, onRestartNotice, toast])
 
   return {
     ...state,
     isDirty,
+    webhookTimeoutValid,
     setField,
     setApiKey,
+    setWebhookSecret,
     discardChanges,
     saveSettings,
     runFeishuCheck,
+    refreshConnectMeta,
   }
 }

@@ -1,27 +1,8 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
-
-// Ref-counted body scroll lock so stacked modals never clobber overflow
-let activeScrollLocks = 0
-let savedBodyOverflow = ''
-
-function lockBodyScroll() {
-  if (typeof document === 'undefined') return
-  if (activeScrollLocks === 0) {
-    savedBodyOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-  }
-  activeScrollLocks += 1
-}
-
-function unlockBodyScroll() {
-  if (typeof document === 'undefined') return
-  activeScrollLocks = Math.max(0, activeScrollLocks - 1)
-  if (activeScrollLocks === 0) {
-    document.body.style.overflow = savedBodyOverflow
-  }
-}
+import { useEscapeLayer } from '../../lib/overlayEscape'
+import { lockBodyScroll, unlockBodyScroll } from '../../lib/scrollLock'
 
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -91,7 +72,11 @@ export const Modal: React.FC<{
     return () => unlockBodyScroll()
   }, [mounted])
 
-  // Keyboard Escape + Tab focus trap + focus restoration
+  useEscapeLayer(open, () => {
+    onCloseRef.current()
+  })
+
+  // Tab focus trap + focus restoration
   useEffect(() => {
     if (!open) return
     prevFocusRef.current = document.activeElement as HTMLElement | null
@@ -105,11 +90,6 @@ export const Modal: React.FC<{
     }, 20)
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation()
-        onCloseRef.current()
-        return
-      }
       if (e.key === 'Tab' && dialogRef.current) {
         const focusables = Array.from(
           dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)

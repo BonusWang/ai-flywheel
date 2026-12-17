@@ -1,26 +1,59 @@
-import React, { useEffect, useMemo, useState } from 'react'
-import { ArrowUpRight, ChevronRight, ShieldAlert } from 'lucide-react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { Archive, ArrowUpRight, CheckCheck, Eye, EyeOff, ShieldAlert } from 'lucide-react'
 import { api } from '../../api'
-import { ListToolbar, PaginationBar, usePagination } from '../ListControls'
-import { PillTabs } from '../PageLayout'
-import { StatusBadge } from '../StatusBadge'
-import { Collapse } from '../ui/Collapse'
-import { useToast } from '../ui/Toast'
 import { dictLabel, useDicts } from '../../lib/DictsContext'
 import { errorMessage } from '../../lib/errors'
-import { formatDateYMD } from '../../lib/labels'
+import {
+  CLIENT_LABELS,
+  RETRO_KIND_LABELS,
+  RULE_STATUS_LABELS,
+  formatDateYMD,
+  labelOf,
+} from '../../lib/labels'
 import type { DissentRecord, MistakeObservation, RetroItem } from '../../types'
+import { ListToolbar, PaginationBar, usePagination } from '../ListControls'
+import { SegmentedControl } from '../PageLayout'
+import { StatusBadge } from '../StatusBadge'
+import { ActionMenu } from '../ui/ActionMenu'
+import { useToast } from '../ui/Toast'
+import { ClueDetailDrawer, getDissentTargetStatus, type ClueDetailTarget } from './ClueDetailDrawer'
 import { CluesDissentsSubView } from './CluesDissentsSubView'
 import { CluesObservationsSubView } from './CluesObservationsSubView'
 import { CluesRetrosSubView } from './CluesRetrosSubView'
 import {
   DISSENT_TARGET_LABELS,
   byCreatedDesc,
-  canonicalRetroKey,
+  groupRetroItems,
   type ActionItem,
   type RetroGroup,
   type SubViewKey,
 } from './cluesUtils'
+
+type UnifiedActionItem =
+  | ActionItem
+  | { kind: 'retro'; id: string; createdAt: string; group: RetroGroup }
+
+/** Two-track mistake promotion gate: `red_silent` or >=3 recurrences (`事不过三`). */
+export function isHighPriorityObservation(obs: MistakeObservation): boolean {
+  return (
+    obs.status === 'observing' &&
+    (obs.severity_grade === 'red_silent' || obs.occurrence_count >= 3)
+  )
+}
+
+/** Exact count of items requiring human decision in the unified 「待拍板」 inbox. */
+export function countActionableClues(
+  observations: MistakeObservation[],
+  dissents: DissentRecord[],
+  retros: RetroItem[]
+): number {
+  const highRiskMistakes = observations.filter(isHighPriorityObservation).length
+  const openDissents = dissents.filter((d) => d.status === 'open').length
+  const manualOpenRetros = groupRetroItems(retros, 'open', '').filter(
+    (g) => !g.hasQueuedSession
+  ).length
+  return highRiskMistakes + openDissents + manualOpenRetros
+}
 
 export const CluesObservationsTab: React.FC<{
   observations: MistakeObservation[]
@@ -33,31 +66,29 @@ export const CluesObservationsTab: React.FC<{
   const toast = useToast()
   const dicts = useDicts()
   const [subView, setSubView] = useState<SubViewKey>(initialSubView || 'action')
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
   const [busy, setBusy] = useState(false)
   const [query, setQuery] = useState('')
+  const [selectedActionId, setSelectedActionId] = useState<string | null>(null)
+  const prevIntentNonceRef = useRef(intentNonce)
 
   useEffect(() => {
-    if (!intentNonce || !initialSubView) return
-    setSubView(initialSubView)
+    if (!intentNonce || intentNonce === prevIntentNonceRef.current) return
+    prevIntentNonceRef.current = intentNonce
+    setSubView(initialSubView || 'action')
+    setQuery('')
+    setSelectedActionId(null)
   }, [intentNonce, initialSubView])
-
-  const toggleExpand = (id: string) =>
-    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))
 
   const switchSubView = (next: SubViewKey) => {
     setSubView(next)
     setQuery('')
+    setSelectedActionId(null)
   }
 
   const highPriorityObs = useMemo(
     () =>
       observations
-        .filter(
-          (o) =>
-            o.status === 'observing' &&
-            (o.severity_grade === 'red_silent' || o.occurrence_count >= 3)
-        )
+        .filter(isHighPriorityObservation)
         .sort((a, b) => byCreatedDesc(a.created_at, b.created_at)),
     [observations]
   )
@@ -70,24 +101,21 @@ export const CluesObservationsTab: React.FC<{
     [dissents]
   )
 
+  const openRetroGroups = useMemo(() => groupRetroItems(retros, 'open', ''), [retros])
+
+  const manualOpenRetroGroups = useMemo(
+    () => openRetroGroups.filter((g) => !g.hasQueuedSession),
+    [openRetroGroups]
+  )
+
   const observingCount = useMemo(
     () => observations.filter((o) => o.status === 'observing').length,
     [observations]
   )
 
-  const openRetroGroupCount = useMemo(() => {
-    const keys = new Set<string>()
-    for (const r of retros) {
-      if (r.status === 'open' || r.status === 'in_review') {
-        keys.add(canonicalRetroKey(r))
-      }
-    }
-    return keys.size
-  }, [retros])
-
-  const actionItems = useMemo<ActionItem[]>(() => {
+  const actionItems = useMemo<UnifiedActionItem[]>(() => {
     const q = query.trim().toLowerCase()
-    const list: ActionItem[] = [
+    const list: UnifiedActionItem[] = [
       ...highPriorityObs.map((obs) => ({
         kind: 'mistake' as const,
         id: `m:${obs.obs_id}`,
@@ -100,6 +128,12 @@ export const CluesObservationsTab: React.FC<{
         createdAt: dissent.created_at || dissent.updated_at,
         dissent,
       })),
+      ...manualOpenRetroGroups.map((group) => ({
+        kind: 'retro' as const,
+        id: `r:${group.key}`,
+        createdAt: group.latest.created_at || group.latest.updated_at,
+        group,
+      })),
     ].sort((a, b) => byCreatedDesc(a.createdAt, b.createdAt))
 
     if (!q) return list
@@ -110,14 +144,48 @@ export const CluesObservationsTab: React.FC<{
           .toLowerCase()
           .includes(q)
       }
-      const d = item.dissent
-      return `${d.counter_claim} ${d.condition_scope} ${d.target_title || ''} ${d.target_id}`
+      if (item.kind === 'dissent') {
+        const d = item.dissent
+        return `${d.counter_claim} ${d.condition_scope} ${d.target_title || ''} ${d.target_id}`
+          .toLowerCase()
+          .includes(q)
+      }
+      const g = item.group
+      return `${g.advisory?.normalized_summary || ''} ${g.latest.summary} ${g.latest.kind} ${g.latest.tool_name || ''} ${g.clients.join(' ')}`
         .toLowerCase()
         .includes(q)
     })
-  }, [highPriorityObs, openDissents, query])
+  }, [highPriorityObs, openDissents, manualOpenRetroGroups, query])
 
   const actionPager = usePagination(actionItems, 10)
+
+  const selectedActionItem = useMemo(
+    () => (selectedActionId ? actionItems.find((it) => it.id === selectedActionId) ?? null : null),
+    [actionItems, selectedActionId]
+  )
+
+  useEffect(() => {
+    if (selectedActionId && !selectedActionItem) {
+      setSelectedActionId(null)
+    }
+  }, [selectedActionId, selectedActionItem])
+
+  const activeActionPageIndex = useMemo(
+    () =>
+      selectedActionId ? actionPager.pageItems.findIndex((it) => it.id === selectedActionId) : -1,
+    [actionPager.pageItems, selectedActionId]
+  )
+
+  const selectedDrawerTarget: ClueDetailTarget | null = useMemo(() => {
+    if (!selectedActionItem) return null
+    if (selectedActionItem.kind === 'mistake') {
+      return { kind: 'observation', obs: selectedActionItem.obs }
+    }
+    if (selectedActionItem.kind === 'dissent') {
+      return { kind: 'dissent', dissent: selectedActionItem.dissent }
+    }
+    return { kind: 'retro', group: selectedActionItem.group }
+  }, [selectedActionItem])
 
   const runAction = async (fn: () => Promise<void>): Promise<boolean> => {
     setBusy(true)
@@ -233,212 +301,386 @@ export const CluesObservationsTab: React.FC<{
       toast.push(`已将 ${targets.length} 组（共 ${resolvedTotal} 条）线索转入错题观察池并结案`)
     })
 
-  const totalActionCount = highPriorityObs.length + openDissents.length
+  const totalActionCount =
+    highPriorityObs.length + openDissents.length + manualOpenRetroGroups.length
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <PillTabs
+    <div className="space-y-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <SegmentedControl
+          ariaLabel="待拍板与线索子视图"
           items={[
-            { key: 'action', label: '待我拍板', count: totalActionCount },
+            { key: 'action', label: '待拍板', count: totalActionCount },
             { key: 'observations', label: '错题观察池', count: observingCount },
             { key: 'dissents', label: '规则分歧', count: openDissents.length },
-            { key: 'retros', label: '实时异常线索', count: openRetroGroupCount },
+            { key: 'retros', label: '全部实时线索', count: openRetroGroups.length },
           ]}
           active={subView}
           onChange={(k) => switchSubView(k as SubViewKey)}
         />
       </div>
 
-      {/* ==================== 1. 待我拍板 ==================== */}
+      {/* ==================== 1. 待拍板 ==================== */}
       {subView === 'action' && (
-        <section key="sub-action" className="animate-tab-enter card p-5 space-y-3.5">
-          <div className="rounded-[var(--radius-tile)] bg-accent-softer/70 border border-accent/20 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
-            <div className="flex items-center gap-2 text-ink-2">
-              <ShieldAlert className="w-4 h-4 text-accent shrink-0" />
-              <span>
-                只汇总真正需要你拍板的高优项：
-                <strong className="text-ink font-semibold"> 漏检失误 ({highPriorityObs.length})</strong>{' '}
-                与 <strong className="text-ink font-semibold">待处理分歧 ({openDissents.length})</strong>
-                ；普通观察错题与运行线索已由系统自动流转。
-              </span>
-            </div>
+        <section key="sub-action" className="animate-tab-enter space-y-3">
+          <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-3 px-0.5">
+            <ShieldAlert className="w-3.5 h-3.5 text-accent shrink-0" />
+            <span>
+              仅汇总需人工拍板项：
+              <strong className="text-ink font-medium num">
+                漏检/达标错题 {highPriorityObs.length}
+              </strong>{' '}
+              ·{' '}
+              <strong className="text-ink font-medium num">待处理分歧 {openDissents.length}</strong>{' '}
+              ·{' '}
+              <strong className="text-ink font-medium num">
+                孤立异常线索 {manualOpenRetroGroups.length}
+              </strong>
+              ；普通观察错题与关联队列线索随沉淀自动流转。
+            </span>
           </div>
 
-          {actionItems.length > 0 && (
+          {(totalActionCount > 0 || query) && (
             <ListToolbar
               query={query}
               onQueryChange={(q) => {
                 setQuery(q)
                 actionPager.resetPage()
               }}
-              placeholder="搜索高优错题或规则分歧…"
+              placeholder="搜索高优错题、规则分歧或孤立线索…"
               enableSlashShortcut
+              hasActiveFilters={Boolean(query.trim())}
+              onResetFilters={() => {
+                setQuery('')
+                actionPager.resetPage()
+              }}
             />
           )}
 
           {actionItems.length === 0 ? (
-            <div className="py-10 text-center text-[13px] text-ink-4">
-              当前没有需要人工拍板的高优错题或分歧，系统正在后台自动观察与流转。
+            <div className="wb-list py-12 px-6 text-center text-[13px] text-ink-4">
+              {totalActionCount === 0
+                ? '当前没有需要人工拍板的错题、分歧或孤立线索，其余信号正在后台自动观察与流转。'
+                : '没有匹配当前关键词的待拍板项。'}
             </div>
           ) : (
-            <div className="divide-y divide-line-soft">
+            <div className="wb-list divide-y divide-line-soft">
               {actionPager.pageItems.map((item) => {
-                const expanded = Boolean(expandedIds[item.id])
+                const isActive = selectedActionId === item.id
                 if (item.kind === 'mistake') {
                   const obs = item.obs
                   return (
-                    <div key={item.id} className="py-3">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <button
-                          type="button"
-                          aria-expanded={expanded}
-                          onClick={() => toggleExpand(item.id)}
-                          className="flex items-start gap-2 min-w-0 flex-1 text-left group"
-                        >
-                          <ChevronRight
-                            className={`w-4 h-4 shrink-0 mt-0.5 transition-transform duration-200 ease-[var(--ease-out-quint)] ${
-                              expanded
-                                ? 'rotate-90 text-accent'
-                                : 'text-ink-4 group-hover:text-ink'
-                            }`}
-                          />
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="px-1.5 py-0.5 rounded bg-hot-soft text-hot text-[11px] font-semibold">
-                                错题 · 需拍板
-                              </span>
-                              <StatusBadge status={obs.severity_grade} />
-                              <span className="chip num">复现 {obs.occurrence_count}/3</span>
-                              <span className="num text-[11.5px] text-ink-4">
-                                {formatDateYMD(obs.created_at)}
-                              </span>
-                            </div>
-                            <div className="text-[13.5px] font-semibold text-ink line-clamp-1">
-                              {obs.title}
-                            </div>
-                          </div>
-                        </button>
-                        <div className="flex items-center gap-1.5 shrink-0">
+                    <div
+                      key={item.id}
+                      data-active={isActive ? 'true' : undefined}
+                      onClick={() => setSelectedActionId(item.id)}
+                      className="wb-row group flex items-center justify-between gap-3 px-4 py-2.5 cursor-pointer"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <StatusBadge status={obs.severity_grade} variant="dot" />
                           <button
                             type="button"
-                            disabled={busy}
-                            onClick={() => handlePromoteObservation(obs.obs_id)}
-                            title="将其升级为试运行避坑规则，下次同类任务自动提醒"
-                            className="pressable inline-flex items-center gap-1 h-7 px-2.5 rounded-[var(--radius-mark)] bg-accent-soft text-accent-ink text-[12px] font-medium hover:bg-accent/20 disabled:opacity-50"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setSelectedActionId(item.id)
+                            }}
+                            className="min-w-0 text-left text-[13.5px] font-medium text-ink truncate group-hover:text-accent-ink transition-colors duration-150"
                           >
-                            <ArrowUpRight className="w-3.5 h-3.5" />
-                            升为规则
+                            {obs.title}
                           </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleArchiveObservation(obs.obs_id)}
-                            title="归档为一次性噪音（5秒内可撤销）"
-                            className="pressable h-7 px-2.5 rounded-[var(--radius-mark)] border border-line text-ink-3 text-[12px] hover:border-line-strong hover:text-ink disabled:opacity-50"
-                          >
-                            归档
-                          </button>
+                          <span className="shrink-0 px-1.5 py-0.5 rounded-[var(--radius-mark)] bg-hot-soft text-hot text-[10.5px] font-medium">
+                            错题
+                          </span>
+                        </div>
+                        <div className="wb-meta">
+                          <span className="num">复现 {obs.occurrence_count}/3</span>
+                          <span className="wb-dot-sep mono truncate max-w-[260px]">
+                            {obs.root_cause_key}
+                          </span>
+                          <span className="wb-dot-sep num">{formatDateYMD(obs.created_at)}</span>
                         </div>
                       </div>
-                      <Collapse open={expanded} lazy>
-                        <div className="ml-6 mt-2 rounded-[var(--radius-tile)] bg-bg-sunk/60 border border-line-soft p-3 text-[12.5px] space-y-1.5">
-                          <div className="mono text-[11.5px] text-ink-4">
-                            根因标识：{obs.root_cause_key}
-                          </div>
-                          {obs.thinking_root_cause && (
-                            <p className="text-ink-2">
-                              <span className="text-ink-4">思维根因：</span>
-                              {obs.thinking_root_cause}
-                            </p>
-                          )}
-                          {obs.truth && (
-                            <p className="text-ink-3">
-                              <span className="text-ink-4">正确做法：</span>
-                              {obs.truth}
-                            </p>
-                          )}
+
+                      <div
+                        className="flex items-center gap-1.5 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="wb-row-actions flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handlePromoteObservation(obs.obs_id)}
+                            title="升级为试运行避坑规则"
+                            className="pressable inline-flex items-center gap-1 h-7 px-2.5 rounded-[var(--radius-mark)] bg-accent-soft text-accent-ink text-[11.5px] font-medium hover:bg-accent/20 disabled:opacity-50"
+                          >
+                            <ArrowUpRight className="w-3 h-3" />
+                            升为规则
+                          </button>
                         </div>
-                      </Collapse>
+                        <ActionMenu
+                          ariaLabel={`更多操作：${obs.title}`}
+                          disabled={busy}
+                          items={[
+                            {
+                              key: 'view',
+                              label: '查看详情',
+                              icon: <Eye className="w-3.5 h-3.5" />,
+                              onSelect: () => setSelectedActionId(item.id),
+                            },
+                            {
+                              key: 'promote',
+                              label: '升为规则',
+                              icon: <ArrowUpRight className="w-3.5 h-3.5" />,
+                              onSelect: () => void handlePromoteObservation(obs.obs_id),
+                            },
+                            {
+                              key: 'archive',
+                              label: '归档',
+                              icon: <Archive className="w-3.5 h-3.5" />,
+                              onSelect: () => void handleArchiveObservation(obs.obs_id),
+                            },
+                          ]}
+                        />
+                      </div>
                     </div>
                   )
                 }
 
-                const d = item.dissent
-                return (
-                  <div key={item.id} className="py-3">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <button
-                        type="button"
-                        aria-expanded={expanded}
-                        onClick={() => toggleExpand(item.id)}
-                        className="flex items-start gap-2 min-w-0 flex-1 text-left group"
-                      >
-                        <ChevronRight
-                          className={`w-4 h-4 shrink-0 mt-0.5 transition-transform duration-200 ease-[var(--ease-out-quint)] ${
-                            expanded ? 'rotate-90 text-accent' : 'text-ink-4 group-hover:text-ink'
-                          }`}
-                        />
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="px-1.5 py-0.5 rounded bg-amber-soft text-amber-ink text-[11px] font-semibold">
-                              分歧 · 待处理
-                            </span>
-                            <span className="chip truncate max-w-[280px]">
-                              {dictLabel(
-                                dicts,
-                                'entity_type',
-                                d.target_type,
-                                DISSENT_TARGET_LABELS[d.target_type] || d.target_type
-                              )}
-                              ：{d.target_title || d.target_id}
-                            </span>
-                            <span className="num text-[11.5px] text-ink-4">
-                              {formatDateYMD(d.created_at)}
-                            </span>
-                          </div>
-                          <div className="text-[13.5px] font-medium text-ink line-clamp-1">
+                if (item.kind === 'dissent') {
+                  const d = item.dissent
+                  const targetTypeLabel = dictLabel(
+                    dicts,
+                    'entity_type',
+                    d.target_type,
+                    DISSENT_TARGET_LABELS[d.target_type] || d.target_type
+                  )
+                  const targetStatus = getDissentTargetStatus(d)
+                  const targetStatusLabel = targetStatus
+                    ? dictLabel(
+                        dicts,
+                        'rule_status',
+                        targetStatus,
+                        RULE_STATUS_LABELS[targetStatus] || targetStatus
+                      )
+                    : ''
+
+                  return (
+                    <div
+                      key={item.id}
+                      data-active={isActive ? 'true' : undefined}
+                      onClick={() => setSelectedActionId(item.id)}
+                      className="wb-row group flex items-center justify-between gap-3 px-4 py-2.5 cursor-pointer"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <StatusBadge status="open" variant="dot" />
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setSelectedActionId(item.id)
+                            }}
+                            className="min-w-0 text-left text-[13.5px] font-medium text-ink truncate group-hover:text-accent-ink transition-colors duration-150"
+                          >
                             {d.counter_claim}
-                          </div>
+                          </button>
+                          <span className="shrink-0 px-1.5 py-0.5 rounded-[var(--radius-mark)] bg-amber-soft text-amber-ink text-[10.5px] font-medium">
+                            分歧
+                          </span>
                         </div>
-                      </button>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
+                        <div className="wb-meta">
+                          <span className="truncate max-w-[320px]">
+                            {targetTypeLabel}：{d.target_title || d.target_id}
+                            {targetStatusLabel ? `（${targetStatusLabel}）` : ''}
+                          </span>
+                          {d.condition_scope && (
+                            <span className="wb-dot-sep truncate max-w-[200px]">
+                              边界：{d.condition_scope}
+                            </span>
+                          )}
+                          <span className="wb-dot-sep num">{formatDateYMD(d.created_at)}</span>
+                        </div>
+                      </div>
+
+                      <div
+                        className="flex items-center gap-1.5 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="wb-row-actions flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDissentStatus(d.dissent_id, 'merged')}
+                            className="pressable h-7 px-2.5 rounded-[var(--radius-mark)] bg-ok-soft text-ok-ink text-[11.5px] font-medium hover:opacity-90 disabled:opacity-50"
+                          >
+                            已纳入规则
+                          </button>
+                        </div>
+                        <ActionMenu
+                          ariaLabel={`更多操作：${d.counter_claim}`}
                           disabled={busy}
-                          onClick={() => handleDissentStatus(d.dissent_id, 'merged')}
-                          className="pressable h-7 px-2.5 rounded-[var(--radius-mark)] bg-ok-soft text-ok-ink text-[12px] font-medium disabled:opacity-50"
-                        >
-                          已纳入规则
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleDissentStatus(d.dissent_id, 'dismissed')}
-                          className="pressable h-7 px-2.5 rounded-[var(--radius-mark)] border border-line text-ink-3 text-[12px] hover:border-line-strong hover:text-ink disabled:opacity-50"
-                        >
-                          忽略
-                        </button>
+                          items={[
+                            {
+                              key: 'view',
+                              label: '查看详情',
+                              icon: <Eye className="w-3.5 h-3.5" />,
+                              onSelect: () => setSelectedActionId(item.id),
+                            },
+                            {
+                              key: 'merged',
+                              label: '已纳入规则',
+                              icon: <CheckCheck className="w-3.5 h-3.5" />,
+                              onSelect: () => void handleDissentStatus(d.dissent_id, 'merged'),
+                            },
+                            {
+                              key: 'dismissed',
+                              label: '忽略',
+                              icon: <EyeOff className="w-3.5 h-3.5" />,
+                              onSelect: () => void handleDissentStatus(d.dissent_id, 'dismissed'),
+                            },
+                          ]}
+                        />
                       </div>
                     </div>
-                    <Collapse open={expanded} lazy>
-                      <div className="ml-6 mt-2 rounded-[var(--radius-tile)] bg-bg-sunk/60 border border-line-soft p-3 text-[12.5px] space-y-1.5">
-                        <p className="text-ink-2">
-                          <span className="text-ink-4">反例说明：</span>
-                          {d.counter_claim}
-                        </p>
-                        {d.condition_scope && (
-                          <p className="text-ink-3">
-                            <span className="text-ink-4">适用边界：</span>
-                            {d.condition_scope}
-                          </p>
+                  )
+                }
+
+                // Manual-only open retro group (no queued session -> won't auto-settle)
+                const group = item.group
+                const retro = group.latest
+                const title = group.advisory?.normalized_summary || retro.summary
+                const kindLabel = dictLabel(
+                  dicts,
+                  'signal_kind',
+                  retro.kind,
+                  labelOf(RETRO_KIND_LABELS, retro.kind)
+                )
+                const clientsLabel = group.clients
+                  .map((c) => dictLabel(dicts, 'client_type', c, labelOf(CLIENT_LABELS, c)))
+                  .join('、')
+
+                return (
+                  <div
+                    key={item.id}
+                    data-active={isActive ? 'true' : undefined}
+                    onClick={() => setSelectedActionId(item.id)}
+                    className="wb-row group flex items-center justify-between gap-3 px-4 py-2.5 cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <StatusBadge status={retro.status} variant="dot" />
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setSelectedActionId(item.id)
+                          }}
+                          className="min-w-0 text-left text-[13.5px] font-medium text-ink truncate group-hover:text-accent-ink transition-colors duration-150"
+                        >
+                          {title}
+                        </button>
+                        <span
+                          className="shrink-0 px-1.5 py-0.5 rounded-[var(--radius-mark)] bg-bg-sunk border border-line-soft text-ink-3 text-[10.5px] font-medium cursor-help"
+                          title="无关联待审会话，不会随下次沉淀自动结算，需人工拍板"
+                        >
+                          孤立线索
+                        </span>
+                        {group.count > 1 && (
+                          <span className="shrink-0 px-1.5 py-0.5 rounded-[var(--radius-mark)] bg-amber-soft text-amber-ink text-[10.5px] font-semibold num">
+                            ×{group.count}
+                          </span>
                         )}
-                        <div className="flex flex-wrap gap-3 text-[11.5px] text-ink-4 mono">
-                          <span>目标：{d.target_id}</span>
-                          {d.evidence_pointer && <span>来源：{d.evidence_pointer}</span>}
-                        </div>
                       </div>
-                    </Collapse>
+                      <div className="wb-meta">
+                        <span>{kindLabel}</span>
+                        {clientsLabel && <span className="wb-dot-sep">{clientsLabel}</span>}
+                        {retro.tool_name && (
+                          <span className="wb-dot-sep mono">{retro.tool_name}</span>
+                        )}
+                        {group.maxAttempt > 0 && (
+                          <span className="wb-dot-sep num">最高连试 {group.maxAttempt} 次</span>
+                        )}
+                        {group.advisory && (
+                          <span
+                            className={`wb-dot-sep truncate max-w-[240px] ${
+                              group.advisory.verdict === 'keep'
+                                ? 'text-accent-ink'
+                                : group.advisory.verdict === 'ignore'
+                                  ? 'text-ink-4'
+                                  : 'text-amber-ink'
+                            }`}
+                            title={group.advisory.reason}
+                          >
+                            {group.advisory.verdict_label}：{group.advisory.reason}
+                          </span>
+                        )}
+                        <span className="wb-dot-sep num">{formatDateYMD(retro.created_at)}</span>
+                      </div>
+                    </div>
+
+                    <div
+                      className="flex items-center gap-1.5 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="wb-row-actions flex items-center gap-1">
+                        {group.advisory?.verdict === 'ignore' ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleRetroGroupStatus(group.ids, 'dismissed')}
+                            className="pressable h-7 px-2.5 rounded-[var(--radius-mark)] bg-bg-sunk border border-line-strong text-ink text-[11.5px] font-medium hover:bg-surface disabled:opacity-50"
+                          >
+                            忽略
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handlePromoteRetroGroup(group.ids)}
+                            className="pressable inline-flex items-center gap-1 h-7 px-2.5 rounded-[var(--radius-mark)] bg-accent-soft text-accent-ink text-[11.5px] font-medium hover:bg-accent/20 disabled:opacity-50"
+                          >
+                            <ArrowUpRight className="w-3 h-3" />
+                            转入错题池
+                          </button>
+                        )}
+                      </div>
+                      <ActionMenu
+                        ariaLabel={`更多操作：${title}`}
+                        disabled={busy}
+                        items={[
+                          {
+                            key: 'view',
+                            label: '查看详情',
+                            icon: <Eye className="w-3.5 h-3.5" />,
+                            onSelect: () => setSelectedActionId(item.id),
+                          },
+                          {
+                            key: 'promote',
+                            label:
+                              group.count > 1
+                                ? `整组转入错题观察池 (${group.count})`
+                                : '转入错题观察池',
+                            icon: <ArrowUpRight className="w-3.5 h-3.5" />,
+                            onSelect: () => void handlePromoteRetroGroup(group.ids),
+                          },
+                          {
+                            key: 'resolved',
+                            label:
+                              group.count > 1 ? `整组已人工处理 (${group.count})` : '已人工处理',
+                            icon: <CheckCheck className="w-3.5 h-3.5" />,
+                            title: '仅标记已处理并结案，不再送入下次沉淀',
+                            onSelect: () => void handleRetroGroupStatus(group.ids, 'resolved'),
+                          },
+                          {
+                            key: 'dismissed',
+                            label: group.count > 1 ? `整组忽略 (${group.count})` : '忽略',
+                            icon: <EyeOff className="w-3.5 h-3.5" />,
+                            onSelect: () => void handleRetroGroupStatus(group.ids, 'dismissed'),
+                          },
+                        ]}
+                      />
+                    </div>
                   </div>
                 )
               })}
@@ -453,16 +695,37 @@ export const CluesObservationsTab: React.FC<{
             onPageChange={actionPager.setPage}
             onPageSizeChange={actionPager.setPageSize}
           />
+
+          <ClueDetailDrawer
+            target={selectedDrawerTarget}
+            open={Boolean(selectedDrawerTarget)}
+            onClose={() => setSelectedActionId(null)}
+            busy={busy}
+            nav={
+              activeActionPageIndex >= 0
+                ? {
+                    index: activeActionPageIndex,
+                    total: actionPager.pageItems.length,
+                    onNavigate: (nextIdx) => {
+                      const next = actionPager.pageItems[nextIdx]
+                      if (next) setSelectedActionId(next.id)
+                    },
+                  }
+                : undefined
+            }
+            onPromoteObservation={(obsId) => void handlePromoteObservation(obsId)}
+            onArchiveObservation={(obsId) => void handleArchiveObservation(obsId)}
+            onDissentStatus={(id, st) => void handleDissentStatus(id, st)}
+            onPromoteRetroGroup={(ids) => void handlePromoteRetroGroup(ids)}
+            onRetroGroupStatus={(ids, st) => void handleRetroGroupStatus(ids, st)}
+          />
         </section>
       )}
-
 
       {subView === 'observations' && (
         <CluesObservationsSubView
           observations={observations}
           busy={busy}
-          expandedIds={expandedIds}
-          onToggleExpand={toggleExpand}
           onPromote={handlePromoteObservation}
           onArchive={handleArchiveObservation}
           onBulkArchive={handleBulkArchiveObs}
@@ -473,8 +736,6 @@ export const CluesObservationsTab: React.FC<{
         <CluesDissentsSubView
           dissents={dissents}
           busy={busy}
-          expandedIds={expandedIds}
-          onToggleExpand={toggleExpand}
           onDissentStatus={handleDissentStatus}
           onBulkDissents={handleBulkDissents}
         />
@@ -484,8 +745,6 @@ export const CluesObservationsTab: React.FC<{
         <CluesRetrosSubView
           retros={retros}
           busy={busy}
-          expandedIds={expandedIds}
-          onToggleExpand={toggleExpand}
           onPromoteGroup={handlePromoteRetroGroup}
           onBulkPromoteGroups={handleBulkPromoteRetroGroups}
           onGroupStatus={handleRetroGroupStatus}

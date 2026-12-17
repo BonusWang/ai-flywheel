@@ -434,7 +434,9 @@ export interface OverviewResponse {
   }
   latest_run: WorkflowRunRecord | null
   recent_rules: RuleRecord[]
+  queue_summary?: QueueSummary
   safety_valves: Record<string, boolean>
+  workflow_lock?: WorkflowLock | null
 }
 
 /** What `PUT /api/site/config` answers with. */
