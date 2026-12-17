@@ -43,14 +43,15 @@ TBD - created by archiving change feat-automation-console. Update Purpose after 
 - **THEN** 该批次被收割为 `FAILED`、独占锁释放、会话回到 `pending`，接口返回 `reaped_count >= 1` 与更新后的守护巡检时间戳
 
 ### Requirement: 前端自动化任务控制台页面
-Web 控制台 SHALL 在左侧导航提供独立入口「自动化任务」（路由 `/automations`），并包含以下分区：
-- 顶部标题与分区导航胶囊（后台调度器、定时与周期任务、后台守护巡检、执行记录）及回到顶部操作；
-- 后台调度器卡片：总开关 Toggle、实时运行状态横条（含上次/下次触发时间）及「立即巡检收割」按钮；
-- 每日与周期任务卡片：支持可视化修改触发时间（预设频率 + 时/分选择 + 5 段 Cron 表达式实时联动与保存）、周五周度复盘开关、今日/累计 KPI 统计卡以及一键手动执行每日/周度沉淀按钮；
-- 后台守护巡检卡片与自动化执行记录表，支持点击跳转至「每日沉淀」查看批次详情。
+Web 控制台 SHALL 将自动化调度控制面无损整合至「设置」空间的「调度与审批」页签（路由 `/settings?tab=schedule`，原 `/automations` 与 `/scheduler` 自动重定向至该页签），并包含以下核心分区：
+- 定时总开关与实时运行状态条（含上次/下次触发时间、进程启动时间 `started_at`、补跑宽限窗口与当日漏跑提醒 `missed_today`）；
+- 可视化触发时间编辑器（预设频率 + 时/分选择 + 5 段 Cron 表达式实时联动与热重载保存）；
+- 写入审批分层策略（`approval_mode`、`smart_auto_approve_*`、`split_routine_and_sensitive`、阈值）与运行安全护栏开关；
+- 周五定期精简开关与分层蒸馏只读预览/手动执行控制卡；
+- 底部紧凑后台守护状态区（异常中断恢复含「清理卡住的批次」按钮、飞书监听状态），不再重复渲染与「沉淀 -> 整理批次」冗余的执行记录表。
 
-#### Scenario: 控制台展示并热修改定时任务
-- **WHEN** 用户打开 `/automations` 页面并切换自动执行开关或修改触发时间后保存
+#### Scenario: 通过设置页调度与审批页签热修改定时任务
+- **WHEN** 用户访问 `/settings?tab=schedule`（或旧路径 `/automations`）并切换自动调度开关或修改触发时间后保存
 - **THEN** 页面调用自动化接口完成热重载并实时刷新状态条与下一次触发时间
 
 ### Requirement: 定时调度防休眠静默漏跑与可观测补跑
@@ -74,11 +75,11 @@ Web 控制台 SHALL 在左侧导航提供独立入口「自动化任务」（路
 - **THEN** 响应必须包含非空 `started_at` 字段，反映当前运行中服务进程的启动时间戳
 
 ### Requirement: 前端自动化控制台展示进程启动时间、补跑配置与漏跑状态
-Web 控制台 `/automations` 页面与前端类型定义（`frontend/src/types.ts`、`frontend/src/pages/AutomationsPage.tsx`）SHALL 与后端 `GET /api/site/automations` 新增的调度可观测字段保持对齐：
+Web 控制台的「设置 -> 调度与审批」视图（`frontend/src/types.ts`、`frontend/src/components/connect/SettingsScheduleTab.tsx`）SHALL 与后端 `GET /api/site/automations` 新增的调度可观测字段保持对齐：
 - `AutomationsSnapshot.scheduler` 类型 MUST 包含 `started_at`、`misfire_grace_seconds`、`catchup_missed_schedule`、`missed_today`；
-- 后台调度器状态区 MUST 展示服务进程启动时间与补跑宽限窗口摘要，并在 `missed_today == true` 时给出醒目的当日漏跑提醒标识。
+- 调度状态区 MUST 展示服务进程启动时间与补跑宽限窗口摘要，并在 `missed_today == true` 时给出醒目的当日漏跑提醒标识。
 
-#### Scenario: 控制台正确渲染漏跑提醒与进程启动时间
+#### Scenario: 调度与审批视图正确渲染漏跑提醒与进程启动时间
 - **WHEN** `GET /api/site/automations` 返回 `scheduler.started_at` 非空且 `scheduler.missed_today = true`
-- **THEN** 前端构建通过类型校验，且 `/automations` 页面渲染进程启动时间与当日漏跑提示状态
+- **THEN** 前端构建通过类型校验，且 `设置 -> 调度与审批` 渲染进程启动时间与当日漏跑提示状态
 

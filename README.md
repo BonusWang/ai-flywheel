@@ -59,11 +59,11 @@ flowchart LR
 
 AI Flywheel 采用「**3+1**」通用生态定位：最外层是一个不持有事实源的**客户端网关与分发层**（Model Routing `/v1` · MCP Hub · Static Asset Sync，明确标注 **Non-SSOT**），面向 Claude Code、Codex、Claude Desktop、Antigravity 等 AI 客户端；其内是三个可独立治理的内核角色：
 
-- **AI Flywheel（治理与进化引擎）**：MCP 7 Tools + 4 Resources、执行期证据门禁、显式沉淀队列（`distill_queue` + 统一字典表 + 通用轨迹）、P00–P07 受控流水线、高位格规则治理（15 条活跃上限 + `parked` 盲测淘汰）、SQLite FTS5 增量索引、Editorial Paper 5+1 控制台（今日态势 / 沉淀与审批 / 自动化调度 / 规则与进化 / 接入与设置 + 关于）与多通道审批——所有决策事实源的唯一归属；Wiki Schema 与飞书通道作为可选内置插件物理隔离于 `backend/ai_flywheel/plugins/`。
+- **AI Flywheel（治理与进化引擎）**：MCP 7 Tools + 4 Resources、执行期证据门禁、显式沉淀队列（`distill_queue` + 统一字典表 + 通用轨迹）、P00–P07 受控流水线、高位格规则治理（15 条活跃上限 + `parked` 盲测淘汰）、SQLite FTS5 增量索引、**4 空间异常决策控制台**（今日 / 沉淀 / 规则与规矩 / 设置）与多通道审批——所有决策事实源的唯一归属；Wiki Schema 与飞书通道作为可选内置插件物理隔离于 `backend/ai_flywheel/plugins/`。
 - **外部策略与装备仓（可选覆盖）**：通过 `profile.override_dir` 只读挂载 policies / triggers、`skills/` 与 `agents/`；本机策略覆盖以纯 YAML 文件存放在 `data/policies/*.yaml`；P04 对 `SKILL.md` 只做追加式更新（旧文件逐字节为新文件前缀）。
 - **挂载知识库（本地 Markdown / Obsidian Wiki）**：人类可读、可进 Git 的知识资产；`.wiki-schema.md` 写入门禁（`plugins/wiki_schema/`）、FTS5 增量回读索引与 P04 审批后受控写入。
 
-> **v1.0.0 正式版亮点**：完成全栈瘦身与内核/插件解耦封板——① **热路径提速与 LLM 降耗**（预检内存缓存 + 单事务批量计数、增量 FTS5 同步、P03 零信号短路、P02/P03 前缀缓存分段与 `runner.api.json_mode`）；② **高位格规则治理**（`max_active_rules=15` 硬上限、规则必填 `why` / `apply_when`、单项目规则准入拦截、`parked` 盲测自动淘汰、只读 `flywheel audit-rules` 与规则停放/恢复 API）；③ **纯文件策略覆盖与零风险瘦身**（策略覆盖迁移至 `data/policies/*.yaml` 零数据库写锁、新增只读 `flywheel config explain`、移除过期对外快照导出与死表/死键）；④ **Editorial Paper 5+1 控制台**（今日态势 / 沉淀与审批 / 自动化调度 / 规则与进化 / 接入与设置 + 关于，浅色 / 深色 / 跟随系统三态切换；在原版界面上接入规则上限 15 健康度与只读审计、规则 `停放` / `恢复`，以及单层 YAML 策略编辑器）；⑤ **同仓 `plugins/` 物理隔离与分层验收**（`plugins/wiki_schema/`、`plugins/feishu/`、`plugins/contracts.py` + AST 硬门禁 + `tests/plugins/` + `verify_repo.py --core-only`）。
+> **v1.0.0 正式版亮点**：完成全栈瘦身、控制台工作台升级与内核/插件解耦封板——① **热路径提速与 LLM 降耗**（预检内存缓存 + 单事务批量计数、增量 FTS5 同步、P03 零信号短路、P02/P03 前缀缓存分段与 `runner.api.json_mode`）；② **高位格规则治理**（`max_active_rules=15` 硬上限、规则必填 `why` / `apply_when`、单项目规则准入拦截、`parked` 盲测自动淘汰、只读 `flywheel audit-rules` 与规则停放/恢复 API）；③ **纯文件策略覆盖与零风险瘦身**（策略覆盖迁移至 `data/policies/*.yaml` 零数据库写锁、新增只读 `flywheel config explain`、移除过期对外快照导出与死表/死键）；④ **4 空间异常决策控制台**（`今日 / 沉淀 / 规则与规矩 / 设置`，统一 `PageShell` 版心与浅色 / 深色 / 跟随系统三态切换；支持首页原地 980px 分栏审批抽屉、队列聚焦待整理与 `···` 次级操作收纳、批次行去噪与可折叠技术诊断、规则上限 15 健康度与只读审计、60/40 纯 YAML 语法高亮软换行策略编辑器，以及旧路径自动重定向）；⑤ **同仓 `plugins/` 物理隔离与分层验收**（`plugins/wiki_schema/`、`plugins/feishu/`、`plugins/contracts.py` + AST 硬门禁 + `tests/plugins/` + `verify_repo.py --core-only`）。
 
 ---
 
@@ -135,14 +135,13 @@ AI 工具通过 `http://127.0.0.1:8765/mcp`（Streamable HTTP）或 `flywheel mc
 - **原子审批、崩溃恢复与漏跑自动补跑**：认领审批、状态迁移与审计事件在同一事务落盘；执行中每 15 秒续锁打心跳，`serve` 进程每 30 秒自动收割僵尸批次，并在上海时区宽限窗口（默认 4 小时，支持跨午夜）内对休眠/重启错过的每日定时批次执行单次审计与共享认领去重补跑。
 - **极薄失败开放 Hook 转发器与非阻塞服务端热路径**：`flywheel hook-forward` 仅依赖标准库（不加载 Web 服务与模型栈），内置守护线程 **2.5 秒硬墙钟上限**、UTF-8 安全读取与 JSON 对象响应校验，服务离线、挂起或返回异常内容时先失败开放输出 `{"continue": true}`（对高频 `PreToolUse` 也推荐搭配原生 `curl --noproxy "*"` 薄封装以彻底跳过解释器冷启动）；服务端 `POST /api/hooks/{client}` 通过线程池调度执行，正常 `PreToolUse` 的死循环计数与策略 YAML/覆盖配置均走进程内线程安全缓存（零 SQLite 写锁竞争），并发会话入队按 `session_key` 串行隔离。
 
-### 6. Editorial Paper 5+1 控制台、内核/插件边界与诊断 CLI
-- **控制面 Web UI（Editorial Paper 5+1，浅色 / 深色 / 跟随系统三态切换）**：
-  - **`今日态势`（`/` · `HomePage`）**：实测交付率、规则健康度、错题观察池与待整理对话，以及当前占用 / 自动调度 / 写入审批 / 运行护栏 / 最近批次状态、最近一次整理摘要与最近沉淀的知识笔记；
-  - **`沉淀与审批`（`/runs` · `RunsPage`）**：6 态队列库存、「待整理对话」与「整理批次」双视图、批次状态与触发方式筛选、手动录入会谈（`ManualSessionForm`）、批量插队与审批抽屉；
-  - **`自动化调度`（`/automations` · `AutomationsPage`）**：定时总开关、每日整理与周五精简、后台守护与执行记录；
-  - **`规则与进化`（`/rules` · `GovernancePage`）**：按页签懒加载数据（`useGovernanceData`）——避坑规则（`max_active_rules = 15` 上限进度条与超限提醒、由 `core/rule_audit.py` 驱动的只读规则审计汇总与明细、规则卡片审计标签与 `停放` / `恢复`、`why` / `apply_when` / `sunset_condition` 展示）、错题与分歧、Skill 与保鲜、完工验收，以及执行规矩（单层 YAML 策略编辑器：直写 `data/policies/*.yaml` 并经服务端实时预览注入文本）；
-  - **`接入与设置`（`/settings` · `SettingsPage`）**：连接 AI 工具、目录与模型（`SettingsStorageTab` / `useSettingsForm`）、模拟测试；
-  - **`关于`（`/about` · `AboutPage`）**：系统工作流与实时指标概览、版本与端点总览、MCP 工具清册与 `llms.txt` 入口。
+### 6. 4 空间异常决策控制台、内核/插件边界与诊断 CLI
+- **控制面 Web UI（4 空间异常决策工作台，统一 `PageShell` 版心，浅色 / 深色 / 跟随系统三态切换，桌面 1440+/1920+ 与移动 390px 双端适配）**：
+  - **`今日`（`/` · `HomePage`）**：单栏异常行动台——顶部「运行脉搏」条直通定时调度与随身速查卡弹窗，顶部「待我拍板」待审批事项支持**原地拉起 980px 分栏审批抽屉（`BatchApprovalDrawer`）**而无需跳页，搭配 3 项核心指标（`待整理对话` / `活跃避坑规则 X/15` / `实测交付率`）与最近一次精简整理结论（各环节流水默认折叠）；
+  - **`沉淀`（`/runs` · `RunsPage`）**：默认聚焦「待整理（含死信）」队列，历史态收进下拉筛选、「手工补录对话」与「按最新规则重筛」收进页头 `···` 菜单；侧边抽屉即时预览分片正文与轨迹；批次列表直出结论摘要，将 8 阶段进度、初筛漏斗、模型 Token 遥测与审计事件折叠进「技术诊断」（失败批次自动展开）；
+  - **`规则与规矩`（`/rules` · `GovernancePage`）**：4 高信噪页签懒加载（`useGovernanceData`）——① **避坑规则**（默认「活跃与观察」，含 `max_active_rules = 15` 槽位进度条、只读规则审计、`停放` / `恢复` 与侧边详情抽屉）、② **执行规矩**（提权至第 2 位，60/40 纯 YAML 语法高亮自动换行编辑器直写 `data/policies/*.yaml` 并经服务端实时预览注入文本）、③ **待拍板**（默认聚合高危错题、开放分歧与孤立人工线索，观察池与全部线索退居次级切换）、④ **资产保鲜**（默认聚焦异常 Skill 与超期笔记，一键切换全量）；
+  - **`设置`（`/settings` · `SettingsPage`）**：3 页签收敛原「自动化调度」与「接入与设置」——① **调度与审批**（进程启动/宽限/漏跑补跑可观测、热重载 Cron、智能审批分层 + 四道安全阀原子保存、周五精简预览/执行与底部 2 行守护状态）、② **目录、模型与通道**（知识库/策略/Skill 目录、整理模型、飞书自检与 Webhook）、③ **客户端接入**（Claude Code / Codex / Antigravity / Claude Desktop 双栏配置指引与 MCP 能力清册）；
+  - **静默兼容重定向**：侧栏底部收纳版本、实时同步状态与 `llms.txt` 入口；历史链接（`/automations`、`/scheduler`、`/about`、`/workflows`、`/policies`、`/connect`、`/adapters`、`tab=clues|outcomes|test`）均通过 `history.replaceState` 无缝跳转至新空间。
 - **同仓 `plugins/` 物理隔离与机器校验架构不变量**：可选内置插件（`backend/ai_flywheel/plugins/wiki_schema/` 与 `backend/ai_flywheel/plugins/feishu/`）与内核彻底解耦，经 `plugins/contracts.py` 与 `core/approval_channel.py` 薄协议边界交互，并受 `tests/test_arch_invariants.py` 的持久门禁强守护（分层方向与 `plugins/` AST 隔离、零循环依赖、`FlywheelConfig` ↔ `flywheel.yaml.example` 叶键双向对齐、敏感度/frontmatter 解析唯一事实源、前后端枚举标签全覆盖与 `SCHEMA_SQL` ↔ `docs/schema.sql` 零迁移一致）；插件专属测试独立收敛在 `tests/plugins/`。
 - **只读诊断、配置解释与规则审计 CLI**：
   - `flywheel doctor [--json]`：只读环境与配置自检（零写盘）；
@@ -297,7 +296,7 @@ delivery:
 **首次启用三步：**
 1. 在飞书开发者后台为应用订阅「卡片回传交互」（`card.action.trigger`，长连接方式）并发布版本。
 2. 重启 `flywheel serve`。
-3. 运行 `flywheel feishu-check`（或在控制台「接入与设置」页一键触发自检）并在测试卡上点击确认；通过前通知均为纯文本。
+3. 运行 `flywheel feishu-check`（或在控制台「设置 → 目录、模型与通道」页一键触发自检）并在测试卡上点击确认；通过前通知均为纯文本。
 
 **关键安全边界**：仅配置的审批人在目标消息上的首次点击生效；敏感项附带内容哈希与摘录并注明「摘录不等于全文」；同一个飞书应用的卡片监听仅允许一个活跃 `serve` 实例。
 

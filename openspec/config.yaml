@@ -7,7 +7,7 @@ context: |
 
   ## 是什么
   本地优先、方法论策略与知识库彻底解耦的证据驱动 AI 协作飞轮：通过 MCP / Hook 接入各类 AI 工具，
-  后台按 P00–P07 固定 8 节点工作流把会话沉淀为知识，并提供原版 Editorial Paper 5+1 Web 控制台（今日态势 / 沉淀与审批 / 自动化调度 / 规则与进化 / 接入与设置 + 关于）。版本演进见 CHANGELOG.md。
+  后台按 P00–P07 固定 8 节点工作流把会话沉淀为知识，并提供极简 4 空间例外决策台（今日 / 沉淀 / 规则与规矩 / 设置）。版本演进见 CHANGELOG.md。
 
   ## 技术栈
   - 后端：Python 3.11+，FastAPI + Pydantic v2 + PyYAML + SQLite（FTS5）+ APScheduler + MCP SDK + httpx
@@ -21,7 +21,7 @@ context: |
   - backend/ai_flywheel/storage/   db/（SQLite v4 终态 SCHEMA_SQL 与 docs/schema.sql 直接一致，已退役僵尸表 workflow_nodes / planned_writes，按仓储拆分：workflow/session/rule/knowledge/asset/audit/dict/queue）、fs_store.py（不可变回执）、outbox.py（受管投递外发箱）、clock.py（可注入时钟）、seed.py
   - backend/ai_flywheel/           app.py（装配：lifespan 含 recovery 与 archive-sync 守护、MCP 挂载、CORS、SSE、SPA 托管）、routes/（按域拆分的门户 API：overview / governance 含服务端策略预览 POST /api/site/policies/{policy_id}/preview / runs 极薄 HTTP 适配 / automations；已退役 /api/v1/overview 与 /api/site/settings）、mcp_server.py（7 Tools + 4 Resources）、cli.py（serve / mcp-stdio / run / seed / doctor / config explain / audit-rules / init-client / hook-forward / feishu-check）、config.py、models.py、runtime.py（依赖容器）
   - profile/                       与知识库解耦的内置默认策略（policies/）与品牌模板；本机覆盖存放在 data/policies/*.yaml
-  - frontend/src/                  原版 Editorial Paper 5+1 控制台（暖白纸底 + 青色点缀，支持浅色/深色/跟随系统三态主题）：pages/（HomePage 今日态势、RunsPage 沉淀队列与 P00–P07 流水线、AutomationsPage 自动化调度、GovernancePage 按页签懒加载的规则上限 15/只读审计/停放观察 + 错题/资产/验收 + 服务端实时预览的单层 YAML 策略编辑器、SettingsPage 接入/目录与模型/沙箱、AboutPage 关于）、components/（含 workflows/ManualSessionForm.tsx、connect/{SettingsStorageTab,useSettingsForm}、rules/useGovernanceData.ts）、api.ts、types.ts、lib/{DictsContext,labels,errors,cronVisual}.ts
+  - frontend/src/                  极简 4 空间例外决策台（浅/深/跟随系统三态主题；已退役独立 AboutPage / AutomationsPage / OutcomesLedgerTab / ConnectSandboxTab）：pages/（HomePage 今日行动台、RunsPage 沉淀队列与审批/批次结论、GovernancePage 避坑规则/执行规矩 YAML/待拍板/资产保鲜、SettingsPage 调度与审批/目录模型通道/客户端接入）、components/（含 SlideOverDrawer、ActionMenu、UnderlineTabs、SegmentedControl、workflows/*、rules/*、connect/*）、api.ts、types.ts、lib/{DictsContext,labels,errors,cronVisual,scrollLock,overlayEscape,useListKeyboardNav}.ts
   - docs/                          architecture.svg（3+1 通用生态架构图）、schema.sql（权威 SQLite v4 DDL）、data-model.md（全库数据模型、ER 图与字典清册）、glossary.md（核心术语表）、architecture-governance/ADR.md（架构决策记录）
   - tests/                         pytest（asyncio auto 模式）；conftest.py 提供共享测试夹具；按业务能力命名的测试套件；test_arch_invariants.py 固化跨层、配置模板双向对齐、敏感度/frontmatter 防重复、前端枚举覆盖、DDL 零迁移一致与 plugins/ AST 隔离不变量；tests/plugins/ 存放 Wiki Schema 与飞书插件专属套件
   - scripts/verify_repo.py         一次性验收闸门：卫生 → openspec 校验 → pytest（支持 --core-only 跳过 tests/plugins）→ 前端构建（--frontend）

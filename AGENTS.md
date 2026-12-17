@@ -6,11 +6,11 @@
 
 A **local-first, evidence-driven AI collaboration flywheel**. AI clients (Claude Code, Codex,
 Claude Desktop, Antigravity, …) talk to it over **MCP**; a thin forwarding hook serves clients that
-cannot. A fixed **P00–P07** pipeline turns conversations into knowledge, and a **5+1 console**
-(今日态势 / 沉淀与审批 / 自动化调度 / 规则与进化 / 接入与设置 + 关于) shows approvals, runs, rules, policies and
-audit. Bundled policies sit in `profile/`, local overrides live as pure YAML in `data/policies/*.yaml`,
-optional Wiki-schema and Feishu integrations live isolated under `plugins/`, and the knowledge sink is
-pluggable.
+cannot. A fixed **P00–P07** pipeline turns conversations into knowledge, and a **4-space exception
+decision workbench** (今日 / 沉淀 / 规则与规矩 / 设置) surfaces approvals, queue triage, rules,
+pure-YAML policies, scheduling and setup. Bundled policies sit in `profile/`, local overrides live
+as pure YAML in `data/policies/*.yaml`, optional Wiki-schema and Feishu integrations live isolated
+under `plugins/`, and the knowledge sink is pluggable.
 
 | Layer | Owns | Never owns |
 |---|---|---|
@@ -43,7 +43,7 @@ imported only at explicit assembly points (`runtime.py`, `adapters/delivery.py`,
 | `adapters/` | Core adapters: `channels/webhook.py` (vendor-neutral sanitized Webhook), `runners/` (CLI & OpenAI-compatible clients with structured `StagePrompt` prefix-cache split and `json_mode`, prompts, normalizers, outcomes), `knowledge.py` (facade over `knowledge_{types,fs,index,write}` with incremental FTS5 sync), `skills.py` (append-only), `sessions.py` / `transcripts.py` (`resolve_project_from_workspace`), `delivery.py` |
 | `plugins/` | Physically isolated optional plugins: `contracts.py` (leaf boundary constants & errors), `wiki_schema/` (`.wiki-schema.md` contract, `routing_models`, `router`, `gate`, `validator`, `t5_adapter`, `domain_pages`, `practice_dedup`, `practice_index`, `global_index`, `postflight`), `feishu/` (`card`, `channel`, `check`, `listen`, `lark_cli`) |
 | `storage/` | `db/` (SQLite v4 final-state `SCHEMA_SQL` aligned directly with `docs/schema.sql`, zombie `workflow_nodes`/`planned_writes` retired; split per repository: `workflow`, `session`, `rule`, `knowledge`, `asset`, `audit`, `dict`, `queue`), `fs_store` (immutable receipts), `outbox`, `clock`, `seed` |
-| `frontend/src/` | Editorial Paper 5+1 console (warm paper + teal accent, light / dark / system theme): `pages/` (`HomePage`, `RunsPage` — Queue Inventory + Batches, `AutomationsPage`, `GovernancePage` — lazy-loaded Rules + Clues + Assets + Outcomes + server-previewed YAML policy editor, `SettingsPage` — Connect / Storage / Sandbox, `AboutPage`), `components/` (incl. `workflows/ManualSessionForm.tsx`, `connect/{SettingsStorageTab,useSettingsForm}`, `rules/useGovernanceData.ts`), `api.ts`, `types.ts`, `lib/{DictsContext,labels,errors,cronVisual}.ts` |
+| `frontend/src/` | 4-space exception decision workbench (warm-neutral surface + teal accent, light / dark / system theme; retired standalone `AboutPage`, `AutomationsPage`, `OutcomesLedgerTab`, `ConnectSandboxTab`): `pages/` (`HomePage` — 今日, `RunsPage` — 沉淀队列 + 审批与批次结论, `GovernancePage` — 避坑规则 / 执行规矩 YAML / 待拍板 / 资产保鲜, `SettingsPage` — 调度与审批 / 目录、模型与通道 / 客户端接入), `components/` (shared `SlideOverDrawer`, `ActionMenu`, `UnderlineTabs`, `SegmentedControl`, `workflows/`, `rules/`, `connect/`), `api.ts`, `types.ts`, `lib/{DictsContext,labels,errors,cronVisual,scrollLock,overlayEscape,useListKeyboardNav}.ts` |
 | `profile/` · `docs/` · `openspec/` · `tests/` · `scripts/` | Bundled default policies & branding · `architecture.svg`, authoritative `schema.sql`, `data-model.md`, `glossary.md`, `architecture-governance/ADR.md` · spec baseline & changes · pytest (`tests/conftest.py`, capability-named suites, `tests/test_arch_invariants.py` pinning cross-layer/config/enum/DDL/AST contracts, `tests/plugins/` holding Wiki-schema & Feishu suites) · `verify_repo.py` |
 
 **Single sources of truth**
