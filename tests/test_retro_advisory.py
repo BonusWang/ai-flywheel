@@ -198,7 +198,7 @@ def test_site_retro_endpoint_attaches_profile_advisory(make_runtime):
 
 
 def test_retry_loop_attempts_in_same_turn_deduplicate_to_single_retro_item(make_runtime):
-    """Attempts 3, 4, 5 of the same Bash command in one turn still warn the client, but create only 1 retro row."""
+    """A repeated Bash command warns once and creates a single retro row in the turn."""
     rt = make_runtime(skills_dir=None)
     warnings_seen = 0
     for _ in range(5):
@@ -214,7 +214,7 @@ def test_retry_loop_attempts_in_same_turn_deduplicate_to_single_retro_item(make_
         )
         if "hookSpecificOutput" in res:
             warnings_seen += 1
-    assert warnings_seen == 3  # attempts 3, 4, 5 all warn the agent
+    assert warnings_seen == 1  # Only the threshold crossing warns.
     items = rt.db.list_retro_items()
     assert len(items) == 1
     assert items[0].kind == SignalKind.RETRY_LOOP

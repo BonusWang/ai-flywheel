@@ -22,6 +22,7 @@ import { BatchApprovalDrawer } from '../components/workflows/BatchApprovalDrawer
 import { errorMessage } from '../lib/errors'
 import {
   APPROVAL_MODE_LABELS,
+  deliverySummary,
   formatShanghaiToday,
   labelOf,
 } from '../lib/labels'
@@ -437,18 +438,22 @@ export const HomePage: React.FC<Props> = ({ overview, onNavigate, onGlobalRefres
           className="group px-4 py-3.5 text-left transition-colors duration-[150ms] ease-[var(--ease-out-quint)] hover:bg-bg-sunk/60 focus-visible:relative focus-visible:z-10"
         >
           <div className="flex items-center justify-between gap-2 text-[11.5px] text-ink-4">
-            <span className="transition-colors group-hover:text-ink-2">实测交付率</span>
+            <span className="transition-colors group-hover:text-ink-2">交付首次通过率</span>
             <CheckCircle2 className="w-3.5 h-3.5 text-ok shrink-0" />
           </div>
           <div className="mt-1.5 text-[21px] font-bold leading-tight text-ink num">
-            {metrics.real_verification_rate !== null ? (
-              <AnimatedNumber value={metrics.real_verification_rate} suffix="%" />
+            {metrics.deliveries?.first_pass_rate != null ? (
+              <AnimatedNumber value={metrics.deliveries.first_pass_rate} suffix="%" />
             ) : (
               <span className="text-[16px] font-semibold text-ink-3">暂无样本</span>
             )}
           </div>
           <div className="mt-1 truncate text-[11.5px] text-ink-4 num">
-            开局提醒 {metrics.preflight_activations} · 验收 {metrics.natural_outcomes_total} 次
+            {deliverySummary(metrics.deliveries)}
+          </div>
+          <div className="mt-1 text-[11.5px] text-ink-4 num">
+            含实测通过项的回执占比 {metrics.real_verification_rate == null ? '暂无样本' : `${metrics.real_verification_rate}%`}
+            （共 {metrics.natural_outcomes_total} 条）
           </div>
         </button>
       </section>

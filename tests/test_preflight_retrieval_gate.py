@@ -1,6 +1,7 @@
 """Offline 30-query desensitized benchmark & regression tests for preflight retrieval gating."""
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -207,6 +208,54 @@ def test_preflight_activate_silences_chitchat_and_records_telemetry(tmp_path: Pa
     assert "[关联知识指针]" in tech.compact_context
 
 
+def test_confirmation_uses_only_answers_and_any_new_instructions(tmp_path: Path):
+    rt = _runtime_with_synthetic_wiki(tmp_path)
+    question = "修改 SQLite 迁移脚本和 schema 不变量测试"
+    envelope = "<send_user_message_question_reply>" + json.dumps(
+        [{"question": question, "answer": "好的"}], ensure_ascii=False
+    ) + "</send_user_message_question_reply>"
+
+    def activate(task: str):
+        return rt.activation.preflight_activate(PreflightRequest(task=task, client="codex"))
+
+    choice = activate(envelope)
+    assert choice.anti_laziness_mode == activate("好的").anti_laziness_mode
+    assert not choice.knowledge_hits
+    assert activate(envelope + "\n" + question).knowledge_hits
+    assert activate(envelope.replace("好的", question)).knowledge_hits
+    assert activate(envelope.replace('"answer"', '"other"')).knowledge_hits
+
+
+def test_review_keeps_explicit_skills_and_requested_knowledge(tmp_path: Path, monkeypatch):
+    rt = _runtime_with_synthetic_wiki(tmp_path)
+    monkeypatch.setattr(rt.activation, "probe_local_skills", lambda: [
+        {"name": "review-tool", "description": "SQLite 迁移脚本 schema 不变量测试"},
+        {"name": "other-tool", "description": "SQLite 迁移脚本 schema 不变量测试"},
+    ])
+    task = "只读复审 SQLite 迁移脚本和 schema 不变量测试，请使用 $review-tool"
+    req = PreflightRequest(task=task, session_id="review", mode="execution")
+    review = rt.activation.preflight_activate(req)
+    assert not review.knowledge_hits
+    assert review.policy_card and review.policy_card in review.compact_context
+    assert [s["name"] for s in review.suggested_skills] == ["review-tool"]
+    followup = rt.activation.preflight_activate(req.model_copy(update={"task": "$other-tool"}))
+    assert [s["name"] for s in followup.suggested_skills] == ["other-tool"]
+    material = (
+        "\n40 | 实际使用知识 | 真正查阅过的 Wiki 卡 |"
+        "\n> 请查阅知识库\n```text\n请查阅先例\n```"
+        "\nL42: 请参考历史记录\n1. 真正查阅过的 Wiki 卡\n待审文档提到：可参考 Wiki 卡"
+    )
+    for instruction in ("", "，不要查知识库", "，无需参考先例"):
+        negative = req.model_copy(update={"task": task + instruction + material})
+        assert not rt.activation.preflight_activate(negative).knowledge_hits
+    lookup = rt.activation.preflight_activate(req.model_copy(update={"task": task + "，请查阅先例"}))
+    assert "lessons/sqlite-schema-migration.md" in {h["doc_path"] for h in lookup.knowledge_hits}
+    positive = req.model_copy(update={"task": task + material + "\n请检索 Wiki 但不要改动文件", "session_id": "new-review"})
+    assert rt.activation.preflight_activate(positive).knowledge_hits
+    regular = rt.activation.preflight_activate(PreflightRequest(task="只读排查 SQLite 写锁"))
+    assert regular.knowledge_hits
+
+
 def test_direct_search_remains_backward_compatible_and_small_corpus_preflight_works(tmp_path: Path):
     """Direct search_knowledge_fts (preflight_mode=False) is unchanged; small KBs (<20 docs) still recall."""
     shutil.copytree(REPO_ROOT / "profile", tmp_path / "profile")
@@ -294,3 +343,31 @@ def test_preflight_suppresses_fatigued_zero_help_source_cards_and_infers_hook_pr
             "SELECT project FROM preflight_receipts WHERE session_id = 'sess-cwd-proj' ORDER BY rowid DESC LIMIT 1"
         ).fetchone()
     assert row is not None and row["project"] == "demo-orders"
+
+
+def test_review_receipt_keeps_all_rule_constraints(make_runtime):
+    from ai_flywheel.models import CreateRuleRequest
+
+    rt = make_runtime()
+    rule = rt.activation.register_rule(CreateRuleRequest(
+        rule_id="review-limit", title="缓存核对", triggers=["缓存"],
+        checklist=["校验键", "核对过期", "核对数量", "核对冷启动"],
+        forbidden_routes=["重启", "切换", "绕过隔离"],
+    ))
+    first = PreflightRequest(task="排查缓存", session_id="review-limit", client="codex")
+    rt.activation.preflight_activate(first)
+    review = rt.activation.preflight_activate(first.model_copy(update={"task": "只读复审缓存"}))
+    assert "核对冷启动" in review.compact_context and "绕过隔离" in review.compact_context
+    key = "codex:review-limit"
+    shown = rt.db.list_session_shown_rules([key])[key][rule.rule_id]
+    assert shown["shown_checks"] == rule.checklist
+    assert shown["shown_forbidden_routes"] == rule.forbidden_routes
+
+
+def test_explicit_knowledge_request_survives_short_reply_gate(make_runtime, monkeypatch):
+    rt = make_runtime()
+    looked_up = []
+    monkeypatch.setattr(rt.db, "search_knowledge_fts", lambda query, **kw: looked_up.append(query) or [])
+    rt.activation.preflight_activate(PreflightRequest(task="好的", mode="fast", session_id="short"))
+    rt.activation.preflight_activate(PreflightRequest(task="先例", mode="fast", session_id="short"))
+    assert looked_up == ["先例"]

@@ -418,7 +418,21 @@ export interface AuditEventRecord {
   created_at: string
 }
 
+export interface DeliveryMetrics {
+  total: number
+  first_decisions: number
+  first_passed: number
+  first_pass_rate: number | null
+  pending_confirmation: number
+}
+
 export interface OverviewResponse {
+  hook_stats?: {
+    skip_reasons: Record<string, number>
+    retry_alerts: number
+    retry_alert_deduped: number
+    retry_counters_live: number
+  }
   site: SiteProfile
   metrics: {
     preflight_activations: number
@@ -428,6 +442,7 @@ export interface OverviewResponse {
     rules_by_status: Record<string, number>
     natural_outcomes_total: number
     real_verification_rate: number | null
+    deliveries?: DeliveryMetrics
     open_retro_count: number
     workflow_runs_total: number
     probed_skills_count: number

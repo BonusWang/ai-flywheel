@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import time
 import uuid
@@ -217,6 +218,74 @@ _TECH_ASCII_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9]{3,}(?![
 _ASCII_WORD_RE = re.compile(r"^[a-z0-9._-]+$")
 #: Continuation prompts at or below this length with no rules/knowledge cue stay silent.
 _SHORT_FOLLOWUP_MAX_CHARS = 30
+
+
+_REPLY_OPEN = "<send_user_message_question_reply>"
+_REPLY_CLOSE = "</send_user_message_question_reply>"
+_REVIEW_ROLE = re.compile(r"独立审[核查]|审核员|审查员|盲审|\bread[ -]only reviewer\b", re.I)
+_REVIEW_TASK = re.compile(r"复审|复核|审[查核阅计]|评审|\bre-?review\b", re.I)
+_READ_ONLY = re.compile(r"只读|不(?:得|要)?(?:改动|修改|写入)|\bread[ -]only\b", re.I)
+_REVIEW_LOOKUP = re.compile(
+    r"(?:查阅|检索|查找|调取|参考|查一下|读取|查询|(?<![审检排])查|对照|根据|依据|look up|search|consult|read)"
+    r".{0,16}(?:wiki|知识|先例|历史记录|文档|规范|约定|口径|资料|复盘|案例|precedent)"
+    r"|(?:wiki|知识库|先例|历史记录).{0,8}(?:检索|查询|查找|有没有)"
+    r"|(?:有没有|是否有|有无).{0,8}(?:先例|历史记录)",
+    re.I,
+)
+
+
+def _selection_text(task: str) -> str:
+    """Only a client reply envelope can replace a prompt with selected answers."""
+    value = task.strip()
+    if not value.startswith(_REPLY_OPEN):
+        return task
+    body = value[len(_REPLY_OPEN):].lstrip()
+    try:
+        items, end = json.JSONDecoder().raw_decode(body)
+    except (ValueError, RecursionError):
+        return task
+    tail = body[end:].lstrip()
+    if not tail.startswith(_REPLY_CLOSE) or not isinstance(items, list) or not items:
+        return task
+    answers = []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("answer"), str):
+            return task
+        answers.append(item["answer"].strip())
+    answers.append(tail[len(_REPLY_CLOSE):].strip())
+    return "\n".join(filter(None, answers))
+
+
+def _focused_review(task: str) -> bool:
+    """A review role can request knowledge explicitly, even in a follow-up."""
+    return bool(_REVIEW_ROLE.search(task) or (_READ_ONLY.search(task) and _REVIEW_TASK.search(task)))
+
+
+def _review_requests_knowledge(task: str) -> bool:
+    """A quoted instruction in the material under review is not a lookup request."""
+    fence = ""
+    for line in task.splitlines():
+        line = line.strip()
+        if fence:
+            if line.startswith(fence):
+                fence = ""
+            continue
+        if line.startswith(("```", "~~~")):
+            fence = line[:3]
+            continue
+        if line.startswith((">", "|")) or re.match(r"^L?\d+\s*[:|]", line):
+            continue
+        if re.search(r"(?:原文|引文|示例|文档提到|材料提到)\s*[：:]", line):
+            continue
+        for clause in re.split(r"[，。；！？,;!?]|但是?", line):
+            match = _REVIEW_LOOKUP.search(clause)
+            if not match or re.search(r"(?:查阅|参考|读取)过的", match.group()):
+                continue
+            if re.search(r"不要|不用|无需|不必|不得|不$|禁止|严禁|跳过|排除|do not|don't|without",
+                         clause[:match.start()], re.I):
+                continue
+            return True
+    return False
 
 
 def _has_project_lookup_signal(task: str, project: str) -> bool:
@@ -499,10 +568,12 @@ class ActivationEngine:
             if score >= min_score:
                 out.append({**sk, "score": score})
         out.sort(key=lambda x: x["score"], reverse=True)
-        return out[:3]
+        return out if mode == "fast" else out[:3]
 
     def preflight_activate(self, req: PreflightRequest) -> PreflightResponse:
-        mode = self.policies.determine_anti_laziness_mode(req.task, req.mode)
+        task = _selection_text(req.task)
+        focused_review = _focused_review(task)
+        mode = self.policies.determine_anti_laziness_mode(task, req.mode)
         # The structured response keeps carrying the full cards; only the injected
         # compact context is incremental, so a continuation turn does not repeat
         # what the same session was already told in an earlier turn.
@@ -520,27 +591,30 @@ class ActivationEngine:
         prior_rule_ids = session_state.prior_rule_ids
         last_prefs_hash = session_state.last_prefs_hash
         already_surfaced = set(session_state.already_surfaced)
-        matched_rules = self.match_rules(req.task, req.project)
+        matched_rules = self.match_rules(task, req.project)
         # One transaction counts every hit; the returned records carry the counted value, so
         # no rule is read back. The timestamp is "" (nothing counted) when no rule matched.
         hit_now = self.db.increment_rule_hits([rule.rule_id for rule in matched_rules])
 
-        explicit_knowledge = bool(_EXPLICIT_KNOWLEDGE_RE.search(req.task))
+        explicit_knowledge = (
+            _review_requests_knowledge(task) if focused_review else bool(_EXPLICIT_KNOWLEDGE_RE.search(task))
+        )
         short_followup = (
             has_history
-            and len(req.task.strip()) <= _SHORT_FOLLOWUP_MAX_CHARS
+            and len(task.strip()) <= _SHORT_FOLLOWUP_MAX_CHARS
             and not matched_rules
             and not explicit_knowledge
         )
-        suggested_skills = (
-            []
-            if short_followup
-            else self.suggest_skills(req.task, matched_rules, mode=mode)
+        # Reuse fast-tier selection for read-only reviews and short replies:
+        # explicit names and rule bindings survive, description guesses do not.
+        suggested_skills = self.suggest_skills(
+            task, matched_rules, mode="fast" if focused_review or short_followup else mode
         )
-        project_lookup = _has_project_lookup_signal(req.task, req.project)
+        project_lookup = _has_project_lookup_signal(task, req.project)
         knowledge_silenced = (
-            (not extract_preflight_signal_terms(req.task))
+            (not explicit_knowledge and not matched_rules and not extract_preflight_signal_terms(task))
             or short_followup
+            or (focused_review and not explicit_knowledge)
             or (
                 mode == "fast"
                 and not matched_rules
@@ -552,7 +626,7 @@ class ActivationEngine:
             []
             if knowledge_silenced
             else self.db.search_knowledge_fts(
-                req.task,
+                task,
                 limit=4,
                 preflight_mode=True,
                 exclude_paths=already_surfaced,
@@ -608,7 +682,8 @@ class ActivationEngine:
                 compact_policy_card = self.policies.render_anti_laziness_card("baseline")
             else:
                 compact_policy_card = ""
-        new_rules = [r for r in matched_rules if r.rule_id not in prior_rule_ids]
+        # A reviewer may inherit an earlier, abbreviated execution card.
+        new_rules = [r for r in matched_rules if focused_review or r.rule_id not in prior_rule_ids]
 
         # What this turn tells the session about each newly injected rule, kept as the
         # receipt's record of it: the version it was shown at, and exactly the checks and
@@ -617,8 +692,10 @@ class ActivationEngine:
         for rule in new_rules:
             injected_rules[rule.rule_id] = {
                 "rule_version": rule_content_version(rule),
-                "shown_checks": list(rule.checklist[:SHOWN_CHECK_LIMIT]),
-                "shown_forbidden_routes": list(rule.forbidden_routes[:SHOWN_FORBIDDEN_ROUTE_LIMIT]),
+                "shown_checks": list(rule.checklist if focused_review else rule.checklist[:SHOWN_CHECK_LIMIT]),
+                "shown_forbidden_routes": list(
+                    rule.forbidden_routes if focused_review else rule.forbidden_routes[:SHOWN_FORBIDDEN_ROUTE_LIMIT]
+                ),
             }
 
         compact_lines: list[str] = []
@@ -663,7 +740,7 @@ class ActivationEngine:
             )
 
         receipt_id = f"pf-{uuid.uuid4().hex[:12]}"
-        task_fp = canonical_hash({"task": req.task, "project": req.project})
+        task_fp = canonical_hash({"task": task, "project": req.project})
         receipt_payload = {
             "receipt_id": receipt_id,
             "client": req.client,
@@ -681,6 +758,7 @@ class ActivationEngine:
             "suggested_skills": [s["name"] for s in suggested_skills],
             "knowledge_pointers": [h["doc_path"] for h in knowledge_hits],
             "knowledge_retrieval_silenced": knowledge_silenced,
+            "focused_review": focused_review,
             "created_at": self.db._now_iso(),
         }
         _, receipt_hash = self.fs_store.write_receipt("preflight", receipt_id, receipt_payload)

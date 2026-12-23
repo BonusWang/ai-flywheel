@@ -8,6 +8,7 @@ from mcp.server.mcpserver import MCPServer
 from ai_flywheel import __version__
 from ai_flywheel.core.receipts import OutcomeGateError
 from ai_flywheel.models import (
+    CheckResult,
     IngressChannel,
     OutcomeCheck,
     OutcomeOrigin,
@@ -17,6 +18,8 @@ from ai_flywheel.models import (
     RegisterSessionRequest,
     ReportSignalRequest,
     SignalKind,
+    SubEvidenceItem,
+    UserConfirmationStatus,
 )
 
 if TYPE_CHECKING:
@@ -254,6 +257,12 @@ def build_mcp_server(runtime: FlywheelRuntime) -> MCPServer:
         used_knowledge_paths: list[str] | None = None,
         used_skills: list[str] | None = None,
         rule_attributions: list[dict[str, str]] | None = None,
+        delivery_id: str = "",
+        delivery_version: str = "",
+        preflight_receipt_ids: list[str] | None = None,
+        sub_evidence: list[SubEvidenceItem] | None = None,
+        open_items: list[str] | None = None,
+        user_confirmation_status: UserConfirmationStatus = UserConfirmationStatus.UNKNOWN,
     ) -> dict[str, Any]:
         """Submit structured task verification outcome with submission-time hard gate checks.
 
@@ -266,6 +275,13 @@ def build_mcp_server(runtime: FlywheelRuntime) -> MCPServer:
         - used_knowledge_paths lists Wiki cards actually re-read and helpful in this task (D6 card metrics & auto freshness renewal on real pass).
         - used_skills lists local Skills actually invoked during this task (anti-Skill-theater tracking).
         - rule_attributions optionally records how matched rules changed concrete task decisions.
+        - Optional delivery evidence (opt-in; pass delivery_id together with delivery_version):
+          delivery_version is the idempotency boundary for that delivery_id; replaying the same
+          version returns the original outcome without counting again, while a conflicting
+          payload is rejected. preflight_receipt_ids are bound to the normalized main-task
+          session; sub_evidence carries child-task checks; open_items block overall success;
+          user_confirmation_status records whether the user confirmed the delivery.
+          overall_accepted is overall acceptance, while each check keeps its own pass/fail.
         """
         try:
             rec = runtime.receipts.record_outcome(
@@ -284,13 +300,27 @@ def build_mcp_server(runtime: FlywheelRuntime) -> MCPServer:
                     artifacts=artifacts or [],
                     used_knowledge_paths=used_knowledge_paths or [],
                     rule_attributions=rule_attributions or [],
+                    delivery_id=delivery_id,
+                    delivery_version=delivery_version,
+                    preflight_receipt_ids=preflight_receipt_ids or [],
+                    sub_evidence=sub_evidence or [],
+                    open_items=open_items or [],
+                    user_confirmation_status=user_confirmation_status,
                 )
             )
             return {
-                "status": "recorded",
+                "status": "duplicate" if rec.duplicate else "recorded",
                 "outcome_id": rec.outcome_id,
                 "receipt_hash": rec.receipt_hash,
                 "revalidation_effects": rec.revalidation_effects,
+                "delivery_id": rec.delivery_id,
+                "delivery_version": rec.delivery_version,
+                "overall_accepted": rec.overall_accepted,
+                "first_acceptance": rec.first_acceptance,
+                "duplicate": rec.duplicate,
+                "passed_checks": [c.name for c in rec.checks if c.result == CheckResult.PASS],
+                "open_items": rec.open_items,
+                "user_confirmation_status": rec.user_confirmation_status.value,
             }
         except (OutcomeGateError, ValueError) as exc:
             return {

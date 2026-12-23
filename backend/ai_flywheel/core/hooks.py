@@ -5,6 +5,7 @@ from collections.abc import Callable
 import re
 import threading
 import time
+import uuid
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
 from ai_flywheel.adapters.transcripts import (
@@ -82,6 +83,21 @@ _ORCA_DISPATCH_ID_RE = re.compile(r"\bdispatch[\s_-]*id\s*[:=#]", re.IGNORECASE)
 
 #: The retry alert threshold when the policy names none.
 DEFAULT_RETRY_ALERT_AT = 3
+
+#: Structured skip reasons surfaced by ``ThinHookProcessor.skip_stats()``. They are
+#: counted in process memory only: the hot path must never add a SQLite write lock.
+SKIP_BYPASS_WORKSPACE = "bypass_workspace"
+SKIP_EMPTY_PROMPT = "empty_prompt"
+SKIP_SUBAGENT = "subagent"
+SKIP_MISSING_TOOL = "missing_tool"
+SKIP_READONLY_TOOL = "readonly_tool"
+SKIP_HARD_GATES_DISABLED = "hard_gates_disabled"
+SKIP_BENIGN_TOOL = "benign_tool"
+SKIP_READONLY_COMMAND = "readonly_command"
+SKIP_BREAKER_DISABLED = "breaker_disabled"
+SKIP_DUPLICATE_PROMPT = "duplicate_prompt"
+SKIP_NO_SESSION_ID = "no_session_id"
+SKIP_UNHANDLED_EVENT = "unhandled_event"
 
 
 def retry_alert_threshold(breaker: dict[str, Any]) -> int:
@@ -202,6 +218,35 @@ class ThinHookProcessor:
         self._subagent_sessions: _TTLCache[bool] = _TTLCache(
             SUBAGENT_CACHE_TTL_SECONDS, SUBAGENT_CACHE_MAX_ENTRIES
         )
+        self._prompt_turns: _TTLCache[str] = _TTLCache(
+            RETRY_COUNTER_TTL_SECONDS, RETRY_COUNTER_MAX_ENTRIES
+        )
+        self._skip_lock = threading.Lock()
+        self._skip_counts: dict[str, int] = {}
+        self._retry_alerts = 0
+        self._retry_alert_deduped = 0
+
+    def _record_skip(self, reason: str) -> None:
+        with self._skip_lock:
+            self._skip_counts[reason] = self._skip_counts.get(reason, 0) + 1
+
+    def _record_retry_alert(self) -> None:
+        with self._skip_lock:
+            self._retry_alerts += 1
+
+    def _record_retry_alert_deduped(self) -> None:
+        with self._skip_lock:
+            self._retry_alert_deduped += 1
+
+    def skip_stats(self) -> dict[str, Any]:
+        """Process-local snapshot of hook skip counts by reason (no DB write)."""
+        with self._skip_lock:
+            return {
+                "skip_reasons": dict(sorted(self._skip_counts.items())),
+                "retry_alerts": self._retry_alerts,
+                "retry_alert_deduped": self._retry_alert_deduped,
+                "retry_counters_live": self._retry_counters.live_size(),
+            }
 
     def _bump_retry_counter(self, counter_key: str) -> int:
         return self._retry_counters.update(
@@ -355,6 +400,7 @@ class ThinHookProcessor:
             # Tier 1 bypass: scheduled bots & tool-internal background workspaces never
             # inject context, write receipts/sessions, or trip observational gates.
             if self._is_bypass_workspace(payload):
+                self._record_skip(SKIP_BYPASS_WORKSPACE)
                 return self._fail_open_response(client, event)
 
             session_id = str(
@@ -364,12 +410,15 @@ class ThinHookProcessor:
                 or ""
             )
             turn_id = str(payload.get("turn_id") or "")
-            if not turn_id and is_antigravity_client(client):
-                raw_last = str(payload.get("lastUserInput") or "")
-                cleaned_last = strip_antigravity_wrappers(raw_last)
-                if cleaned_last:
-                    turn_id = f"agy-{canonical_hash({'prompt': cleaned_last})[:12]}"
-
+            if session_id:
+                key = f"{client}:{session_id}"
+                if event == "UserPromptSubmit":
+                    self._prompt_turns.set(key, turn_id or uuid.uuid4().hex)
+                elif event in {"Stop", "SessionEnd", "SessionStart"} and is_antigravity_client(client):
+                    self._prompt_dedup.pop(key)
+                    self._prompt_turns.pop(key)
+                elif event == "PreToolUse" and not turn_id:
+                    turn_id = self._prompt_turns.get(key, touch=True) or ""
             if event == "UserPromptSubmit":
                 return self._handle_prompt(client, session_id, turn_id, payload)
             if event == "PreInvocation" and is_antigravity_client(client):
@@ -378,6 +427,7 @@ class ThinHookProcessor:
                 return self._handle_pre_tool(client, session_id, turn_id, payload)
             if event in {"Stop", "SessionEnd", "SessionStart"}:
                 return self._handle_session_lifecycle(client, event, session_id, payload)
+            self._record_skip(SKIP_UNHANDLED_EVENT)
             return self._fail_open_response(client, event)
         except Exception as exc:
             # Always fail-open: never block the user's AI client
@@ -437,11 +487,19 @@ class ThinHookProcessor:
         prompt = strip_antigravity_wrappers(raw_prompt).strip()
         # Tier 2 degrade: subagents / dispatched workers skip preflight injection & receipts
         if self._is_subagent_request(session_key, payload, prompt=prompt):
+            self._record_skip(SKIP_SUBAGENT)
             return self._antigravity_inject("\n".join(pending_warnings)) if pending_warnings else {}
-        prompt_hash = canonical_hash({"prompt": prompt})[:16] if prompt else ""
+        prompt_hash = canonical_hash({"prompt": prompt, "turn": turn_id}) if prompt else ""
 
         blocks: list[str] = []
-        if prompt and not self._is_duplicate_prompt(session_key, prompt_hash):
+        if prompt and self._is_duplicate_prompt(session_key, prompt_hash):
+            self._record_skip(SKIP_DUPLICATE_PROMPT)
+        elif prompt:
+            # The same prompt can recur after a different prompt or a Stop.
+            # Only the first invocation in this turn creates a fallback identity.
+            turn_id = turn_id or f"agy-{uuid.uuid4().hex}"
+            if session_key:
+                self._prompt_turns.set(session_key, turn_id)
             project = self._resolve_project(payload)
             resp = self.runtime.activation.preflight_activate(
                 PreflightRequest(
@@ -472,10 +530,12 @@ class ThinHookProcessor:
     ) -> dict[str, Any]:
         prompt = str(payload.get("prompt") or payload.get("user_prompt") or "").strip()
         if not prompt:
+            self._record_skip(SKIP_EMPTY_PROMPT)
             return {"continue": True}
         session_key = f"{client}:{session_id}" if session_id else ""
         # Tier 2 degrade: subagents / dispatched workers skip preflight injection & receipts
         if self._is_subagent_request(session_key, payload, prompt=prompt):
+            self._record_skip(SKIP_SUBAGENT)
             return {"continue": True}
         project = self._resolve_project(payload)
         # Claude Code queues on SessionEnd: typing again means the conversation is
@@ -525,19 +585,20 @@ class ThinHookProcessor:
             or tool_call.get("name")
             or ""
         )
-        tool_input = (
-            payload.get("tool_input")
-            or payload.get("input")
-            or tool_call.get("args")
-            or {}
-        )
+        tool_input = payload.get("tool_input")
+        if tool_input is None:
+            tool_input = payload.get("input")
+        if tool_input is None:
+            tool_input = tool_call.get("args", {})
         if not tool_name or tool_name in READONLY_TOOLS:
+            self._record_skip(SKIP_READONLY_TOOL if tool_name else SKIP_MISSING_TOOL)
             return self._fail_open_response(client, "PreToolUse")
 
         hard_gates = self.runtime.policies.get_hard_gates()
         # The top-level switch is the master switch of the observational gates: off means
         # no high-risk observation and no retry observation (the hook stays fail-open).
         if not hard_gates.get("enabled", True):
+            self._record_skip(SKIP_HARD_GATES_DISABLED)
             return self._fail_open_response(client, "PreToolUse")
 
         # A shell tool carries its command in the tool input; a dict input must be
@@ -595,18 +656,19 @@ class ThinHookProcessor:
         #    Read-only commands (with no high-risk hit) and benign observation tools are exempt.
         if not benign and not (is_readonly_cmd and not warnings) and breaker.get("enabled", True):
             alert_at = retry_alert_threshold(breaker)
-            fp = canonical_hash({"tool": tool_name, "input": input_str[:500]})[:16]
+            fp = canonical_hash({"tool": tool_name, "input": tool_input})
             counter_key = f"{client}:{session_id}:{turn_id}:{tool_name}:{fp}"
             count = self._bump_retry_counter(counter_key)
-            if count >= alert_at:
+            if count == alert_at:
                 # The hook sees the same tool and the same input again; it cannot see why the
                 # last call failed, so it says exactly that instead of claiming a known cause.
                 msg = (
-                    f"同一工具 `{tool_name}` 相同输入在本轮已连续尝试 {count} 次（提醒阈值 {alert_at}），"
+                    f"同一工具 `{tool_name}` 相同输入在本轮已累计尝试 {count} 次（提醒阈值 {alert_at}），"
                     "触发反偷懒死循环保护：相同输入不会带来新信息，请先核对上一次的结果与根因，"
                     "或换用不同输入 / 专用方案。"
                 )
                 warnings.append(f"[ai-flywheel·死循环保护] {msg}")
+                self._record_retry_alert()
                 self.runtime.receipts.report_signal(
                     ReportSignalRequest(
                         client=client,
@@ -619,6 +681,16 @@ class ThinHookProcessor:
                         detail={"attempt": count},
                     )
                 )
+            elif count > alert_at:
+                # Same fingerprint already alerted once this turn: stay quiet until a new turn.
+                self._record_retry_alert_deduped()
+        else:
+            if benign:
+                self._record_skip(SKIP_BENIGN_TOOL)
+            elif is_readonly_cmd and not warnings:
+                self._record_skip(SKIP_READONLY_COMMAND)
+            elif not breaker.get("enabled", True):
+                self._record_skip(SKIP_BREAKER_DISABLED)
 
         if warnings:
             if is_agy:
@@ -642,10 +714,12 @@ class ThinHookProcessor:
         self, client: str, event: str, session_id: str, payload: dict[str, Any]
     ) -> dict[str, Any]:
         if not session_id:
+            self._record_skip(SKIP_NO_SESSION_ID)
             return self._fail_open_response(client, event)
         session_key = f"{client}:{session_id}"
         # Tier 2 degrade: subagents / dispatched workers never register standalone sessions
         if self._is_subagent_request(session_key, payload):
+            self._record_skip(SKIP_SUBAGENT)
             return self._fail_open_response(client, event)
         transcript_path = (
             payload.get("transcript_path")
@@ -697,6 +771,17 @@ class ThinHookProcessor:
                 source_path=str(transcript_path) if transcript_path else None,
             )
         elif event == "SessionStart":
+            if client == "codex" and str(payload.get("source") or "").lower() == "compact":
+                return {
+                    "continue": True,
+                    "hookSpecificOutput": {
+                        "hookEventName": "SessionStart",
+                        "additionalContext": (
+                            "压缩后先从原始指令和交接记录恢复交付范围、排除项、授权边界、"
+                            "停止条件与未决项。以用户最新更正为准，缺失授权时暂停对应动作。"
+                        ),
+                    },
+                }
             is_resume = (
                 str(payload.get("source") or "").strip().lower() == "resume"
                 or bool(payload.get("is_resume"))

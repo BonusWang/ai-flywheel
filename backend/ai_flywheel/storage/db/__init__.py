@@ -7,6 +7,7 @@ old monolith is re-exported here.
 from __future__ import annotations
 
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -93,6 +94,7 @@ class FlywheelDB(
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._clock = clock
+        self._scope = threading.local()
         # Moves forward on every write this process makes to the `rules` table: a cache
         # that compares with the value it read under knows it was not invalidated behind its back.
         self.rules_generation = 0
@@ -103,7 +105,25 @@ class FlywheelDB(
         self.rules_generation = getattr(self, "rules_generation", 0) + 1
 
     @contextmanager
+    def outcome_transaction(self) -> Iterator[None]:
+        """Bind synchronous repository calls in this thread to one commit.
+
+        The outcome, its attribution counters and the audit entry must roll back
+        together. Other threads and other database instances keep independent connections.
+        """
+        with self.write_tx() as conn:
+            self._scope.outcome = conn
+            try:
+                yield
+            finally:
+                del self._scope.outcome
+
+    @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
+        current = getattr(self._scope, "outcome", None)
+        if current is not None:
+            yield current
+            return
         conn = self._open_connection()
         try:
             yield conn

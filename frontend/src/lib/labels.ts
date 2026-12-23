@@ -1,4 +1,9 @@
-import type { DictItem } from '../types'
+import type { DeliveryMetrics, DictItem } from '../types'
+
+export function deliverySummary(metrics?: DeliveryMetrics): string {
+  if (!metrics?.total) return '暂无版本化交付'
+  return `首验通过 ${metrics.first_passed}/${metrics.first_decisions} · 待确认 ${metrics.pending_confirmation}`
+}
 
 export const STAGE_PLAIN_NAMES: Record<string, string> = {
   P00_PREPARE: '准备检查',

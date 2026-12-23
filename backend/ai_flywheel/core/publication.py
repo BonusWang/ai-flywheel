@@ -194,6 +194,7 @@ class PublicationLayer:
                 "verified_rule_ratio": verified_ratio,
                 "natural_outcomes_total": natural_outcomes_total,
                 "real_verification_rate": real_verification_rate,
+                "deliveries": self.db.delivery_metrics(),
                 "open_retro_count": open_retro_count,
                 "workflow_runs_total": workflow_runs_total,
                 "probed_skills_count": len(skills),

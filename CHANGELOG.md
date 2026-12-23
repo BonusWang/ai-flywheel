@@ -6,6 +6,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ## [Unreleased]
 
 ### Added
+- Versioned main-task evidence on the existing outcome tool. A delivery links its preflights, child evidence, required checks and pending confirmations. Retries replay the original receipt. The overview counts first decisions by delivery.
+- Process-local hook skip counters, full-input retry detection, compact recovery guidance and focused read-only review context. A read-only queue comparison groups risk, correction and retry evidence by parent without changing claim order.
 - **Server-side YAML policy preview & separated policy loader** (`core/policy_loader.py`, `core/policies.py`, `routes/governance.py`, `frontend/src/api.ts`, `frontend/src/components/rules/PolicyPreviewPane.tsx`):
   - Extracted 3-tier YAML file loading and stat-keyed caching into `core/policy_loader.py`, and exposed `POST /api/site/policies/{policy_id}/preview` backed by `PolicyEngine.preview_policy_yaml` so the console previews rendered policy cards directly from the backend single source of truth.
 - **Shared leaf primitives & dedicated domain modules** (`core/privacy.py`, `core/markdown_utils.py`, `core/rule_audit.py`, `core/pipeline/context.py`, `adapters/transcripts.py`, `storage/db/rule_repo.py`):

@@ -124,7 +124,7 @@ BENIGN_TOOL_PATTERNS: tuple[str, ...] = (
     "__find_",
 )
 
-_RETRY_COUNT_ZH_RE = re.compile(r"已连续尝试\s*(\d+)\s*次")
+_RETRY_COUNT_ZH_RE = re.compile(r"已(?:连续|累计)尝试\s*(\d+)\s*次")
 _RETRY_COUNT_EN_RE = re.compile(r"\battempt[s]?\s*[:=#]?\s*(\d+)\b", re.IGNORECASE)
 _HIGH_RISK_PATTERN_RE = re.compile(r"高危命令模式\s*[`'\"]?([^`'\"（(]+)[`'\"]?")
 

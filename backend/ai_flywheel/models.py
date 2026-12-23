@@ -4,10 +4,33 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ai_flywheel.core.markdown_utils import parse_frontmatter
 from ai_flywheel.core.privacy import PRIVATE_SENSITIVITY, is_sensitive_frontmatter
+
+
+def normalize_session_key(client: str = "", session_key: str = "", session_id: str = "") -> str:
+    """Canonical ``client:session_id`` key for main-task delivery records.
+
+    Collapses an accidental duplicated client prefix (``claude-code:claude-code:s1``)
+    and prefixes a bare session id with the client, so the same task never lands under
+    two keys that differ only by how the client was forwarded.
+    """
+    raw = str(session_key or "").strip()
+    ident = str(session_id or "").strip()
+    cli = str(client or "").strip()
+    if not raw:
+        if ident:
+            raw = f"{cli}:{ident}" if cli else ident
+        else:
+            raw = f"{cli}:adhoc" if cli else "generic:adhoc"
+    elif ":" not in raw and cli:
+        raw = f"{cli}:{raw}"
+    segments = raw.split(":")
+    while len(segments) >= 2 and segments[0] == segments[1]:
+        segments.pop(0)
+    return ":".join(segments)
 
 
 def utc_now_iso() -> str:
@@ -48,6 +71,16 @@ class OutcomeOrigin(str, Enum):
     NATURAL = "natural"
     REPLAY = "replay"
     SYNTHETIC = "synthetic"
+
+
+class UserConfirmationStatus(str, Enum):
+    """User confirmation state attached to an opt-in delivery outcome."""
+
+    UNKNOWN = "unknown"
+    NOT_REQUIRED = "not_required"
+    PENDING = "pending"
+    CONFIRMED = "confirmed"
+    REJECTED = "rejected"
 
 
 class NodeStatus(str, Enum):
@@ -332,6 +365,16 @@ class OutcomeCheck(BaseModel):
     note: str = ""
 
 
+class SubEvidenceItem(BaseModel):
+    """Optional child-task evidence attached to one main delivery outcome."""
+
+    subtask_id: str = ""
+    session_key: str = ""
+    summary: str = ""
+    checks: list[OutcomeCheck] = Field(default_factory=list)
+    evidence: list[str] = Field(default_factory=list)
+
+
 class RecordOutcomeRequest(BaseModel):
     session_key: str = ""
     client: str = "generic"
@@ -349,6 +392,21 @@ class RecordOutcomeRequest(BaseModel):
     used_skills: list[str] = Field(default_factory=list)
     # Optional per-rule decision attribution (e.g. [{"rule_id": "...", "effect": "..."}]).
     rule_attributions: list[dict[str, str]] = Field(default_factory=list)
+    # Opt-in main-delivery fields. When ``delivery_id`` is empty every legacy semantic
+    # below stays exactly as before; supplying it turns on strict delivery gates.
+    delivery_id: str = ""
+    delivery_version: str = ""
+    preflight_receipt_ids: list[str] = Field(default_factory=list)
+    sub_evidence: list[SubEvidenceItem] = Field(default_factory=list)
+    open_items: list[str] = Field(default_factory=list)
+    user_confirmation_status: UserConfirmationStatus = UserConfirmationStatus.UNKNOWN
+
+    @field_validator("delivery_id", "delivery_version", mode="before")
+    @classmethod
+    def _coerce_delivery_text(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        return str(value).strip()
 
 
 class OutcomeRecord(BaseModel):
@@ -367,6 +425,17 @@ class OutcomeRecord(BaseModel):
     used_skills: list[str] = Field(default_factory=list)
     rule_attributions: list[dict[str, str]] = Field(default_factory=list)
     revalidation_effects: list[dict[str, Any]] = Field(default_factory=list)
+    # Delivery evidence fields. They default to empty/false so old rows and old
+    # callers round-trip unchanged.
+    delivery_id: str = ""
+    delivery_version: str = ""
+    preflight_receipt_ids: list[str] = Field(default_factory=list)
+    sub_evidence: list[SubEvidenceItem] = Field(default_factory=list)
+    open_items: list[str] = Field(default_factory=list)
+    user_confirmation_status: UserConfirmationStatus = UserConfirmationStatus.UNKNOWN
+    overall_accepted: bool = False
+    first_acceptance: bool = False
+    duplicate: bool = False
     created_at: str = Field(default_factory=utc_now_iso)
 
 

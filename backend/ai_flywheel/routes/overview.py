@@ -47,7 +47,7 @@ def build_overview_router(rt: FlywheelRuntime) -> APIRouter:
     # ---------------- Site / Portal API (/api/site/*) ----------------
     @router.get("/api/site/overview")
     def site_overview() -> dict[str, Any]:
-        return rt.publication.get_overview()
+        return {**rt.publication.get_overview(), "hook_stats": rt.hooks.skip_stats()}
 
     @router.get("/api/site/about")
     def site_about() -> dict[str, Any]:

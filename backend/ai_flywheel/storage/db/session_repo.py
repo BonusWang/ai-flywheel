@@ -16,8 +16,16 @@ from ai_flywheel.models import (
     SessionRecord,
     SessionStatus,
     SignalKind,
+    SubEvidenceItem,
+    UserConfirmationStatus,
 )
 from ai_flywheel.storage.db.schema import _load_json_list, _load_json_map
+
+#: Delivery outcomes are keyed on (delivery_id, delivery_version) inside the generic
+#: audit trail, so no table layout change is needed and concurrent replays serialize
+#: on the same SQLite write transaction as every other ledger write.
+DELIVERY_ENTITY_TYPE = "outcome_delivery"
+DELIVERY_RECORDED_EVENT = "delivery_recorded"
 
 
 @dataclass(frozen=True)
@@ -350,6 +358,31 @@ class SessionRepoMixin:
         with self.connect() as conn:
             row = conn.execute("SELECT COUNT(*) AS cnt FROM preflight_receipts").fetchone()
             return int(row["cnt"]) if row else 0
+
+    def get_preflight_receipt_binding(self, receipt_id: str) -> dict[str, str] | None:
+        """The session a preflight receipt belongs to, for outcome binding checks (read-only)."""
+        rid = str(receipt_id or "").strip()
+        if not rid:
+            return None
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT receipt_id, client, session_id, turn_id, project, anti_laziness_mode, created_at
+                FROM preflight_receipts WHERE receipt_id = ?
+                """,
+                (rid,),
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "receipt_id": str(row["receipt_id"] or ""),
+            "client": str(row["client"] or ""),
+            "session_id": str(row["session_id"] or ""),
+            "turn_id": str(row["turn_id"] or ""),
+            "project": str(row["project"] or ""),
+            "anti_laziness_mode": str(row["anti_laziness_mode"] or ""),
+            "created_at": str(row["created_at"] or ""),
+        }
 
     def list_session_preflight_history(self, session_key: str, limit: int = 200) -> list[dict[str, Any]]:
         """Earlier preflight receipts of one session, oldest first (read-only).
@@ -695,47 +728,187 @@ class SessionRepoMixin:
             )
         return record
 
+    def delivery_history(self, delivery_id: str) -> list[dict[str, Any]]:
+        """Ordered versions for replay, owner and first-attempt checks."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT payload_json FROM audit_events
+                WHERE entity_type = ? AND entity_id = ? AND event_type = ?
+                ORDER BY seq
+                """,
+                (DELIVERY_ENTITY_TYPE, delivery_id, DELIVERY_RECORDED_EVENT),
+            ).fetchall()
+        return [json.loads(row["payload_json"]) for row in rows]
+
+    def record_delivery_version(self, delivery_id: str, payload: dict[str, Any]) -> None:
+        with self.connect() as conn:
+            self.insert_audit_event(
+                conn,
+                entity_type=DELIVERY_ENTITY_TYPE,
+                entity_id=delivery_id,
+                event_type=DELIVERY_RECORDED_EVENT,
+                actor="receipts",
+                payload=payload,
+                reason_code="DELIVERY_RECORDED",
+            )
+
+    def delivery_metrics(self) -> dict[str, Any]:
+        """Count only natural deliveries, once per id, in recorded order."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT a.entity_id, o.status,
+                       json_extract(a.payload_json, '$.user_confirmation_status') AS confirmation,
+                       json_extract(a.payload_json, '$.first_acceptance') AS first_pass
+                FROM audit_events a
+                JOIN outcomes o ON o.outcome_id = json_extract(a.payload_json, '$.outcome_id')
+                WHERE a.entity_type = ? AND a.event_type = ? AND o.origin = ?
+                ORDER BY a.seq
+                """,
+                (DELIVERY_ENTITY_TYPE, DELIVERY_RECORDED_EVENT, OutcomeOrigin.NATURAL.value),
+            ).fetchall()
+        first_decisions: dict[str, bool] = {}
+        latest: dict[str, str] = {}
+        for row in rows:
+            key = row["entity_id"]
+            latest[key] = row["confirmation"]
+            if row["status"] != "unverified" and row["confirmation"] != "pending":
+                first_decisions.setdefault(key, bool(row["first_pass"]))
+        passed = sum(first_decisions.values())
+        decided = len(first_decisions)
+        return {
+            "total": len(latest),
+            "first_decisions": decided,
+            "first_passed": passed,
+            "first_pass_rate": round(100 * passed / decided, 1) if decided else None,
+            "pending_confirmation": sum(value == "pending" for value in latest.values()),
+        }
+
+    @staticmethod
+    def _delivery_meta_for_outcomes(
+        conn: sqlite3.Connection, outcome_ids: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        if not outcome_ids:
+            return {}
+        placeholders = ",".join("?" for _ in outcome_ids)
+        rows = conn.execute(
+            f"""
+            SELECT payload_json FROM audit_events
+            WHERE entity_type = ? AND event_type = ?
+              AND json_extract(payload_json, '$.outcome_id') IN ({placeholders})
+            """,
+            (DELIVERY_ENTITY_TYPE, DELIVERY_RECORDED_EVENT, *outcome_ids),
+        ).fetchall()
+        out: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            try:
+                payload = json.loads(row["payload_json"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            if isinstance(payload, dict) and payload.get("outcome_id"):
+                out[str(payload["outcome_id"])] = payload
+        return out
+
+    @staticmethod
+    def _row_to_outcome(row: sqlite3.Row, delivery: dict[str, Any] | None = None) -> OutcomeRecord:
+        keys = set(row.keys())
+        used_knowledge_paths = (
+            [str(p) for p in _load_json_list(row["used_knowledge_paths_json"]) if str(p or "").strip()]
+            if "used_knowledge_paths_json" in keys and row["used_knowledge_paths_json"]
+            else []
+        )
+        used_skills = (
+            json.loads(row["used_skills_json"])
+            if "used_skills_json" in keys and row["used_skills_json"]
+            else []
+        )
+        rule_attributions = (
+            json.loads(row["rule_attributions_json"])
+            if "rule_attributions_json" in keys and row["rule_attributions_json"]
+            else []
+        )
+        status = OutcomeStatus(row["status"])
+        meta = delivery if isinstance(delivery, dict) else {}
+        try:
+            confirmation = UserConfirmationStatus(
+                str(meta.get("user_confirmation_status") or UserConfirmationStatus.UNKNOWN.value)
+            )
+        except ValueError:
+            confirmation = UserConfirmationStatus.UNKNOWN
+        sub_evidence: list[SubEvidenceItem] = []
+        for entry in meta.get("sub_evidence") or []:
+            if isinstance(entry, dict):
+                try:
+                    sub_evidence.append(SubEvidenceItem.model_validate(entry))
+                except Exception:
+                    continue
+        if meta:
+            overall_accepted = bool(meta.get("overall_accepted", status == OutcomeStatus.SUCCESS))
+            first_acceptance = bool(meta.get("first_acceptance", False))
+        else:
+            # Old rows carry no delivery metadata: keep their original reading.
+            overall_accepted = status == OutcomeStatus.SUCCESS
+            first_acceptance = overall_accepted
+        return OutcomeRecord(
+            outcome_id=row["outcome_id"],
+            receipt_hash=row["receipt_hash"],
+            session_key=row["session_key"],
+            client=row["client"],
+            preflight_receipt_id=row["preflight_receipt_id"],
+            origin=OutcomeOrigin(row["origin"]),
+            status=status,
+            summary=row["summary"],
+            checks=[OutcomeCheck.model_validate(c) for c in json.loads(row["checks_json"])],
+            applied_rule_ids=json.loads(row["applied_rule_ids_json"]),
+            used_knowledge_paths=used_knowledge_paths,
+            used_skills=used_skills,
+            artifacts=json.loads(row["artifacts_json"]),
+            rule_attributions=rule_attributions,
+            revalidation_effects=json.loads(row["revalidation_effects_json"]),
+            delivery_id=str(meta.get("delivery_id") or ""),
+            delivery_version=str(meta.get("delivery_version") or ""),
+            preflight_receipt_ids=(
+                [str(p) for p in (meta.get("preflight_receipt_ids") or []) if str(p or "").strip()]
+                or (
+                    [str(row["preflight_receipt_id"])]
+                    if row["preflight_receipt_id"]
+                    else []
+                )
+            ),
+            sub_evidence=sub_evidence,
+            open_items=[str(p) for p in (meta.get("open_items") or []) if str(p or "").strip()],
+            user_confirmation_status=confirmation,
+            overall_accepted=overall_accepted,
+            first_acceptance=first_acceptance,
+            duplicate=False,
+            created_at=row["created_at"],
+        )
+
+    def get_outcome(self, outcome_id: str) -> OutcomeRecord | None:
+        oid = str(outcome_id or "").strip()
+        if not oid:
+            return None
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM outcomes WHERE outcome_id = ?", (oid,)).fetchone()
+            if not row:
+                return None
+            delivery = self._delivery_meta_for_outcomes(conn, [oid]).get(oid)
+        return self._row_to_outcome(row, delivery)
+
     def list_outcomes(self, limit: int = 100) -> list[OutcomeRecord]:
         with self.connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM outcomes ORDER BY created_at DESC LIMIT ?",
                 (limit,),
             ).fetchall()
-            out: list[OutcomeRecord] = []
-            for r in rows:
-                keys = set(r.keys())
-                used_knowledge_paths = (
-                    [str(p) for p in _load_json_list(r["used_knowledge_paths_json"]) if str(p or "").strip()]
-                    if "used_knowledge_paths_json" in keys and r["used_knowledge_paths_json"]
-                    else []
-                )
-                used_skills = json.loads(r["used_skills_json"]) if "used_skills_json" in keys and r["used_skills_json"] else []
-                rule_attributions = (
-                    json.loads(r["rule_attributions_json"])
-                    if "rule_attributions_json" in keys and r["rule_attributions_json"]
-                    else []
-                )
-                out.append(
-                    OutcomeRecord(
-                        outcome_id=r["outcome_id"],
-                        receipt_hash=r["receipt_hash"],
-                        session_key=r["session_key"],
-                        client=r["client"],
-                        preflight_receipt_id=r["preflight_receipt_id"],
-                        origin=OutcomeOrigin(r["origin"]),
-                        status=OutcomeStatus(r["status"]),
-                        summary=r["summary"],
-                        checks=[OutcomeCheck.model_validate(c) for c in json.loads(r["checks_json"])],
-                        applied_rule_ids=json.loads(r["applied_rule_ids_json"]),
-                        used_knowledge_paths=used_knowledge_paths,
-                        used_skills=used_skills,
-                        artifacts=json.loads(r["artifacts_json"]),
-                        rule_attributions=rule_attributions,
-                        revalidation_effects=json.loads(r["revalidation_effects_json"]),
-                        created_at=r["created_at"],
-                    )
-                )
-            return out
+            delivery_map = self._delivery_meta_for_outcomes(
+                conn, [str(r["outcome_id"]) for r in rows]
+            )
+            return [
+                self._row_to_outcome(r, delivery_map.get(str(r["outcome_id"])))
+                for r in rows
+            ]
 
     # ---------------- Retro Queue ----------------
     def enqueue_retro(self, item: RetroItem, dedupe_key: str | None = None) -> tuple[RetroItem, bool]:
