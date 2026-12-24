@@ -5,6 +5,7 @@ from typing import Any
 from ai_flywheel import __version__
 from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.activation import ActivationEngine
+from ai_flywheel.core.experience_feedback import experience_metrics
 from ai_flywheel.core.policies import PolicyEngine
 from ai_flywheel.models import (
     OutcomeOrigin,
@@ -195,6 +196,7 @@ class PublicationLayer:
                 "natural_outcomes_total": natural_outcomes_total,
                 "real_verification_rate": real_verification_rate,
                 "deliveries": self.db.delivery_metrics(),
+                "experience": experience_metrics(self.db.experience_deliveries(), runs),
                 "open_retro_count": open_retro_count,
                 "workflow_runs_total": workflow_runs_total,
                 "probed_skills_count": len(skills),

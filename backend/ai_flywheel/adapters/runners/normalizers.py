@@ -29,6 +29,11 @@ from ai_flywheel.adapters.runners.contracts import (
     _slugify,
     normalize_rule_payload,
 )
+from ai_flywheel.adapters.runners.experience import (
+    EXPERIENCE_CANDIDATE_LIMIT,
+    EXPERIENCE_KINDS,
+    normalize_experience_candidates as _normalize_experience_candidates,
+)
 from ai_flywheel.core.markdown_utils import parse_frontmatter
 from ai_flywheel.core.privacy import (
     SecretLeakError,
@@ -421,6 +426,16 @@ def normalize_rule_evaluations(raw: Any) -> list[dict[str, str]]:
         if len(evaluations) >= _RULE_EVALUATION_LIMIT:
             break
     return evaluations
+
+
+def normalize_experience_candidates(
+    raw: Any,
+    *,
+    session_keys: set[str] | None = None,
+    limit: int = EXPERIENCE_CANDIDATE_LIMIT,
+) -> list[dict[str, Any]]:
+    """The optional ``experience_candidates`` of a review, validated and de-duplicated in one shape."""
+    return _normalize_experience_candidates(raw, session_keys=session_keys, limit=limit)
 
 
 def _normalize_planned_write(

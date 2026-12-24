@@ -300,6 +300,7 @@ export interface QueueSyncResult {
 }
 
 export interface PlannedWrite {
+  experience_id?: string
   target_kind: 'knowledge_doc' | 'flywheel_rule' | 'skill_improvement'
   relative_path: string | null
   action: string
@@ -443,6 +444,25 @@ export interface OverviewResponse {
     natural_outcomes_total: number
     real_verification_rate: number | null
     deliveries?: DeliveryMetrics
+    experience?: {
+      deliveries: number
+      unobserved?: number
+      recommended?: number
+      delivered?: number
+      delivery_unknown?: number
+      read?: number
+      read_unknown?: number
+      adopted?: number
+      effective?: number
+      clear?: number
+      recurred?: number
+      unknown?: number
+      excluded?: number
+      reasons: Record<string, number>
+      supply: Record<string, number>
+      review: number
+      reuse: number
+    }
     open_retro_count: number
     workflow_runs_total: number
     probed_skills_count: number
@@ -524,6 +544,25 @@ export interface SkillAssetRecord {
 }
 
 export interface OutcomeCheckItem {
+  knowledge_paths?: string[]
+  evidence?: string[]
+  experience?: {
+    path?: string
+    root_cause_key: string
+    scope: string
+    history_ref?: string
+    captured?: boolean | null
+    approved?: boolean | null
+    delivered?: boolean | null
+    read?: boolean | null
+    adopted?: boolean | null
+    executed?: boolean | null
+    applicable?: boolean | null
+    opportunity?: boolean | null
+    scope_change?: boolean
+    invalid_method?: boolean
+    missed_check?: boolean
+  } | null
   name: string
   result: 'pass' | 'fail' | 'unknown' | 'skipped'
   kind: 'real' | 'test' | 'static' | 'unknown'

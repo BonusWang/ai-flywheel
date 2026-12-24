@@ -7,12 +7,14 @@ from typing import Callable
 
 from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.activation import ActivationEngine
+from ai_flywheel.core.experience_feedback import project_experience
 from ai_flywheel.core.policies import PolicyEngine
 from ai_flywheel.core.retro_advisory import normalize_retro_summary
 from ai_flywheel.core.time_utils import shanghai_today_ymd
 from ai_flywheel.models import (
     CheckResult,
     OutcomeCheck,
+    OutcomeOrigin,
     OutcomeRecord,
     OutcomeStatus,
     RecordOutcomeRequest,
@@ -48,6 +50,66 @@ def _all_checks(checks: list[OutcomeCheck], sub_evidence: list[SubEvidenceItem])
     for sub in sub_evidence:
         flat.extend(sub.checks)
     return flat
+
+
+
+
+def _normalized_knowledge_paths(raw_paths: list[str], knowledge_root) -> list[str]:
+    out: list[str] = []
+    for raw_path in raw_paths:
+        path = normalize_knowledge_doc_path(raw_path, knowledge_root)
+        if path and path not in out:
+            out.append(path)
+    return out
+
+
+def _check_dump_without_empty_knowledge_paths(check: OutcomeCheck) -> dict:
+    """Check payload for the delivery fingerprint, stable against the new empty default.
+
+    Old deliveries were fingerprinted before ``knowledge_paths`` existed: dropping the field
+    when it is empty keeps their fingerprint and same-version replay readable.
+    """
+    dumped = check.model_dump(mode="json")
+    if dumped.get("experience") is None:
+        dumped.pop("experience", None)
+    if not dumped.get("knowledge_paths"):
+        dumped.pop("knowledge_paths", None)
+    return dumped
+
+
+def _sub_evidence_dump_without_empty_knowledge_paths(req: RecordOutcomeRequest) -> list[dict]:
+    out: list[dict] = []
+    for item in req.sub_evidence:
+        dumped = item.model_dump(mode="json")
+        dumped["checks"] = [
+            _check_dump_without_empty_knowledge_paths(check) for check in item.checks
+        ]
+        out.append(dumped)
+    return out
+
+
+def _attributed_knowledge_paths(
+    req: RecordOutcomeRequest,
+    used_knowledge_paths: list[str],
+    knowledge_root,
+) -> list[str]:
+    """Paths a natural, real PASS check with evidence explicitly links and the task used.
+
+    A check that names no path attributes nothing; an unlinked real PASS no longer renews
+    every used card. Main checks and sub-evidence checks are read alike.
+    """
+    used = set(used_knowledge_paths)
+    out: list[str] = []
+    for check in _all_checks(req.checks, req.sub_evidence):
+        if check.kind != VerificationKind.REAL or check.result != CheckResult.PASS:
+            continue
+        if not any(str(item).strip() for item in check.evidence):
+            continue
+        for raw_path in check.knowledge_paths:
+            path = normalize_knowledge_doc_path(raw_path, knowledge_root)
+            if path and path in used and path not in out:
+                out.append(path)
+    return out
 
 
 def is_delivery_request(req: RecordOutcomeRequest) -> bool:
@@ -113,6 +175,8 @@ class ReceiptService:
         )
 
         delivery_mode = is_delivery_request(req)
+        if any(c.experience for c in _all_checks(req.checks, req.sub_evidence)):
+            delivery_mode = True
         if delivery_mode and (not req.delivery_id or not req.delivery_version):
             raise OutcomeGateError(
                 "Delivery evidence fields require both delivery_id and delivery_version."
@@ -153,6 +217,32 @@ class ReceiptService:
                     raise OutcomeGateError(
                         f"Cannot mark outcome 'success' when required check '{chk.name}' is '{chk.result.value}'. "
                         "Use 'partial', 'failed', or 'unverified'."
+                    )
+
+        # 3b. Knowledge attribution binding: a check may only name a knowledge card the
+        #     outcome itself records as used; a path outside used_knowledge_paths is a
+        #     mis-bound attribution, never silently dropped.
+        used_knowledge_paths = _normalized_knowledge_paths(
+            req.used_knowledge_paths,
+            self.cfg.knowledge_root_path if self.cfg is not None else None,
+        )
+        used_set = set(used_knowledge_paths)
+        for chk in every_check:
+            for raw_path in chk.knowledge_paths:
+                if not str(raw_path or "").strip():
+                    continue
+                path = normalize_knowledge_doc_path(
+                    raw_path,
+                    self.cfg.knowledge_root_path if self.cfg is not None else None,
+                )
+                if not path:
+                    raise OutcomeGateError(
+                        f"Check '{chk.name}' links an invalid knowledge path '{str(raw_path)[:120]}'."
+                    )
+                if path not in used_set:
+                    raise OutcomeGateError(
+                        f"Check '{chk.name}' links knowledge path '{path}' that is not in "
+                        "used_knowledge_paths; refusing mis-bound knowledge attribution."
                     )
 
         if not delivery_mode:
@@ -254,11 +344,7 @@ class ReceiptService:
         session_key = normalize_session_key(req.client, req.session_key, req.session_id)
         outcome_id = f"out-{uuid.uuid4().hex[:12]}"
         knowledge_root = self.cfg.knowledge_root_path if self.cfg is not None else None
-        used_knowledge_paths: list[str] = []
-        for raw_path in req.used_knowledge_paths:
-            path = normalize_knowledge_doc_path(raw_path, knowledge_root)
-            if path and path not in used_knowledge_paths:
-                used_knowledge_paths.append(path)
+        used_knowledge_paths = _normalized_knowledge_paths(req.used_knowledge_paths, knowledge_root)
         used_skills = _dedupe_ids(req.used_skills)
         rule_attributions = [
             {
@@ -288,10 +374,13 @@ class ReceiptService:
         first_acceptance = False
         if delivery_mode:
             fingerprint = canonical_hash({
-                **delivery_meta,
+                **{
+                    **delivery_meta,
+                    "sub_evidence": _sub_evidence_dump_without_empty_knowledge_paths(req),
+                },
                 "origin": req.origin.value,
                 "summary": redact_text(req.summary),
-                "checks": [c.model_dump(mode="json") for c in req.checks],
+                "checks": [_check_dump_without_empty_knowledge_paths(c) for c in req.checks],
                 "applied_rule_ids": req.applied_rule_ids,
                 "used_knowledge_paths": used_knowledge_paths,
                 "used_skills": used_skills,
@@ -317,6 +406,31 @@ class ReceiptService:
                 for v in history
             )
 
+        pointers: set[str] = set()
+        if delivery_mode or used_knowledge_paths:
+            for receipt_id in preflight_receipt_ids:
+                pointers.update(self.db.get_preflight_knowledge_pointers(receipt_id))
+        attributed = set(_attributed_knowledge_paths(req, used_knowledge_paths, knowledge_root))
+        if attributed:
+            freshness = self.db.get_knowledge_freshness_map(sorted(attributed))
+            attributed = {
+                path for path in attributed
+                if freshness.get(path, {}).get("freshness_state") not in {"archived", "superseded"}
+            }
+        if delivery_mode:
+            try:
+                delivery_meta["experience"] = project_experience(
+                    _all_checks(req.checks, req.sub_evidence), pointers,
+                    used_knowledge_paths, attributed, knowledge_root,
+                )
+            except ValueError as exc:
+                raise OutcomeGateError(str(exc)) from exc
+            cards = delivery_meta["experience"]["cards"]
+            for check in _all_checks(req.checks, req.sub_evidence):
+                if check.experience:
+                    path = normalize_knowledge_doc_path(check.experience.path, knowledge_root)
+                    if not cards.get(path, {}).get("effective"):
+                        attributed.discard(path)
         payload = {
             "outcome_id": outcome_id,
             "session_key": session_key,
@@ -392,24 +506,14 @@ class ReceiptService:
         # cited_count only when the card also appeared in this task's preflight
         # receipt, so a citation without prior surfacing is still distinguishable.
         if used_knowledge_paths:
-            preflight_pointers: set[str] = set()
-            for receipt_id in preflight_receipt_ids or [req.preflight_receipt_id or ""]:
-                preflight_pointers.update(
-                    self.db.get_preflight_knowledge_pointers(receipt_id or "")
-                )
-            cited_paths = [p for p in used_knowledge_paths if p in preflight_pointers]
+            cited_paths = [p for p in used_knowledge_paths if p in pointers]
             self.db.record_knowledge_usage(
                 used_knowledge_paths,
                 payload["created_at"],
                 cited_paths=cited_paths,
             )
-            # v3: Auto-renew experience card freshness when verified by at least one real PASS check
-            has_real_pass = any(
-                c.kind == VerificationKind.REAL and c.result == CheckResult.PASS
-                for c in _all_checks(req.checks, req.sub_evidence)
-            )
-            if has_real_pass:
-                self.db.refresh_knowledge_freshness(used_knowledge_paths, shanghai_today_ymd())
+            if req.origin == OutcomeOrigin.NATURAL and attributed:
+                self.db.refresh_knowledge_freshness(sorted(attributed), shanghai_today_ymd())
 
         # Any failed rule check also enqueues a retro item AND records traceable counter-evidence dissent
         # `revalidate_from_outcome` already counted the recurrence for the rules it downgraded: counting it
@@ -419,7 +523,7 @@ class ReceiptService:
             for effect in effects
             if effect.get("action") in {"downgraded_on_recurrence", "restored_from_parked"}
         }
-        for chk in req.checks:
+        for chk in _all_checks(req.checks, req.sub_evidence):
             if chk.result == CheckResult.FAIL and chk.rule_id:
                 claim_text = redact_text(
                     chk.note or req.summary or f"验证项 {chk.name} 未通过"

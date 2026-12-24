@@ -272,7 +272,11 @@ def build_mcp_server(runtime: FlywheelRuntime) -> MCPServer:
           and non-empty evidence list whenever kind=='real' and result=='pass'.
         - status=='success' requires all required checks to have result=='pass'.
         - Every rule_id in applied_rule_ids must match one check with the same rule_id, result in {pass, fail}, and non-empty evidence. Pass [] if no rule was exercised.
-        - used_knowledge_paths lists Wiki cards actually re-read and helpful in this task (D6 card metrics & auto freshness renewal on real pass).
+        - used_knowledge_paths lists adopted Wiki cards. Link each to the verifying check via
+          checks[].knowledge_paths. Only evidenced natural real passes renew the linked cards.
+        - For deliveries attach checks[].experience with root_cause_key, scope, history_ref,
+          path and observed stages only. Cite direct evidence in that check. Use real fail for
+          an observed recurrence, real pass for a verified action, omit unknown stages.
         - used_skills lists local Skills actually invoked during this task (anti-Skill-theater tracking).
         - rule_attributions optionally records how matched rules changed concrete task decisions.
         - Optional delivery evidence (opt-in; pass delivery_id together with delivery_version):

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,6 +28,60 @@ from ai_flywheel.storage.db.schema import _load_json_list, _load_json_map
 #: on the same SQLite write transaction as every other ledger write.
 DELIVERY_ENTITY_TYPE = "outcome_delivery"
 DELIVERY_RECORDED_EVENT = "delivery_recorded"
+
+
+def review_evidence(db_path: Path, session_keys: set[str]) -> dict[str, list[dict[str, Any]]]:
+    """Use a read-only connection even when called from a standalone model runner."""
+    if not session_keys or not db_path.is_file():
+        return {}
+    result: dict[str, list[dict[str, Any]]] = {}
+    seen = set()
+    with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        rows = conn.execute(
+            """
+            SELECT a.entity_id, a.payload_json, o.checks_json
+            FROM audit_events a
+            JOIN outcomes o ON o.outcome_id = json_extract(a.payload_json, '$.outcome_id')
+            WHERE a.entity_type = ? AND a.event_type = ? AND o.origin = ?
+            ORDER BY a.seq DESC
+            """,
+            (DELIVERY_ENTITY_TYPE, DELIVERY_RECORDED_EVENT, OutcomeOrigin.NATURAL.value),
+        )
+        for parent, raw, checks in rows:
+            if parent in seen:
+                continue
+            seen.add(parent)
+            meta = json.loads(raw)
+            related = {meta["session_key"], *(s.get("session_key") for s in meta.get("sub_evidence", []))}
+            keys = related.intersection(session_keys)
+            if not keys:
+                continue
+            verified = [
+                c["name"] for c in json.loads(checks)
+                if c.get("required", True) and c.get("kind") == "real" and c.get("result") == "pass"
+                and any(str(e).strip() for e in c.get("evidence", []))
+            ]
+            for key in keys:
+                result.setdefault(key, []).append({
+                    "outcome": meta["outcome_id"], "parent": meta["session_key"],
+                    "first": meta["first_acceptance"], "confirmation": meta["user_confirmation_status"],
+                    "verified": verified if meta["overall_accepted"] and key == meta["session_key"] else [],
+                })
+    return result
+
+
+def settled_experiences(db_path: Path) -> set[str]:
+    if not db_path.is_file():
+        return set()
+    with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        rows = conn.execute(
+            """
+            SELECT planned_writes_json FROM workflow_runs
+            WHERE status = 'PASS' AND planned_writes_json LIKE '%exp-%'
+            """
+        )
+        return {w["experience_id"] for (raw,) in rows for w in json.loads(raw)
+                if w.get("experience_id") and w.get("approved")}
 
 
 @dataclass(frozen=True)
@@ -752,6 +808,25 @@ class SessionRepoMixin:
                 payload=payload,
                 reason_code="DELIVERY_RECORDED",
             )
+
+    def experience_deliveries(self, limit: int = 200) -> list[dict[str, Any]]:
+        """Bounded recent evidence for shadow ranking and the workbench, latest version wins."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT a.entity_id, a.payload_json
+                FROM audit_events a
+                JOIN outcomes o ON o.outcome_id = json_extract(a.payload_json, '$.outcome_id')
+                WHERE a.entity_type = ? AND a.event_type = ? AND o.origin = ?
+                ORDER BY a.seq DESC LIMIT ?
+                """,
+                (DELIVERY_ENTITY_TYPE, DELIVERY_RECORDED_EVENT, OutcomeOrigin.NATURAL.value, limit),
+            ).fetchall()
+        latest = {}
+        for row in rows:
+            if row["entity_id"] not in latest:
+                latest[row["entity_id"]] = json.loads(row["payload_json"])
+        return list(latest.values())
 
     def delivery_metrics(self) -> dict[str, Any]:
         """Count only natural deliveries, once per id, in recorded order."""

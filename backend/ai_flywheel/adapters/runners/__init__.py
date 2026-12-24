@@ -58,6 +58,7 @@ from ai_flywheel.adapters.runners.normalizers import (
     DOMAIN_SIGNAL_KEYS,
     empty_domain_signals,
     normalize_domain_signals,
+    normalize_experience_candidates,
 )
 from ai_flywheel.adapters.runners.outcomes import (
     _plan_from_items,
@@ -119,6 +120,7 @@ __all__ = [
     "httpx",
     "is_single_project_rule_projects",
     "normalize_domain_signals",
+    "normalize_experience_candidates",
     "normalize_rule_payload",
     "resolve_runner_mode",
     "_RAW_ID_TITLE_RE",

@@ -638,9 +638,11 @@ class KnowledgeRepoMixin:
         with self.connect() as conn:
             for path in paths:
                 row = conn.execute(
-                    "SELECT freshness_tier FROM knowledge_card_metrics WHERE doc_path = ?",
+                    "SELECT freshness_tier, freshness_state FROM knowledge_card_metrics WHERE doc_path = ?",
                     (path,),
                 ).fetchone()
+                if row and row["freshness_state"] in {"archived", "superseded"}:
+                    continue
                 tier = (row["freshness_tier"] if row and row["freshness_tier"] else "evolving")
                 new_until = compute_valid_until(tier, verified_date_ymd)
                 conn.execute(

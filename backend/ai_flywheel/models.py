@@ -355,12 +355,38 @@ class RetroItem(BaseModel):
     updated_at: str = Field(default_factory=utc_now_iso)
 
 
+class ExperienceObservation(BaseModel):
+    """Observed stages for one scoped precedent. Null means no direct evidence."""
+
+    model_config = {"extra": "forbid", "str_strip_whitespace": True}
+    root_cause_key: str = Field(min_length=1, max_length=160)
+    scope: str = Field(min_length=1, max_length=240)
+    history_ref: str = Field(default="", max_length=300)
+    path: str = ""
+    captured: bool | None = None
+    approved: bool | None = None
+    delivered: bool | None = None
+    read: bool | None = None
+    adopted: bool | None = None
+    executed: bool | None = None
+    applicable: bool | None = None
+    opportunity: bool | None = None
+    scope_change: bool = False
+    invalid_method: bool = False
+    missed_check: bool = False
+
+
 class OutcomeCheck(BaseModel):
     name: str
     result: CheckResult
     kind: VerificationKind
     required: bool = True
     evidence: list[str] = Field(default_factory=list)
+    # Wiki cards this particular check verified; each path must be one of the outcome's
+    # used_knowledge_paths. Empty (the default) means the check attributes no knowledge,
+    # so old history and old callers round-trip without renewing anything.
+    knowledge_paths: list[str] = Field(default_factory=list)
+    experience: ExperienceObservation | None = None
     rule_id: str | None = None
     note: str = ""
 
@@ -440,6 +466,7 @@ class OutcomeRecord(BaseModel):
 
 
 class PlannedWrite(BaseModel):
+    experience_id: str = ""
     target_kind: str  # knowledge_doc | flywheel_rule | skill_improvement
     relative_path: str | None = None
     action: str  # create | update | register_rule

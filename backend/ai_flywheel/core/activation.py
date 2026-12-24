@@ -12,6 +12,7 @@ from ai_flywheel.adapters.runners.contracts import (
     observation_promotion_missing_fields,
 )
 from ai_flywheel.config import FlywheelConfig
+from ai_flywheel.core.experience_feedback import shadow_ranking
 from ai_flywheel.core.markdown_utils import parse_frontmatter_file
 from ai_flywheel.core.policies import PolicyEngine
 from ai_flywheel.core.privacy import sanitize_and_check_secrets
@@ -757,6 +758,10 @@ class ActivationEngine:
             "policy_deduped": is_continuation,
             "suggested_skills": [s["name"] for s in suggested_skills],
             "knowledge_pointers": [h["doc_path"] for h in knowledge_hits],
+            "knowledge_shadow": shadow_ranking(
+                knowledge_hits, task, req.project or "", self.db.experience_deliveries(),
+                protected=bool(matched_rules or explicit_knowledge),
+            ) if knowledge_hits else [],
             "knowledge_retrieval_silenced": knowledge_silenced,
             "focused_review": focused_review,
             "created_at": self.db._now_iso(),

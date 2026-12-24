@@ -38,6 +38,8 @@ from ai_flywheel.adapters.runners.contracts import (
     _extract_json_block,
     _json_parse_error,
 )
+from ai_flywheel.adapters.runners.experience import bind_experience_writes, bind_experiences
+from ai_flywheel.storage.db.session_repo import review_evidence, settled_experiences
 from ai_flywheel.adapters.runners.heuristic import DryRunHeuristicRunner
 from ai_flywheel.adapters.runners.outcomes import (
     _plan_from_runner_output,
@@ -234,8 +236,14 @@ class _CachedModelRunner(BaseWorkflowRunner):
     ) -> dict[str, Any]:
         """P02 from the runner reply only: an unusable reply fails the node, it never falls back."""
         model = self._stage_model(P02_STAGE)
+        keys = {s.session_key for s, _ in sessions[:P02_MAX_SESSIONS]}
+        ledger = review_evidence(self.cfg.db_path, keys)
+        supplied = [
+            (s.model_copy(update={"metadata": {**s.metadata, "delivery_evidence": ledger.get(s.session_key)}}), text)
+            for s, text in sessions
+        ]
         prompt = _build_p02_prompt(
-            sessions,
+            supplied,
             open_retros,
             existing_skills,
             phase,
@@ -273,6 +281,7 @@ class _CachedModelRunner(BaseWorkflowRunner):
             review_kwargs["repair_error"] = reply_trace.get("repair_error")
             review_kwargs["call_telemetry"] = reply_trace.get("call_telemetry")
         review = _review_from_runner_output(parsed, **review_kwargs)
+        bind_experiences(review, keys, ledger)
         _cache_review_reply(self._persist_cache, cache_file, parsed, cache_hit, review=review)
         review["runner"] = self._review_runner_label(model)
         review["sent_session_keys"] = [s.session_key for s, _ in sessions[:P02_MAX_SESSIONS]]
@@ -341,7 +350,10 @@ class _CachedModelRunner(BaseWorkflowRunner):
         }
         if model is not None:
             plan_kwargs["model"] = model
-        outcome = _plan_from_runner_output(parsed, **plan_kwargs)
+        candidates = review_findings.get("experience_candidates") or []
+        settled = settled_experiences(self.cfg.db_path) if candidates else set()
+        validated = bind_experience_writes(parsed, candidates, settled)
+        outcome = _plan_from_runner_output(validated, **plan_kwargs)
         _cache_plan_reply(self._persist_cache, cache_file, parsed, outcome)
         return outcome
 

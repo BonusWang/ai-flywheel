@@ -458,6 +458,8 @@ export const HomePage: React.FC<Props> = ({ overview, onNavigate, onGlobalRefres
         </button>
       </section>
 
+      {metrics.experience && <ExperienceSummary data={metrics.experience} />}
+
       {/* 5. Concise Latest Batch Conclusion */}
       <LatestRunSummaryCard
         latestRun={latest_run}
@@ -488,5 +490,31 @@ export const HomePage: React.FC<Props> = ({ overview, onNavigate, onGlobalRefres
         onRebuilt={setCoreCard}
       />
     </PageShell>
+  )
+}
+
+function ExperienceSummary({ data }: { data: NonNullable<OverviewResponse['metrics']['experience']> }) {
+  const recurred = data.recurred ?? 0
+  const opportunities = recurred + (data.clear ?? 0)
+  const delivered = data.delivered ?? 0
+  return (
+    <details className="rounded-xl border border-line bg-surface px-4 py-3 text-sm text-ink-2">
+      <summary className="cursor-pointer font-medium text-ink">
+        经验复用 · {data.deliveries} 项自然交付
+        <span className="ml-3 text-xs text-ink-3">
+          {opportunities ? `同根因复发 ${recurred} / ${opportunities}` : '暂无可判定复发机会'}
+        </span>
+      </summary>
+      <div className="mt-3 grid gap-2 text-xs leading-5 num sm:grid-cols-2">
+        <p>推荐送达 {delivered} / {data.recommended ?? 0} · 送达未知 {data.delivery_unknown ?? 0}</p>
+        <p>送达后已读 {data.read ?? 0} / {delivered} · 阅读未知 {data.read_unknown ?? 0}</p>
+        <p>采用后实测有效 {data.effective ?? 0} / {data.adopted ?? 0} · 缺观察记录 {data.unobserved ?? 0} 项交付</p>
+        <p>复发未知 {data.unknown ?? 0} · 排除 {data.excluded ?? 0} · 建议复查 {data.review} 篇 · 多次有效 {data.reuse} 篇</p>
+      </div>
+      <p className="mt-2 text-xs text-ink-3">
+        最近 20 批 · 纠偏 {data.supply.correction ?? 0} · 成功方法 {data.supply.success ?? 0} · 合并 {data.supply.merged ?? 0} · 通过 {data.supply.approved ?? 0}
+      </p>
+      <p className="mt-2 text-xs text-ink-3">最近 200 条自然交付版本按交付去重。复发按交付内根因和条件计数。</p>
+    </details>
   )
 }

@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from ai_flywheel.adapters.runners.contracts import P02_MAX_SESSIONS
+from ai_flywheel.adapters.runners.experience import experience_id
+from ai_flywheel.adapters.runners.normalizers import normalize_experience_candidates
 from ai_flywheel.adapters.skills import inspect_skill_at
 from ai_flywheel.plugins.wiki_schema.router import RoutingCandidates
 from ai_flywheel.core.privacy import mask_credential_shapes, redact_structured_brief, strip_private_tags
@@ -217,6 +219,8 @@ def _p02_session_entry(session: SessionRecord, text: str, limit: int) -> dict[st
         "project": session.project,
         "title": session.title,
     }
+    if metadata.get("delivery_evidence"):
+        entry["delivery_evidence"] = metadata["delivery_evidence"]
     if brief:
         entry["structured_brief"] = brief
     entry["text"] = excerpt_session_text(dialogue, limit)
@@ -354,6 +358,22 @@ def _build_p02_prompt_parts(
         "unrelated deliveries. Record every incident as its own event, whatever else its session holds; record a "
         "delivery, a decision or a domain fact as an event when it stands apart from the session's other events. "
         "Leave the array empty ([]) when there is no such event.\n"
+        "EXPERIENCE CANDIDATES: in the top-level \"experience_candidates\" array, record reusable experience from\n"
+        "the session evidence, one entry per candidate. \"kind\" must be exactly one of \"correction\" (执行偏差/纠偏:\n"
+        "a real execution mistake that was corrected), \"new_requirement\" (新增需求/主动变化: the user changed or\n"
+        "added a requirement — never record it as a correction), \"preference\" (偏好) or \"success\" (已验证成功方法).\n"
+        "Each entry also carries \"session_key\" (copied verbatim), \"root_cause_key\" (kebab-case root cause for a\n"
+        "correction, method key for a success), \"scope\" (applicability conditions), \"exclusions\" (when it does\n"
+        "not apply), \"positive_examples\", \"negative_examples\", \"recommended_action\", \"verification_method\",\n"
+        "\"source\" (the concrete dialogue evidence), \"recurrence_condition\" (when the same situation recurs),\n"
+        "and for a success candidate \"acceptance_evidence\" (what was actually run and observed) plus\n"
+        "\"verification_kind\" (\"real\" | \"test\" | \"static\"). A success candidate with no verifiable\n"
+        "acceptance evidence must NOT be emitted: model inference is never acceptance. Deduplicate by source,\n"
+        "root cause/method and scope; leave the array empty ([]) when there is none. "
+        "Compare original scope, user change, actual action and results. Cancellations and scope "
+        "changes are new_requirement, questions alone are not mistakes. For success use ONLY "
+        "delivery_evidence: copy outcome as source, exact verified check names as acceptance_evidence "
+        "and real as verification_kind. Never infer a successful method from an unverified task.\n"
         f"{existing_observations_note}"
         f"{preflight_rules_note}"
         "Return STRICT JSON ONLY:\n"
@@ -373,6 +393,11 @@ def _build_p02_prompt_parts(
         '"caught_by":"user|tool|self","session_key":"..."}],'
         '"dissents":[{"target_type":"rule|knowledge_doc|skill","target_id":"rule-id-or-path",'
         '"counter_claim":"反例或例外说明","condition_scope":"适用例外条件","evidence_pointer":"...","session_key":"..."}],'
+        '"experience_candidates":[{"session_key":"...","kind":"correction|new_requirement|preference|success",'
+        '"root_cause_key":"kebab-case-key","scope":["适用条件"],"exclusions":["排除条件"],'
+        '"positive_examples":["正例"],"negative_examples":["反例"],"recommended_action":"推荐动作",'
+        '"verification_method":"验证方法","source":"来源","recurrence_condition":"复发条件",'
+        '"acceptance_evidence":["验收证据"],"verification_kind":"real|test|static|unknown"}],'
         f"{rule_evaluations_schema}"
         '"repeated_workflows":[{"session_key":"...","name_hint":"kebab-case-skill-slug","title":"简洁中文标题",'
         '"summary":"...","existing_skill_match":"existing-slug-or-null","action":"create|update","reason":"..."}]}'
@@ -725,6 +750,25 @@ def _build_p03_prompt_parts(
     card_threshold_paragraph = _p03_card_threshold_text(routing_candidates)
     events = [event for event in (review_findings.get("events") or []) if isinstance(event, dict)]
     events_paragraph = _p03_events_text(events, routing_candidates)
+    experience_candidates = normalize_experience_candidates(
+        review_findings.get("experience_candidates")
+    )
+    experience_candidates_paragraph = (
+        'EXPERIENCE CANDIDATES: "experience_candidates" in the input holds the validated candidates P02 '
+        'extracted from this review (a success without acceptance evidence was already refused). Use these '
+        'actual candidates to deduplicate and guide the writes: do not plan a write that repeats an existing '
+        'rule, Skill or another candidate with the same root_cause_key and overlapping scope; carry the '
+        'candidate scope, exclusions, recommended_action and verification_method into the written content or '
+        'rule_payload; never describe an unverified success as verified, and never invent acceptance evidence. '
+        'A new_requirement or preference candidate is not an execution deviation. Candidates still go through '
+        'the existing target_kind items and approval — they open no bypass write path. '
+        'For each experience write, copy experience_id and source_session_keys, and include scope, '
+        'exclusions, positive_examples, negative_examples, recommended_action, verification_method '
+        'and recurrence_condition verbatim in content_preview or rule_payload. For conflicts propose '
+        'a dissent. Skip duplicates and personal preferences.\n'
+        if experience_candidates
+        else ""
+    )
     routable = routing_candidates is not None and routing_candidates.routable
     skill_sections = {str(name): list(headings or []) for name, headings in (existing_skill_sections or {}).items()}
     domain_pages_offered = _domain_pages_offered(routing_candidates)
@@ -748,6 +792,10 @@ def _build_p03_prompt_parts(
     }
     if events:
         payload["events"] = events
+    if experience_candidates:
+        payload["experience_candidates"] = [
+            {**item, "experience_id": experience_id(item)} for item in experience_candidates
+        ]
     if routing_candidates is not None:
         payload["routing_candidates"] = routing_candidates.to_dict(description_limit=120)
     hand_distilled_keys = [
@@ -807,6 +855,7 @@ def _build_p03_prompt_parts(
         f"{deposit_paragraph}"
         f"{incident_paragraph}"
         f"{events_paragraph}"
+        f"{experience_candidates_paragraph}"
         "DOCUMENT DEPTH: a knowledge_doc is written for a reader who was not in the session and must be able to act "
         "without the transcript. Its content_preview is the complete structured body of the document: every name, "
         "value, step, condition and boundary the session verified, each stated once, in the document's own words — "
@@ -936,6 +985,8 @@ def p03_has_writable_input(review_findings: dict[str, Any]) -> bool:
     ):
         return True
     if review_findings.get("eligible_promotions") or review_findings.get("repeated_workflows"):
+        return True
+    if normalize_experience_candidates(review_findings.get("experience_candidates")):
         return True
     events = review_findings.get("events")
     if not events:

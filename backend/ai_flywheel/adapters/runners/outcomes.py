@@ -35,6 +35,7 @@ from ai_flywheel.adapters.runners.normalizers import (
     _item_brief,
     _normalize_plan_item,
     normalize_domain_signals,
+    normalize_experience_candidates,
     normalize_review_events,
     normalize_rule_evaluations,
     sanitize_review_payload,
@@ -480,7 +481,7 @@ def _review_from_runner_output(
     review: dict[str, Any] = {
         key: sanitize_review_payload(value)
         for key, value in parsed.items()
-        if key not in {"events", "findings", "mistakes", "dissents", "repeated_workflows", "rule_evaluations"}
+        if key not in {"events", "experience_candidates", "findings", "mistakes", "dissents", "repeated_workflows", "rule_evaluations"}
     }
     review["findings"] = sanitize_review_payload(findings)
     for key in ("mistakes", "dissents", "repeated_workflows"):
@@ -492,6 +493,11 @@ def _review_from_runner_output(
     # Optional in the review contract too: the things a session did that stand on their own
     # (a delivery, an incident, a decision, a domain fact). Absent means none was recorded.
     review["events"] = normalize_review_events(parsed.get("events"))
+    # Optional in the review contract too: reusable experience candidates, with a success
+    # claim refused unless it carries verifiable acceptance evidence.
+    review["experience_candidates"] = normalize_experience_candidates(
+        parsed.get("experience_candidates")
+    )
     for idx, finding in enumerate(review["findings"]):
         if isinstance(finding, dict):
             raw_finding = (

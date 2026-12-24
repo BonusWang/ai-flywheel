@@ -312,6 +312,7 @@ def test_friday_dream_freshness_expiry_renewal_and_skill_theater(rt: FlywheelRun
                     name="gateway curl",
                     result=CheckResult.PASS,
                     kind=VerificationKind.REAL,
+                    knowledge_paths=["lessons/2026-01-01-old-api.md"],
                     evidence=["curl 200 OK"],
                 )
             ],
