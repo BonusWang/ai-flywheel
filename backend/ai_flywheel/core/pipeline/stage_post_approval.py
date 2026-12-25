@@ -720,8 +720,10 @@ class PostApprovalStageRunner:
         content_to_write = item.content_preview
         merge_write: dict[str, Any] = {}
         if self.ctx.knowledge.wiki_gate.applicable:
-            # P03 already routed every knowledge document; this re-check only catches a plan
-            # that went stale between P03 and P04 (saved before routing, or edited since).
+            # P03 already routed and normalized every knowledge document; this re-check only
+            # catches a plan that went stale between P03 and P04. The approved snapshot is
+            # the write: no re-normalisation after approval, so the path, record id, dates
+            # and body stay exactly what the approval showed.
             decision = route_knowledge_doc(
                 self.ctx.knowledge,
                 run,
@@ -730,20 +732,7 @@ class PostApprovalStageRunner:
                 None,
                 allow_renumber=False,
             )
-            adapted = (
-                self.ctx.knowledge.wiki_gate.normalize_planned_document(
-                    rel_to_write,
-                    item.title,
-                    item.summary,
-                    content_to_write,
-                    source_sessions=item.source_session_keys,
-                    route=decision,
-                    action=item.action,
-                )
-                if decision.routed
-                else None
-            )
-            if adapted is None:
+            if not decision.routed:
                 already_there = decision.reason_code == "update_no_new_content"
                 state.skipped_docs.append(
                     {
@@ -758,7 +747,6 @@ class PostApprovalStageRunner:
                 )
                 state.write_receipts.append(state.skipped_docs[-1])
                 return
-            rel_to_write, content_to_write = adapted
             if decision.incremental:
                 merge_write = {"merge_increment": True}
         res = self.ctx.knowledge.write_document_verified(
