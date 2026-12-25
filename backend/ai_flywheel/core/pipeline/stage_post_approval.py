@@ -1221,6 +1221,9 @@ class PostApprovalStageRunner:
         t0 = self.ctx.enter_stage(
             run, tracker, "P04_WRITE_VERIFY", simulate_fail_node, "Simulated P04 write verification failure"
         )
+        # The contract approved under may have vanished since P03 (or the approval): fail
+        # closed before any candidate is persisted or any knowledge document is written.
+        self.ctx.knowledge.wiki_gate.check_contract_ready()
         (
             approved_items,
             p02_payload,
