@@ -11,7 +11,7 @@
 - T5 正文保留草稿代码块（含围栏内空行与缩进/行尾空格）与表格、按 H2 语义段完整映射至新版 v5 骨架（`可执行做法` / `避坑红线` / `关键事实与边界` / `证据指针`），不得按固定下标劈断列表、不得截断单行、不得合成「本次会话未记录具体的错误示范」等占位废话；
 - T5b 正文按不超过 20 行（`T5B_MAX_BODY_LINES`）的三段式（`结论` / `适用范围` / `来源`）生成，不带背景或分流尾注；
 - **T5b 超行自动升格为 T5**：当路由声明为 `project-practice-lite` 时，适配器渲染轻记卡正文后 MUST 采用与 `validator.py::validate_document` 完全一致的正文行数口径（去除首尾空行后的有效行数，即 `len(_body_lines(body))`）检查是否超过 `T5B_MAX_BODY_LINES`（20 行）。当渲染正文不超过 20 行时 MUST 保持 `type: project-practice-lite` 不变；当超过 20 行时 MUST 自动升格为 `project-practice-note`（T5 新版 v5，80 行上限），改用 T5 重卡骨架重新渲染正文并将 frontmatter 的 `type` 设为 `project-practice-note`，使文档通过写前门禁并在项目笔记索引中按重卡（T5）完成原子登记；
-- 工作流编排 SHALL 在 P03 对每项 `knowledge_doc` 计划先做路由声明校验，再带着路由结论调用该入口（并在升格时同步页面类型后再执行索引副作用规划与静态 `validate_document` 预检），并在 P04 写入前再次调用。
+- 工作流编排 SHALL 在 P03 对每项 `knowledge_doc` 计划先做路由声明校验，再带着路由结论调用该入口（并在升格时同步页面类型后再执行索引副作用规划与静态 `validate_document` 预检）；P04 仅复核路由与索引范围，MUST NOT 再次调用该入口改写已批准的路径、日期或正文。
 
 #### Scenario: T5 实战卡完整保留代码块与表格且不合成占位废话
 - **WHEN** 规划器提交含多空行代码块、Markdown 表格与语义 H2 小节的实战经验草稿（未写避坑红线）

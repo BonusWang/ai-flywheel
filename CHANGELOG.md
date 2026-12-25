@@ -23,6 +23,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - Added shared `tests/conftest.py` factory fixtures (`repo_root`, `make_runtime`, `make_db`, `register_sample_session`).
 
 ### Changed
+- **Feishu approval-card spec path aligned with plugin isolation** (`openspec/changes/fix-spec-feishu-channel-plugin-path/`, `openspec/specs/approval-card-channels/spec.md`):
+  - Corrected 「通道实现的唯一权威位置」 from `adapters.channels.feishu.*` to `ai_flywheel.plugins.feishu.*` (`backend/ai_flywheel/plugins/feishu/`), with `adapters/channels/` keeping only the vendor-neutral `webhook.py` and legacy `core.feishu_*` / `adapters.channels.feishu.*` / `adapters/lark_cli.py` paths remaining retired.
 - **Experience writes bind candidates as structured payloads** — P03 writes only need the candidate's `experience_id` and a matching `source_session_keys` entry; the engine binds the validated candidate snapshot onto `PlannedWrite.experience` and persists it, while an unproven claim still just drops the tag and keeps the write as an ordinary one.
 - **Explicit composition for `WorkflowOrchestrator` and `DistillQueueService`** (`core/pipeline/`, `core/orchestrator.py`, `core/queue_*.py`, `routes/runs.py`):
   - Replaced untyped mixins on `WorkflowOrchestrator` with explicit typed collaborators (`RunRecoveryRunner`, `PreApprovalStageRunner`, `PostApprovalStageRunner` over `PipelineContext`), decomposed P03 and P04 into focused sub-methods, and moved background run launch/approval orchestration out of `routes/runs.py` into `WorkflowOrchestrator.start_run_async` / `approve_and_resume_async` so `routes/runs.py` stays pure HTTP transport.
@@ -44,6 +46,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - Removed unreferenced private `_foo` symbols from package `__all__` exports in both `adapters/runners/__init__.py` and `plugins/wiki_schema/__init__.py`.
 
 ### Fixed
+- **P04 writes the approved snapshot and normalization rejects unlandable pages** (`backend/ai_flywheel/core/pipeline/stage_post_approval.py`, `backend/ai_flywheel/plugins/wiki_schema/{gate,t5_adapter}.py`, `tests/plugins/test_{wiki_route_declaration,t5b_auto_promote}.py`):
+  - P04 no longer re-calls `normalize_planned_document` after approval: it re-checks the route and index scope, then writes the approved `relative_path` and `content_preview` verbatim, so cross-day approval keeps the approved date, `record_id` and body.
+  - T5b lite rendering keeps draft points in order without promoting H3 subheadings or duplicating an already-stated source, while still auto-promoting a compact rendering over 20 lines to T5 v5; `WikiGate.normalize_planned_document` validates its result before returning and reports an invalid page as unrouted instead of approving it.
 - **Scheduled cron weekday fields follow standard crontab numbering** (`backend/ai_flywheel/core/automation.py`, `flywheel.yaml.example`):
   - `validate_cron()` expands the 5-field day-of-week field — numeric values (`0`/`7` = Sunday, `1` = Monday), names, lists, ranges and steps — into explicit weekday names before constructing the APScheduler `CronTrigger`, so `describe_cron()`, `next_run_at` / `preview_next_run_at`, misfire catch-up checks and actual fires agree on the same weekday instead of firing one weekday late. Weekday-name expressions keep their previous fire times, steps on weekday names now apply, and out-of-range or malformed weekday fields are rejected with HTTP 400 without changing the persisted schedule.
 - **Experience-write binding fails open on the claim, never the batch** (`backend/ai_flywheel/adapters/runners/{experience,clients,contracts,outcomes,prompts}.py`, `core/pipeline/stage_pre_approval.py`):
