@@ -29,6 +29,8 @@
 
 去重守卫用这次扫描回答「这张卡是否已在磁盘上」；项目目录缺失若返回空列表，等于静默关掉去重。改为抛 `WikiGateError`（调用方 `_with_practice_dedup` 只在路由已确认项目目录后调用，因此正常路径不受影响）。函数接受可选 `stats` 字典回填 `root` / `scanned_files` / `scanned_cards`，`RouteContext.list_practice_cards` 签名放宽为 `Callable[..., ...]`，`router.evaluate_route` 把 `practice_scan` 写入路由证据。原有逐字比较 `decision.evidence == {...}` 的测试改为逐键断言并核对 `practice_scan`。选「报错」而不是「返回空 + 警告」是因为零结果不得被读作干净。
 
+合并 main 后 `WikiGate.normalize_planned_document` 增加了规范化后校验（规范化结果仍不合规即返回 `None`）；注册表随之补两条控制：用持续产出不合规页面的映射器证明门禁返回 `None`（必坏样本），用真实映射器与合规草稿证明返回的落点通过校验（干净样本）。探针仅使用临时目录与内存中的映射器替换，并在 `finally` 中恢复原映射器。
+
 ### D6. 共享枚举用标准库脚本导出生成物，不引入新依赖
 
 `scripts/export_frontend_enums.py` 读取 `ai_flywheel.models` 的全部字符串 `Enum`（13 个：`RuleStatus`、`VerificationKind`、`CheckResult`、`OutcomeStatus`、`OutcomeOrigin`、`UserConfirmationStatus`、`NodeStatus`、`RunStatus`、`SessionStatus`、`SignalKind`、`RetroStatus`、`QueueStatus`、`IngressChannel`），渲染成 `as const` 数组 + 派生联合类型写入 `frontend/src/generated/contract-enums.ts`（LF 行尾）；`--check` 与 pytest 重导出比对，漂移即红。`types.ts` 改为引用并重导出生成类型，手抄联合删除。OpenAPI 组件中出现的 8 个枚举必须与导出值逐一相等。备选方案（引入 `openapi-typescript` 之类生成器）被否：新增 dev 依赖且生成整份 schema 超出「只覆盖两侧共存的枚举」范围；备选（只加手写比对测试）仍保留手抄副本，漂移时测试只能发现不能消除。
