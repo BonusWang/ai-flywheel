@@ -44,6 +44,7 @@ from ai_flywheel.adapters.runners.heuristic import DryRunHeuristicRunner
 from ai_flywheel.adapters.runners.outcomes import (
     _plan_from_runner_output,
     _review_from_runner_output,
+    _unbound_experience_records,
     deposit_page_types,
     plan_reply_refused_a_credential,
     reply_carries_secret,
@@ -352,8 +353,12 @@ class _CachedModelRunner(BaseWorkflowRunner):
             plan_kwargs["model"] = model
         candidates = review_findings.get("experience_candidates") or []
         settled = settled_experiences(self.cfg.db_path) if candidates else set()
-        validated = bind_experience_writes(parsed, candidates, settled)
+        validated, unbound = bind_experience_writes(parsed, candidates, settled)
         outcome = _plan_from_runner_output(validated, **plan_kwargs)
+        # A claim that did not hold is on record: the write stayed in the plan as an ordinary one.
+        outcome.diagnostics.unbound_experience_items = _unbound_experience_records(
+            parsed["planned_writes"], unbound
+        )
         _cache_plan_reply(self._persist_cache, cache_file, parsed, outcome)
         return outcome
 

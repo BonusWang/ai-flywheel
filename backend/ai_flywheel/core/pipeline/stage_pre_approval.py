@@ -1098,6 +1098,21 @@ class PreApprovalStageRunner:
                     "candidates": plan_info.deferred_skill_candidates,
                 },
             )
+        if plan_info.unbound_experience_items:
+            self.ctx.db.append_audit_event(
+                entity_type="workflow_run",
+                entity_id=run.run_id,
+                event_type="experience_binding_dropped",
+                actor="p03_plan",
+                summary=(
+                    f"{len(plan_info.unbound_experience_items)} 项写入声称承载经验候选但未完整携带，"
+                    "保留为普通写入，不计为经验写入"
+                ),
+                payload={
+                    "plan_source": plan_info.source,
+                    "items": plan_info.unbound_experience_items,
+                },
+            )
         unrouted_reasons = Counter(doc["reason_code"] for doc in routing_res.unrouted_docs)
         if routing_res.routed_docs:
             self.ctx.db.append_audit_event(
@@ -1178,6 +1193,8 @@ class PreApprovalStageRunner:
             notes.append(f"；其中 {len(incident_docs)} 项为事故卡（敏感写入，待人工审批）")
         if plan_info.deferred_skill_candidates:
             notes.append(f"；{len(plan_info.deferred_skill_candidates)} 个重复流程候选未生成 Skill 计划")
+        if plan_info.unbound_experience_items:
+            notes.append(f"；{len(plan_info.unbound_experience_items)} 项写入未完整携带经验候选，按普通写入处理")
         if gate_res.hand_plan.documents_left_out:
             notes.append(
                 f"；{len(gate_res.hand_plan.documents_left_out)} 篇笔记所属会话已手工沉淀（仅治理提炼），未列入计划"

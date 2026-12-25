@@ -96,6 +96,10 @@ class PlanDiagnostics:
     missing_source_session_keys: int = 0
     relabeled_skill_actions: list[str] = field(default_factory=list)
     deferred_skill_candidates: list[dict[str, Any]] = field(default_factory=list)
+    # Writes that claimed an experience (`experience_id`) the claim of which did not hold. Each
+    # one stayed in the plan as an ordinary write and is not counted as an experience write;
+    # `index` is its position in the planner's reply.
+    unbound_experience_items: list[dict[str, Any]] = field(default_factory=list)
     cache_file: str | None = None
     cache_hit: bool = False
     # What the reply was: its length, whether a format repair ran, why it was not JSON, and
@@ -126,6 +130,7 @@ class PlanDiagnostics:
             "missing_source_session_keys": self.missing_source_session_keys,
             "relabeled_skill_actions": list(self.relabeled_skill_actions),
             "deferred_skill_candidates": [dict(item) for item in self.deferred_skill_candidates],
+            "unbound_experience_items": [dict(item) for item in self.unbound_experience_items],
             "cache_file": self.cache_file,
             "cache_hit": self.cache_hit,
             "output_chars": self.output_chars,

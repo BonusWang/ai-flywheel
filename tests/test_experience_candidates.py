@@ -225,6 +225,10 @@ def test_p03_prompt_uses_actual_candidates_to_guide_dedupe_and_writes():
     assert "deduplicate and guide the writes" in prompt
     assert "never invent acceptance evidence" in prompt
     assert "Candidates still go through" in prompt
+    # The contract states when a write is an experience write, and what an unproven claim means.
+    assert "An experience write is an item that carries one of these candidates whole" in prompt
+    assert "is written without experience_id" in prompt
+    assert 'add "experience_id" (copied verbatim from that entry)' in prompt
 
 
 def test_p03_prompt_without_candidates_is_unchanged_and_has_no_key():

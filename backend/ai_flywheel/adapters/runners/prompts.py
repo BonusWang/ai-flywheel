@@ -762,10 +762,12 @@ def _build_p03_prompt_parts(
         'rule_payload; never describe an unverified success as verified, and never invent acceptance evidence. '
         'A new_requirement or preference candidate is not an execution deviation. Candidates still go through '
         'the existing target_kind items and approval — they open no bypass write path. '
-        'For each experience write, copy experience_id and source_session_keys, and include scope, '
-        'exclusions, positive_examples, negative_examples, recommended_action, verification_method '
-        'and recurrence_condition verbatim in content_preview or rule_payload. For conflicts propose '
-        'a dissent. Skip duplicates and personal preferences.\n'
+        'An experience write is an item that carries one of these candidates whole: it copies that '
+        "entry's experience_id, lists that entry's session_key in source_session_keys, and includes "
+        'its scope, exclusions, positive_examples, negative_examples, recommended_action, '
+        'verification_method and recurrence_condition verbatim in content_preview or rule_payload; '
+        'an item that does not carry all of them is written without experience_id. For conflicts '
+        'propose a dissent. Skip duplicates and personal preferences.\n'
         if experience_candidates
         else ""
     )

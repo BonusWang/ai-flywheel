@@ -303,37 +303,79 @@ def experience_id(item):
     return "exp-" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:20]
 
 
-def bind_experience_writes(parsed, candidates, settled):
-    """Validate references before the existing plan normalizer and approval gate.
+#: The candidate fields an experience write carries verbatim, and the reason codes of an
+#: ``experience_id`` claim that does not hold. They are stable identifiers for the plan
+#: diagnostics and the audit trail, never prose.
+EXPERIENCE_CARRY_FIELDS = (
+    "scope", "exclusions", "positive_examples", "negative_examples",
+    "recommended_action", "verification_method", "recurrence_condition",
+)
+EXPERIENCE_UNKNOWN = "EXPERIENCE_UNKNOWN"
+EXPERIENCE_SOURCE_MISMATCH = "EXPERIENCE_SOURCE_MISMATCH"
+EXPERIENCE_FIELD_MISSING = "EXPERIENCE_FIELD_MISSING"
 
-    Only a write that names an experience candidate is an experience write. An ordinary
-    write of the same batch (an experience card, a rule or a Skill for the same session)
-    passes through untagged: it is not an experience write and is never counted as one.
+
+def missing_experience_fields(candidate: dict[str, Any], write: dict[str, Any]) -> list[str]:
+    """The candidate fields ``write`` does not carry: every value of the field, verbatim.
+
+    A document carries them in its body; a rule in its payload.
+    """
+    if write.get("target_kind") == "flywheel_rule":
+        content = json.dumps(write.get("rule_payload"), ensure_ascii=False)
+    else:
+        content = str(write.get("content_preview") or "")
+    missing: list[str] = []
+    for field in EXPERIENCE_CARRY_FIELDS:
+        values = candidate.get(field)
+        for value in (values if isinstance(values, list) else [values]):
+            if value and str(value) not in content:
+                missing.append(field)
+                break
+    return missing
+
+
+def bind_experience_writes(parsed, candidates, settled):
+    """Check the plan's experience claims before the plan normalizer and approval gate.
+
+    An ``experience_id`` on a write is a claim that the write carries one experience candidate
+    of this review whole, and is to be counted as that experience's write. The claim holds only
+    when the id names a candidate of this review, the candidate's session is among the write's
+    source sessions, and the write carries the candidate's scope, exclusions, examples,
+    recommended action, verification method and recurrence condition verbatim. A write that
+    names no candidate is an ordinary write and is never counted as an experience write.
+
+    A claim that does not hold is dropped, not the batch: the write stays in the plan as an
+    ordinary write, under the same approval and write gates as any other item, and is not
+    counted. Each dropped claim is returned in ``unbound`` as ``(index, reasons)`` with the
+    write's position in the planner's reply, so the drop is on record.
+
+    An experience an earlier approved batch already wrote is not written twice: a valid claim
+    on it is left out of the plan.
+
+    Returns ``(parsed, unbound)``.
     """
     if not isinstance(parsed, dict) or not isinstance(parsed.get("planned_writes"), list):
-        return parsed
+        return parsed, []
     offered = {experience_id(item): item for item in candidates}
     seen = set(settled)
     writes = []
-    for write in parsed["planned_writes"]:
+    unbound: list[tuple[int, list[str]]] = []
+    for index, write in enumerate(parsed["planned_writes"]):
         if not isinstance(write, dict) or not write.get("experience_id"):
             writes.append(write)
             continue
         ref = str(write["experience_id"])
         candidate = offered.get(ref)
-        if not candidate or candidate["session_key"] not in (write.get("source_session_keys") or []):
-            raise ValueError("Unknown or misbound experience in write plan")
-        if ref in seen:
+        if candidate is None or candidate["session_key"] not in (write.get("source_session_keys") or []):
+            reasons = [EXPERIENCE_UNKNOWN if candidate is None else EXPERIENCE_SOURCE_MISMATCH]
+        elif ref in seen:
+            continue
+        else:
+            reasons = [f"{EXPERIENCE_FIELD_MISSING}: {field}" for field in missing_experience_fields(candidate, write)]
+        if reasons:
+            unbound.append((index, reasons))
+            writes.append({key: value for key, value in write.items() if key != "experience_id"})
             continue
         seen.add(ref)
-        content = str(write.get("content_preview") or "")
-        if write.get("target_kind") == "flywheel_rule":
-            content = json.dumps(write.get("rule_payload"), ensure_ascii=False)
-        fields = ("scope", "exclusions", "positive_examples", "negative_examples",
-                  "recommended_action", "verification_method", "recurrence_condition")
-        for field in fields:
-            values = candidate[field]
-            if not all(v in content for v in (values if isinstance(values, list) else [values])):
-                raise ValueError(f"Experience write omitted {field}")
         writes.append(write)
-    return {**parsed, "planned_writes": writes}
+    return {**parsed, "planned_writes": writes}, unbound

@@ -43,6 +43,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - Removed unreferenced private `_foo` symbols from package `__all__` exports in both `adapters/runners/__init__.py` and `plugins/wiki_schema/__init__.py`.
 
 ### Fixed
+- **Experience-write binding fails open on the claim, never the batch** (`backend/ai_flywheel/adapters/runners/{experience,clients,contracts,outcomes,prompts}.py`, `core/pipeline/stage_pre_approval.py`):
+  - P03 counts a write as an experience write only when its `experience_id` names a candidate of this review, the candidate's session is among the write's sources, and the write carries the candidate's scope, exclusions, examples, recommended action, verification method and recurrence condition verbatim (a rule in its payload). Ordinary writes for a reviewed session — its experience card, a rule or a Skill — pass untagged and are never counted.
+  - A claim that does not hold is dropped instead of failing the node: the write stays in the plan as an ordinary write under the same approval and write gates, and the drop is recorded in `plan_diagnostics.unbound_experience_items`, the P03 node summary and an `experience_binding_dropped` audit event.
+  - The P03 prompt states when a write carries `experience_id` and what an unproven claim means.
 - **Static audit defects, enum drift & truthful P06 check label** (`backend/ai_flywheel/`, `frontend/src/`, `flywheel.yaml.example`):
   - Fixed static defects across core activation, queue lifecycle, storage locks/repositories, Feishu listener/channel, CLI `hook-forward` help flags, and `t5_adapter`, and aligned `flywheel.yaml.example` with every `FlywheelConfig` leaf key.
   - Closed frontend/backend enum drift for `OutcomeStatus` (`unverified`), `CheckResult`, `VerificationKind`, and `antigravity` client labels, and replaced the misleading `"个人站投影刷新"` label in `P06_REPORT` with `"批次报告摘要"`.

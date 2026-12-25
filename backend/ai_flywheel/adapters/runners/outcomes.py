@@ -134,6 +134,29 @@ def _masked_brief(raw_item: Any) -> dict[str, Any]:
     }
 
 
+def _unbound_experience_records(
+    reply_items: list[Any], unbound: list[tuple[int, list[str]]]
+) -> list[dict[str, Any]]:
+    """The plan records of the experience claims that did not hold.
+
+    One record per dropped claim: the item's position in the planner's reply, its masked
+    brief, the id it claimed and the reason codes. The item itself is still in the plan.
+    """
+    records: list[dict[str, Any]] = []
+    for index, reasons in unbound:
+        item = reply_items[index] if 0 <= index < len(reply_items) else None
+        claimed = item.get("experience_id") if isinstance(item, dict) else ""
+        records.append(
+            {
+                "index": index,
+                **_masked_brief(item),
+                "experience_id": mask_credential_shapes(str(claimed or ""))[:64],
+                "reasons": list(reasons),
+            }
+        )
+    return records
+
+
 def _apply_reply_trace(diagnostics: PlanDiagnostics, reply_trace: dict[str, Any] | None) -> None:
     """Copy what the reply was (its length, the repair, the call cost) into the plan diagnostics."""
     if not reply_trace:
