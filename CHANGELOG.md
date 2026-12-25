@@ -23,6 +23,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - Added shared `tests/conftest.py` factory fixtures (`repo_root`, `make_runtime`, `make_db`, `register_sample_session`).
 
 ### Changed
+- **Experience writes bind candidates as structured payloads** — P03 writes only need the candidate's `experience_id` and a matching `source_session_keys` entry; the engine binds the validated candidate snapshot onto `PlannedWrite.experience` and persists it, while an unproven claim still just drops the tag and keeps the write as an ordinary one.
 - **Explicit composition for `WorkflowOrchestrator` and `DistillQueueService`** (`core/pipeline/`, `core/orchestrator.py`, `core/queue_*.py`, `routes/runs.py`):
   - Replaced untyped mixins on `WorkflowOrchestrator` with explicit typed collaborators (`RunRecoveryRunner`, `PreApprovalStageRunner`, `PostApprovalStageRunner` over `PipelineContext`), decomposed P03 and P04 into focused sub-methods, and moved background run launch/approval orchestration out of `routes/runs.py` into `WorkflowOrchestrator.start_run_async` / `approve_and_resume_async` so `routes/runs.py` stays pure HTTP transport.
   - Replaced five mixins on `DistillQueueService` with typed collaborators (`HandDistilledPolicy`, `ExplicitIngressHandler`, `ArchiveIngressHandler`, `QueueLifecycleHandler`, `QueueReconciler` over `QueueContext` in `core/queue_compaction.py`).

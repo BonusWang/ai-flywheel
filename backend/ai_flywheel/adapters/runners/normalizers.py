@@ -451,6 +451,9 @@ def _normalize_planned_write(
     contradicts the state of its target directory is dropped (`update` on a missing target) or relabeled
     (`create` on an existing one), so the action shown for approval is the action the writer performs.
     """
+    if "experience" in raw_item and not isinstance(raw_item.get("experience"), dict):
+        # A malformed engine-bound snapshot counts as absent, never as an uncaught validation error.
+        raw_item = {**raw_item, "experience": None}
     pw = PlannedWrite.model_validate(raw_item)
 
     # Privacy gate before anything durable happens: <private> spans are redacted and a
@@ -477,6 +480,10 @@ def _normalize_planned_write(
         if pw.skill_route is not None:
             pw.skill_route = _sanitize_and_check_value(
                 pw.skill_route, context=f"p03:{pw.target_kind}:skill_route"
+            )
+        if pw.experience is not None:
+            pw.experience = _sanitize_and_check_value(
+                pw.experience, context=f"p03:{pw.target_kind}:experience"
             )
         if pw.source_session_keys:
             pw.source_session_keys = [

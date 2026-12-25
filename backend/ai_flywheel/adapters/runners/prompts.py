@@ -757,17 +757,19 @@ def _build_p03_prompt_parts(
         'EXPERIENCE CANDIDATES: "experience_candidates" in the input holds the validated candidates P02 '
         'extracted from this review (a success without acceptance evidence was already refused). Use these '
         'actual candidates to deduplicate and guide the writes: do not plan a write that repeats an existing '
-        'rule, Skill or another candidate with the same root_cause_key and overlapping scope; carry the '
-        'candidate scope, exclusions, recommended_action and verification_method into the written content or '
-        'rule_payload; never describe an unverified success as verified, and never invent acceptance evidence. '
+        'rule, Skill or another candidate with the same root_cause_key and overlapping scope; let the '
+        'candidate scope, exclusions, recommended_action and verification_method inform the written content '
+        'or rule_payload in the target page, rule or Skill format; never describe an unverified success as '
+        'verified, and never invent acceptance evidence. '
         'A new_requirement or preference candidate is not an execution deviation. Candidates still go through '
         'the existing target_kind items and approval — they open no bypass write path. '
-        'An experience write is an item that carries one of these candidates whole: it copies that '
-        "entry's experience_id, lists that entry's session_key in source_session_keys, and includes "
-        'its scope, exclusions, positive_examples, negative_examples, recommended_action, '
-        'verification_method and recurrence_condition verbatim in content_preview or rule_payload; '
-        'an item that does not carry all of them is written without experience_id. For conflicts '
-        'propose a dissent. Skip duplicates and personal preferences.\n'
+        'An experience write is an item that carries one of these candidates: it copies that entry\'s '
+        "experience_id and lists that entry's session_key in source_session_keys; the engine binds the "
+        "candidate's structured fields to that item itself, so do NOT copy the seven candidate fields "
+        '(scope, exclusions, positive_examples, negative_examples, recommended_action, verification_method, '
+        'recurrence_condition) verbatim into content_preview or rule_payload to carry the experience — write '
+        'the body in the target page, rule or Skill format. An ordinary write omits experience_id. For '
+        'conflicts propose a dissent. Skip duplicates and personal preferences.\n'
         if experience_candidates
         else ""
     )
@@ -853,7 +855,9 @@ def _build_p03_prompt_parts(
         "findings / repeated_workflows / eligible_promotions; empty only if the write comes from none of them), "
         "plus the kind-specific keys listed below. Only a write that carries an entry of "
         '"experience_candidates" is an experience write: add "experience_id" (copied verbatim from that entry) and '
-        "list that entry's session_key in source_session_keys; an ordinary write of the batch omits experience_id. "
+        "list that entry's session_key in source_session_keys; the engine binds that candidate's structured fields "
+        "to the item itself, so write content_preview or rule_payload in the target's own format without copying "
+        "the seven candidate fields; an ordinary write of the batch omits experience_id. "
         'If nothing is worth writing, return {"planned_writes": []}.\n'
         f"{routing_paragraph}"
         f"{deposit_paragraph}"
