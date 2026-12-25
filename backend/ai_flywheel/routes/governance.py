@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
@@ -22,39 +22,44 @@ from ai_flywheel.models import (
     RetroStatus,
     RuleStatus,
 )
+from ai_flywheel.routes.query_guard import reject_unknown_query_params
 from ai_flywheel.runtime import FlywheelRuntime
 
 
-class RuleTransitionBody(BaseModel):
+class _PortalBody(BaseModel):
+    """A portal-only request body: an unknown key is a 422, never silently dropped."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class RuleTransitionBody(_PortalBody):
     status: RuleStatus
     note: str = ""
 
 
-class RuleNoteBody(BaseModel):
+class RuleNoteBody(_PortalBody):
     note: str = ""
 
 
-class PolicyYamlBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class PolicyYamlBody(_PortalBody):
     raw_yaml: str
 
 
-class RetroBulkStatusBody(BaseModel):
+class RetroBulkStatusBody(_PortalBody):
     retro_ids: list[str]
     status: RetroStatus
 
 
-class RetroPromoteBody(BaseModel):
+class RetroPromoteBody(_PortalBody):
     retro_ids: list[str]
     severity_grade: str | None = None
 
 
-class ObservationBulkArchiveBody(BaseModel):
+class ObservationBulkArchiveBody(_PortalBody):
     obs_ids: list[str]
 
 
-class DissentCreateBody(BaseModel):
+class DissentCreateBody(_PortalBody):
     target_type: str = "rule"
     target_id: str
     counter_claim: str
@@ -62,16 +67,16 @@ class DissentCreateBody(BaseModel):
     evidence_pointer: str = ""
 
 
-class DissentStatusBody(BaseModel):
+class DissentStatusBody(_PortalBody):
     status: str
 
 
-class DissentBulkStatusBody(BaseModel):
+class DissentBulkStatusBody(_PortalBody):
     dissent_ids: list[str]
     status: str
 
 
-class KnowledgeFreshnessBody(BaseModel):
+class KnowledgeFreshnessBody(_PortalBody):
     doc_path: str
     action: str
     freshness_tier: str | None = None
@@ -88,7 +93,7 @@ def _raise_http(exc: Exception, *, validation_status: int = 422) -> None:
 
 
 def build_governance_router(rt: FlywheelRuntime) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(dependencies=[Depends(reject_unknown_query_params)])
 
     # ---- Policies (Decoupled from Knowledge Base; pure-file 3-tier YAML) ----
     @router.get("/api/site/policies")

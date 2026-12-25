@@ -413,11 +413,16 @@ class FlywheelRuntime:
         for the settings that are only read at startup.
         """
         current = self.cfg.model_dump(mode="json")
-        scoped = {
-            section: values
-            for section, values in patch.items()
-            if isinstance(values, dict) and isinstance(current.get(section), dict)
-        }
+        unknown = sorted(section for section in patch if section not in current)
+        if unknown:
+            raise ValueError(f"Unknown config section(s): {', '.join(unknown)}")
+        not_sections = sorted(section for section in patch if not isinstance(current.get(section), dict))
+        if not_sections:
+            raise ValueError(f"Config section(s) cannot be patched as a mapping: {', '.join(not_sections)}")
+        non_mapping = sorted(section for section, values in patch.items() if not isinstance(values, dict))
+        if non_mapping:
+            raise ValueError(f"Config section patch must be a mapping: {', '.join(non_mapping)}")
+        scoped = {section: values for section, values in patch.items() if values}
         merged = deep_merge(current, self._without_redacted_secrets(scoped))
         updated = FlywheelConfig.model_validate(merged)
         if "workflow" in scoped and "daily_cron" in scoped["workflow"]:

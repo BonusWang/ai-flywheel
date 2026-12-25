@@ -4,18 +4,25 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict
 
 from ai_flywheel.core.dream import preview_dream_consolidation, run_dream_consolidation
+from ai_flywheel.routes.query_guard import reject_unknown_query_params
 from ai_flywheel.runtime import FlywheelRuntime
 
 
-class FeishuCheckBody(BaseModel):
+class _PortalBody(BaseModel):
+    """A portal-only request body: an unknown key is a 422, never silently dropped."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class FeishuCheckBody(_PortalBody):
     wait_seconds: float = 120.0
 
 
-class AutomationScheduleBody(BaseModel):
+class AutomationScheduleBody(_PortalBody):
     schedule_enabled: bool | None = None
     daily_cron: str | None = None
     friday_weekly_enabled: bool | None = None
@@ -26,12 +33,12 @@ class AutomationScheduleBody(BaseModel):
     split_routine_and_sensitive: bool | None = None
 
 
-class DreamRunBody(BaseModel):
+class DreamRunBody(_PortalBody):
     dry_run: bool = False
 
 
 def build_automations_router(rt: FlywheelRuntime) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(dependencies=[Depends(reject_unknown_query_params)])
 
     # ---- Automation Scheduler & Daemons ----
     @router.get("/api/site/automations")

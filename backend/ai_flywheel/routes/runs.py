@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict
 
 from ai_flywheel.core.orchestrator import (
     ApprovalLockBusy,
@@ -12,36 +12,43 @@ from ai_flywheel.core.orchestrator import (
     WorkflowLockError,
 )
 from ai_flywheel.models import DistillQueueItem, RegisterSessionRequest
+from ai_flywheel.routes.query_guard import reject_unknown_query_params
 from ai_flywheel.runtime import FlywheelRuntime
 
 
-class RunTriggerBody(BaseModel):
+class _PortalBody(BaseModel):
+    """A portal-only request body: an unknown key is a 422, never silently dropped."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class RunTriggerBody(_PortalBody):
     phase: str = "daily"
     session_keys: list[str] | None = None
     queue_ids: list[str] | None = None
     auto_approve: bool | None = None
 
 
-class ApprovalBody(BaseModel):
+class ApprovalBody(_PortalBody):
     approved_indices: list[int] | None = None
 
 
-class RejectBody(BaseModel):
+class RejectBody(_PortalBody):
     reason: str = "用户在可视化画布中取消放行"
 
 
-class QueueActionBody(BaseModel):
+class QueueActionBody(_PortalBody):
     action: str
     reason: str = ""
 
 
-class QueueBulkActionBody(BaseModel):
+class QueueBulkActionBody(_PortalBody):
     queue_ids: list[str]
     action: str
     reason: str = ""
 
 
-class QueueReTriageBody(BaseModel):
+class QueueReTriageBody(_PortalBody):
     dry_run: bool = True
 
 
@@ -72,7 +79,7 @@ def _queue_item_matches(item: DistillQueueItem, needle: str) -> bool:
 
 
 def build_runs_router(rt: FlywheelRuntime) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(dependencies=[Depends(reject_unknown_query_params)])
 
     def _queue_summary() -> dict[str, Any]:
         return rt.db.summarize_queue(
