@@ -94,8 +94,10 @@
 - 草稿在其目标路径上已通过写前校验时 MUST 以路径为准：页面类型属于可路由页面类型、且路由结论的项目与路径所示项目一致时原样返回，否则 MUST 返回"无法归属"；
 - 其余情况 MUST 先按"知识文档路由声明校验"得出路由结论再落点：页面类型与项目取自结论；结论为不写入时 MUST 返回"无法归属"，不得选择任何项目；
 - T5 正文保留草稿代码块（含围栏内空行与缩进/行尾空格）与表格、按 H2 语义段完整映射至新版 v5 骨架（`可执行做法` / `避坑红线` / `关键事实与边界` / `证据指针`），不得按固定下标劈断列表、不得截断单行、不得合成「本次会话未记录具体的错误示范」等占位废话；
-- T5b 正文按不超过 20 行的三段式（`结论` / `适用范围` / `来源`）生成，不带背景或分流尾注；
-- 工作流编排 SHALL 在 P03 对每项 `knowledge_doc` 计划先做路由声明校验，再带着路由结论调用该入口，并在 P04 写入前再次调用。
+- T5b 正文按不超过 20 行的三段式（`结论` / `适用范围` / `来源`）生成，不带背景或分流尾注；原稿小标题下的要点全部保留且顺序不变，但 MUST NOT 把原稿 H3 小标题提升为额外标题行，草稿已经写出的来源 MUST NOT 重复追加；
+- T5b 超 20 行自动升格：当路由声明为 `project-practice-lite` 时，适配器 MUST 按与 `validator.validate_document` 一致的正文字数口径（`validator._body_lines`，去除首尾空行后的有效行数）统计渲染结果；不超过 `T5B_MAX_BODY_LINES`（20 行）时 MUST 保持 `type: project-practice-lite`；超过时 MUST 自动升格为 `project-practice-note`（T5 新版 v5），改用 T5 v5 骨架重新渲染并将 frontmatter `type` 设为 `project-practice-note`；
+- 该入口 MUST 在返回前对规范化结果执行写前校验；仍不合规时 MUST 返回"无法归属"，不得把不合规正文交给 P03 写入批准快照；
+- 工作流编排 SHALL 在 P03 对每项 `knowledge_doc` 计划先做路由声明校验，再带着路由结论调用该入口（升格时同步页面类型后再执行索引副作用规划与只读静态预检）；P04 仅复核路由与索引范围，MUST NOT 再次调用该入口改写已批准的路径、日期或正文。
 
 #### Scenario: T5 实战卡完整保留代码块与表格且不合成占位废话
 - **WHEN** 规划器提交含多空行代码块、Markdown 表格与语义 H2 小节的实战经验草稿（未写避坑红线）
@@ -104,6 +106,14 @@
 #### Scenario: 单点事实与命令可路由为 T5b 轻记卡
 - **WHEN** 规划器声明写入 `project-practice-lite` 页面类型
 - **THEN** 路由器与适配器生成不超过 20 行的三段式轻记卡（结论 / 适用范围 / 来源），并通过写前契约校验
+
+#### Scenario: 规范化结果仍不合规时拒绝返回
+- **WHEN** 草稿规范化后仍不能通过写前校验（含 T5b 自动升格后的 v5 正文仍超限或结构不合规）
+- **THEN** 该入口返回"无法归属"，P03 把该计划项记入未路由清单，不进入审批计划
+
+#### Scenario: 超过 20 行的 T5b 草稿在归一化阶段自动升格为 T5 重卡
+- **WHEN** 规划器声明写入 `project-practice-lite` 页面类型，且按紧凑化后的 T5b 正文仍超过 20 行
+- **THEN** `normalize_planned_document` 自动将其升格为 `type: project-practice-note` 并按 T5 新版 v5 骨架重新渲染正文，结果通过写前校验
 
 ### Requirement: 写入后的索引同步与时效登记
 每次写入结束后（含回滚后）系统 SHALL 重建知识全文索引：挂载 Schema 时只索引 `formal_active` 范围声明的分区，并排除归档 / 退役 / 占位等状态、重定向页、`raw` / `archive-*` 路径与私密凭据页。写入成功时 MUST 按文档 frontmatter 登记时效：`freshness_tier` 默认 `evolving`（非法取值按 `evolving`），`valid_until` 缺省时按档位对应天数推算（30 / 90 / 180 天）。
@@ -118,7 +128,8 @@
 - 草稿按 H2 语义段完整映射至新版 v5 骨架（`可执行做法` / `避坑红线` / `关键事实与边界` / `证据指针`，并兼容映射旧版草稿小节名）；
 - 草稿中的围栏代码块（遵循 CommonMark 同字符同长度闭合规则，保留围栏内连续空行、缩进与行尾空格）与 Markdown 表格 MUST 整块保留，不得剥离、不得按固定下标劈断列表、不得截断单行；
 - 某小节没有真实内容时不合成「本次会话未记录具体的错误示范」或「后续在同类真实任务中复测验证」类机器占位套话；其中 `避坑红线` 无内容时可整节省略（写前校验同步放行）；
-- `description` 与顶部「一句话结论」MUST 取草稿有信息量的陈述，不回显通用会话编号占位摘要。
+- `description` 与顶部「一句话结论」MUST 取草稿有信息量的陈述，不回显通用会话编号占位摘要；
+- T5b 轻记卡规范化 MUST 产出不超过 20 行的三段式正文：原稿小标题下的要点全部保留、顺序不变，但 MUST NOT 把原稿 H3 小标题提升为额外标题行；对已经合规的 T5b 卡片再次规范化 MUST 逐字节幂等；T5 与 T5b 卡片均 MUST NOT 重复追加草稿已经写出的来源行。
 
 #### Scenario: 四反引号代码块内嵌三反引号与标题不被错误切段
 - **WHEN** 实战草稿在四反引号围栏内包含三反引号示例、`## 标题`、连续空行与行尾空格
@@ -127,6 +138,14 @@
 #### Scenario: 无避坑红线草稿省略该节并通过写前校验
 - **WHEN** 草稿未记录避坑红线/异常小节
 - **THEN** 归一化页面不含空心占位句子，且写前 Schema 校验对省略 `避坑红线` 的 v5 骨架予以通过
+
+#### Scenario: 带 H3 小标题的 T5b 原稿规范化后合规且幂等
+- **WHEN** 一份 11 行、带两个 H3 小标题的 `project-practice-lite` 原稿被规范化
+- **THEN** 规范化后的正文通过写前校验、行数不超过 20，只少两行小标题，结论句与要点按原顺序都在，且再次规范化返回相同字节
+
+#### Scenario: T5b 来源只保留一次
+- **WHEN** 原稿的 `来源` 段已经写了来源
+- **THEN** 规范化后的 `来源` 段不重复追加同一来源
 
 ### Requirement: 路由候选集发现
 当门禁适用时，系统 SHALL 每次运行从挂载 Wiki 动态发现知识文档的路由候选集，不硬编码任何项目名：
@@ -350,28 +369,38 @@ D2 写后钩子的 `--write-set` MUST 同时包含主卡与项目索引。成功
 - **THEN** 路由校验通过并返回 `incremental=True`，路由阶段不修改磁盘文件
 
 ### Requirement: 敏感项目配置页强制审批与凭据零落盘护栏
-当 `knowledge_doc` 计划项的目标页面类型为 `project-config` 或目标路径命中敏感配置分区（或原文件 frontmatter 含 `sensitivity: private_sensitive`）时，`models.is_sensitive_write()` MUST 返回真，使其在审批门、Web 控制台与外部审批卡片上统一触发人工审批，不得在 `smart` 模式下自动静默落盘。
+当 `knowledge_doc` 计划项的目标页面类型为 `project-config` 或目标路径命中敏感配置分区时，系统默认（`workflow.smart_auto_approve_project_config = False`）MUST 使 `models.is_sensitive_write()` 返回真，在审批门、Web 控制台与外部审批卡片上统一触发人工审批，不得在 `smart` 模式下自动静默落盘。
+
+仅当维护者显式开启 `workflow.smart_auto_approve_project_config = True` 且写入动作为非破坏性动作时，非私密 `project-config` 页面可在 `smart` 模式下豁免人工审批；但**私密与凭据硬护栏永不可豁免**：只要草稿 frontmatter 或目标路径磁盘既有文件 frontmatter 声明 `sensitivity: private_sensitive` 或 `contains_credentials: true`（`declares_private_page` 为真），`models.is_sensitive_write()` 与 P03 规范化 MUST 始终判定为敏感并强制人工审批。
 
 该类写入项在计划阶段与落盘阶段 MUST 继续经过 `SECRET_PATTERNS` 密钥检测：命中密码、Token 或私钥明文形态时 MUST 丢弃或阻断（`SECRET_LEAK_BLOCKED`），绝不落盘。
 
-#### Scenario: 项目配置增量更新强制进入人工审批
-- **WHEN** P03 规划对项目 alpha 的 `项目配置/database.md` 执行 `action="update"` 以补充逻辑库实例映射与连库注意事项（不含密码明文）
+#### Scenario: 默认配置下项目配置增量更新强制进入人工审批
+- **WHEN** `smart_auto_approve_project_config` 保持默认 `False`，P03 规划对项目 alpha 的 `项目配置/database.md` 执行 `action="update"` 以补充逻辑库实例映射与连库注意事项（不含密码明文）
 - **THEN** `is_sensitive_write()` 返回真，该计划项停在待审批状态等待维护者确认，不静默落盘
+
+#### Scenario: 开启非涉密配置页放行后私密配置页仍强制人工审批
+- **WHEN** `smart_auto_approve_project_config = True`，目标 `项目配置/database.md` 的草稿或磁盘既有文件声明了 `sensitivity: private_sensitive` 或 `contains_credentials: true`
+- **THEN** 该计划项 MUST 保持 `requires_approval = True` 并触发人工审批，不得静默落盘
 
 #### Scenario: 配置更新包含密码明文时被密钥门禁阻断
 - **WHEN** 对项目配置页的更新内容包含未脱敏密码或密钥形态
 - **THEN** 系统在写入前以 `SECRET_LEAK_BLOCKED` 丢弃或阻断该项，目标配置页字节不变
 
 ### Requirement: Schema 治理 Wiki 的受控事故台账（incident）路由与强制敏感审批
-当挂载 Wiki 的 `.wiki-schema.md` 声明了 `incident` 页面类型（且 `knowledge_sink.allowed_write_prefixes` 明确包含对应事故目录前缀）时，系统 SHALL 支持在 P03–P04 链路中受控起草与写入协作事故卡，并强制经过人工审批门：
+当挂载 Wiki 的 `.wiki-schema.md` 声明了 `incident` 页面类型（且 `knowledge_sink.allowed_write_prefixes` 明确包含对应事故目录前缀）时，系统 SHALL 支持在 P03–P04 链路中受控起草与写入协作事故卡，并默认强制经过人工审批门：
 - `discover_routing_candidates` MUST 识别 `.wiki-schema.md` 中声明的 `incident` 页面类型及其允许分区路径，仅当 `allowed_write_prefixes` 放行该分区前缀时将其加入可路由候选；
 - `evaluate_route` 校验 `wiki_route.page_type == "incident"` 时，MUST 校验目标路径位于声明的事故分区内、符合日期/编号文件名模式并通过写前门禁与密钥拦截；
-- `models.is_sensitive_write()` 与飞书审批卡片 `is_sensitive()` MUST 将所有 `incident` 页面类型的写入项统一判定为**敏感写入（强制挂起等待人工审批）**，即使在 `approval_mode = "smart"` 且单批只有 1 项写入时也不得自动放行。
+- 在默认配置（`workflow.smart_auto_approve_incidents = False`）下，`models.is_sensitive_write()` 与飞书审批卡片 `is_sensitive()` MUST 将所有 `incident` 页面类型的写入项统一判定为**敏感写入（强制挂起等待人工审批）**，即使在 `approval_mode = "smart"` 且单批只有 1 项写入时也不得自动放行；仅当显式开启 `workflow.smart_auto_approve_incidents = True` 且写入为非破坏性、非私密项时，才允许在 `smart` / `auto` 模式下自动放行，且所有通道判定 MUST 与 `models.is_sensitive_write()` 保持一致。
 
-#### Scenario: 允许前缀包含事故目录时 incident 路由通过并强制触发人工审批
-- **WHEN** 挂载 Wiki 的 `.wiki-schema.md` 声明了 `incident` 类型、`allowed_write_prefixes` 包含对应事故分区前缀，P03 返回一条合规的 `incident` `knowledge_doc` 计划项且当前为 `approval_mode = "smart"`
+#### Scenario: 默认配置且允许前缀包含事故目录时 incident 路由通过并强制触发人工审批
+- **WHEN** `smart_auto_approve_incidents` 保持默认 `False`，挂载 Wiki 的 `.wiki-schema.md` 声明了 `incident` 类型、`allowed_write_prefixes` 包含对应事故分区前缀，P03 返回一条合规的 `incident` `knowledge_doc` 计划项且当前为 `approval_mode = "smart"`
 - **THEN** 路由校验必须通过且 `is_sensitive_write()` 必须返回 `True`
 - **AND** 流水线必须在 P03 之后挂起为 `AWAITING_APPROVAL` 等待维护者审批
+
+#### Scenario: 开启事故卡自动放行后非私密事故卡可免挂起落盘
+- **WHEN** `smart_auto_approve_incidents = True` 且 `approval_mode = "smart"`，P03 返回一条合规、非破坏性、非私密的 `incident` 计划项
+- **THEN** 该事故卡可自动放行并经 P04 与根索引原子登记落盘；若草稿声明私密/凭据或为破坏性动作，仍 MUST 强制人工审批
 
 #### Scenario: allowed_write_prefixes 未开放事故前缀时拒绝路由
 - **WHEN** 挂载 Wiki 声明了 `incident` 类型，但 `allowed_write_prefixes` 未包含事故目录前缀

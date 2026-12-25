@@ -363,11 +363,11 @@ Webhook 载荷中的全部字符串（摘要、标题、原因、写入项标题
 - **THEN** 契约检查不通过，该对象不会被装配为审批通道
 
 ### Requirement: 通道实现的唯一权威位置
-具体通道实现（卡片渲染、通道协调、点击监听、链路自检）MUST 唯一位于适配器层（`adapters.channels.feishu.*`），MUST NOT 位于领域引擎层。历史 `core.feishu_card`、`core.feishu_channel`、`core.feishu_check`、`core.feishu_listen` 兼容壳已按 PD-001 / ADR-009 删除，任何代码与测试 MUST NOT 再引用旧路径。
+具体飞书通道实现（卡片渲染、通道协调、点击监听、链路自检、lark-cli 封装）MUST 唯一位于物理隔离的插件层 `backend/ai_flywheel/plugins/feishu/`（模块路径 `ai_flywheel.plugins.feishu.*`：`card` / `channel` / `check` / `listen` / `lark_cli`），MUST NOT 位于领域引擎层（`core/`）或适配器层（`adapters/`）。`adapters/channels/` 仅保留厂商中立的 Webhook 通道（`webhook.py`）；审批通道契约仍位于 `core/approval_channel.py`，编排器与运行时 MUST 只依赖该契约。历史 `core.feishu_card`、`core.feishu_channel`、`core.feishu_check`、`core.feishu_listen` 兼容壳（按 PD-001 / ADR-009 删除）以及已迁入插件的旧路径 `adapters.channels.feishu.*`、`adapters/lark_cli.py` 均已删除，任何代码与测试 MUST NOT 再引用这些旧路径。
 
-#### Scenario: 实现只在适配器层且旧路径已清理
+#### Scenario: 实现只在插件层且旧路径已清理
 - **WHEN** 维护者或测试按规范查找或导入飞书通道实现
-- **THEN** 卡片、通道、监听与自检仅存在于 `adapters.channels.feishu.*`，`core/feishu_*.py` 历史兼容壳不再存在且架构不变量测试阻止其回流
+- **THEN** 卡片、通道、监听、自检与 lark-cli 封装仅存在于 `ai_flywheel.plugins.feishu.*`，`core/feishu_*.py`、`adapters/channels/feishu/` 与 `adapters/lark_cli.py` 旧路径均不存在且架构不变量测试阻止其回流
 
 ### Requirement: 门户 API 契约不变
 将门户 API 拆分为按业务域组织的路由模块后，全部既有 URL、HTTP 方法、状态码与响应结构 MUST 保持不变；应用 MUST 继续在 `/mcp` 挂载 MCP Streamable HTTP，并 MUST 在未命中 API 时回落到 SPA。

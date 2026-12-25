@@ -1,6 +1,6 @@
 ---
 name: verify-ai-flywheel
-description: Scripted end-to-end verification skill for AI Flywheel (Web 5+1 console, REST control plane, MCP HTTP/stdio, CLI). Use whenever proving a feature, bug fix, or refactor works against a real running isolated instance with captured evidence.
+description: Scripted end-to-end verification skill for AI Flywheel (Web 4-space console, REST control plane, MCP HTTP/stdio, CLI). Use whenever proving a feature, bug fix, or refactor works against a real running isolated instance with captured evidence.
 ---
 
 # Verify AI Flywheel
@@ -59,7 +59,7 @@ Read [features/README.md](./features/README.md) first, then pick the matching fe
 .venv\Scripts\python.exe .cursor/skills/verify-ai-flywheel/scripts/verify_harness.py drive --state .tmp-verify-proof/demo-01/instance.json --feature all
 ```
 
-For visual/DOM checks on the built 5+1 console, point your browser tool at the `url` recorded in `instance.json` and use stable URL routes (`/`, `/runs`, `/automations`, `/rules`, `/settings`, `/about`) and visible tab/button labels documented in each feature file. Never click mutating controls on `127.0.0.1:8765`.
+For visual/DOM checks on the built 4-space console, point your browser tool at the `url` recorded in `instance.json` and use stable URL routes (`/`, `/runs`, `/rules`, `/settings`; legacy `/automations` and `/about` redirect client-side to `/settings?tab=schedule` and `/`) and visible tab/button labels documented in each feature file. Never click mutating controls on `127.0.0.1:8765`.
 
 ## Evidence
 
