@@ -9,5 +9,6 @@
 - [x] 7. 契约枚举单一事实来源：导出脚本、生成物 `frontend/src/generated/contract-enums.ts`、`types.ts` 引用生成物、漂移与 OpenAPI 对齐测试（`tests/test_contract_ssot.py`）【test】
 - [x] 8. 门户 19 个请求体模型（22 个端点绑定）`extra="forbid"`（OpenAPI `additionalProperties: false`）与 `/api/site/*` 未知查询参数 422（`routes/query_guard.py`）【test】
 - [x] 9. `update_runtime_config` 拒绝未知顶层配置段与非映射段（HTTP 400）【test】
-- [ ] 10. 全量门禁 `scripts/verify_repo.py --frontend` 与 `openspec validate --all --strict` 全绿【test】
+- [x] 10. 全量门禁 `scripts/verify_repo.py --frontend` 与 `openspec validate --all --strict` 全绿【test】
+  - 进展（2026-12-25，合并 `origin/main` b987e09 后）：`verify_repo.py --frontend` 全 PASS——guardrails 131/131（repo-hygiene 23、arch-structure 25、wiki-validator 52、wiki-postflight 6、wiki-checker 16、root-guard 9）、hygiene 592 文件 0 命中、openspec 21 项、pytest 1650 passed、frontend 1650 模块；`openspec validate --all --strict` 21 passed。合并后首次全量跑的 3 个失败已修（两处旧 `trigger_source` 测试载荷、一处 `types.ts` 字面量断言改为读生成枚举）。
 - [ ] 11. 真实批次 / 真实 Wiki 下 practice 扫描统计与缺目录报错回归（本变更按约束不触发批次、不写真实 Wiki，留待维护者授权后验证）【real】
