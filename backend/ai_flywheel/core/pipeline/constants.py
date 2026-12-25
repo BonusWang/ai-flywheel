@@ -83,15 +83,19 @@ def _error_payload_with_telemetry(exc: Exception) -> dict[str, Any]:
     """The trace of a failed model call: the stage, the threshold, the attempts, the exception type.
 
     Nothing about the gateway or the reply is carried: only what is needed to tell a timeout
-    from a bad request from a broken connection.
+    from a bad request from a broken connection. An exception that carries a stable
+    ``reason_code`` (for example a Wiki gate contract failure) records it as well.
     """
+    payload: dict[str, Any] = {}
+    reason_code = getattr(exc, "reason_code", None)
+    if isinstance(reason_code, str) and reason_code:
+        payload["reason_code"] = reason_code
     summary = getattr(exc, "summary", None)
-    if not isinstance(summary, dict):
-        return {}
-    payload: dict[str, Any] = {"call_error": dict(summary)}
-    telemetry = getattr(exc, "telemetry", None)
-    if isinstance(telemetry, dict):
-        payload["call_telemetry"] = dict(telemetry)
+    if isinstance(summary, dict):
+        payload["call_error"] = dict(summary)
+        telemetry = getattr(exc, "telemetry", None)
+        if isinstance(telemetry, dict):
+            payload["call_telemetry"] = dict(telemetry)
     return payload
 
 

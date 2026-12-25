@@ -54,6 +54,23 @@ from ai_flywheel.plugins.wiki_schema.validator import WikiGateResult, validate_d
 from ai_flywheel.config import FlywheelConfig, KnowledgeSinkConfig
 from ai_flywheel.models import INCIDENT_PAGE_TYPE, SENSITIVE_CONFIG_PAGE_TYPE, declares_private_page
 
+# Stable reason codes for a configured Wiki gate whose mounted contract cannot be used.
+WIKI_GATE_ROOT_MISSING = "WIKI_GATE_ROOT_MISSING"
+WIKI_GATE_SCHEMA_MISSING = "WIKI_GATE_SCHEMA_MISSING"
+WIKI_GATE_SCHEMA_UNREADABLE = "WIKI_GATE_SCHEMA_UNREADABLE"
+
+
+class WikiGateContractError(WikiGateError):
+    """The Wiki gate is configured for a mounted Wiki whose contract cannot be used.
+
+    Carries a stable ``reason_code`` so the pipeline node and the ``run_failed`` audit
+    event name the missing precondition without parsing the message.
+    """
+
+    def __init__(self, reason_code: str, message: str) -> None:
+        super().__init__(f"{reason_code}: {message}")
+        self.reason_code = reason_code
+
 
 class WikiGate:
     """Contract-driven pre-write and post-write gate for a schema-governed Wiki."""
@@ -84,6 +101,44 @@ class WikiGate:
     @property
     def applicable(self) -> bool:
         return bool(self.sink.wiki_gate_enabled) and self.schema_path.is_file()
+
+    @property
+    def contract_required(self) -> bool:
+        """Whether this configuration demands a schema-governed Wiki for every write.
+
+        A schema-governed Wiki sink with the gate enabled cannot run without its contract:
+        treating a missing or unreadable contract as "gate not applicable" would write
+        unvalidated documents under a configuration that asked for the gate.
+        """
+        return bool(self.sink.wiki_gate_enabled) and self.sink.type == "local_markdown_wiki"
+
+    def check_contract_present(self) -> None:
+        """Fail closed when the required Wiki root or its schema contract is absent."""
+        if not self.contract_required:
+            return
+        if not self.root.is_dir():
+            raise WikiGateContractError(
+                WIKI_GATE_ROOT_MISSING,
+                f"wiki gate is enabled but the Wiki root directory does not exist: {self.root}",
+            )
+        if not self.schema_path.is_file():
+            raise WikiGateContractError(
+                WIKI_GATE_SCHEMA_MISSING,
+                f"wiki gate is enabled but the Wiki schema {SCHEMA_FILE_NAME} is missing under {self.root}",
+            )
+
+    def check_contract_ready(self) -> None:
+        """Fail closed when the required Wiki contract is missing, unreadable or invalid."""
+        self.check_contract_present()
+        if not self.contract_required:
+            return
+        try:
+            self._load_schema()
+        except (OSError, WikiGateError, yaml.YAMLError) as exc:
+            raise WikiGateContractError(
+                WIKI_GATE_SCHEMA_UNREADABLE,
+                f"wiki gate is enabled but the Wiki schema under {self.root} cannot be loaded: {exc}",
+            ) from exc
 
     @property
     def schema_loader(self) -> WikiSchemaLoader:

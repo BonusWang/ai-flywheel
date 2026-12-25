@@ -185,6 +185,9 @@ class PreApprovalStageRunner:
         simulate_fail_node: str | None,
     ) -> list[SessionRecord]:
         t0 = self.ctx.enter_stage(run, tracker, "P00_PREPARE", simulate_fail_node, "Simulated P00 failure")
+        # A configured schema-governed Wiki must have its root and contract before the batch
+        # admits anything; a missing contract fails the run instead of degrading to no gate.
+        self.ctx.knowledge.wiki_gate.check_contract_present()
         policies = self.ctx.policies.list_policies()
         explicit_batch = bool(session_keys or queue_ids)
         explicit_targets_present = False
@@ -1415,6 +1418,9 @@ class PreApprovalStageRunner:
         simulate_fail_node: str | None,
     ) -> list[PlannedWrite]:
         t0 = self.ctx.enter_stage(run, tracker, "P03_ROUTE_PLAN", simulate_fail_node, "Simulated P03 failure")
+        # Fail closed before planning routes: an enabled gate whose contract vanished or
+        # cannot be loaded must not fall through to "gate not applicable".
+        self.ctx.knowledge.wiki_gate.check_contract_ready()
         routing_ctx = self._prepare_p03_routing_context()
         plan_outcome = self._invoke_p03_planner(
             run,

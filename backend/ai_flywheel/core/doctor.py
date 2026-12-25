@@ -152,7 +152,14 @@ def _check_knowledge_sink(cfg: FlywheelConfig) -> dict[str, str]:
 
     schema_present = root.is_dir() and (root / SCHEMA_FILE_NAME).is_file()
     if not schema_present:
-        lines.append(f"no {SCHEMA_FILE_NAME}; the schema write gate is not applicable")
+        if sink.type == "local_markdown_wiki" and sink.wiki_gate_enabled:
+            statuses.append(FAIL)
+            lines.append(
+                f"no {SCHEMA_FILE_NAME} under the mounted Wiki root while wiki_gate_enabled is true; "
+                "the batch fails closed before any write"
+            )
+        else:
+            lines.append(f"no {SCHEMA_FILE_NAME}; the schema write gate is not applicable")
     elif not sink.wiki_gate_enabled:
         lines.append(f"{SCHEMA_FILE_NAME} found; the schema write gate is disabled by configuration")
     else:

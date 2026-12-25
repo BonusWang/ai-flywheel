@@ -32,7 +32,13 @@ from ai_flywheel.plugins.wiki_schema.domain_pages import (
     page_section_sketch,
     preserves_existing,
 )
-from ai_flywheel.plugins.wiki_schema.gate import WikiGate
+from ai_flywheel.plugins.wiki_schema.gate import (
+    WIKI_GATE_ROOT_MISSING,
+    WIKI_GATE_SCHEMA_MISSING,
+    WIKI_GATE_SCHEMA_UNREADABLE,
+    WikiGate,
+    WikiGateContractError,
+)
 from ai_flywheel.plugins.wiki_schema.global_index import (
     WIKI_INDEX_SIDE_EFFECT_KIND,
     WIKI_INDEX_TYPE,
@@ -158,6 +164,9 @@ __all__ = [
     "UNROUTED_REASON_LABEL",
     "UNROUTED_REASON_TEXT",
     "UPDATE_NO_NEW_CONTENT",
+    "WIKI_GATE_ROOT_MISSING",
+    "WIKI_GATE_SCHEMA_MISSING",
+    "WIKI_GATE_SCHEMA_UNREADABLE",
     "WIKI_INDEX_SIDE_EFFECT_KIND",
     "WIKI_INDEX_TYPE",
     "DepositRouting",
@@ -169,6 +178,7 @@ __all__ = [
     "RouteDecision",
     "RoutingCandidates",
     "WikiGate",
+    "WikiGateContractError",
     "WikiGateError",
     "WikiGateResult",
     "WikiIndexError",
