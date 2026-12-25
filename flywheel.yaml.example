@@ -191,6 +191,7 @@ knowledge_sink:
 # Autonomous workflow P00-P07 execution engine
 workflow:
   schedule_enabled: false
+  # 5-field cron in Asia/Shanghai time; weekdays use standard crontab numbering (0/7 = Sunday, 1 = Monday).
   daily_cron: "0 20 * * *"
   # Run the weekly Dream consolidation alongside the daily batch on Fridays.
   friday_weekly_enabled: true
