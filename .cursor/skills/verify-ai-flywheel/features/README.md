@@ -14,7 +14,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 - Start every recipe from the baseline seeded state unless its preconditions say otherwise.
 - Treat every command as literal; keep quoted names, route paths, and flags unchanged.
 - Run automated API/CLI/side-effect checks through `.venv\Scripts\python.exe .cursor/skills/verify-ai-flywheel/scripts/verify_harness.py` (or `.venv/bin/python` on macOS/Linux).
-- For browser checks, navigate to the `url` in `instance.json` and use stable URL routes (`/`, `/runs`, `/automations`, `/rules`, `/settings`, `/about`) and visible button/tab text rather than CSS paths or coordinates.
+- For browser checks, navigate to the `url` in `instance.json` and use stable URL routes (`/`, `/runs`, `/rules`, `/settings`; legacy `/automations` and `/about` redirect client-side) and visible button/tab text rather than CSS paths or coordinates.
 - Restore mutated resources or run `cleanup` when finished; never delete proof artifacts during cleanup.
 
 ## Proof and skip reporting
@@ -39,4 +39,4 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Outcome evidence gate](./outcome-evidence-gate.md) covers rejection of unbacked `real + pass` claims and SQLite round-trip of `used_knowledge_paths`.
 - [Distill queue and runs](./distill-queue-and-runs.md) covers manual session admission into `distill_queue`, dry-run P00–P07 execution, events trail, and `CANCELLED` rejection semantics.
 - [Rule governance and audit](./rule-governance-and-audit.md) covers read-only rule audit parity between HTTP and CLI plus `park` / `unpark` lifecycle transitions.
-- [Console navigation and dicts](./console-navigation-and-dicts.md) covers the unified 9-category dictionary catalog, `/api/site/about` MCP inventory, and all 6 Editorial Paper 5+1 SPA routes.
+- [Console navigation and dicts](./console-navigation-and-dicts.md) covers the unified 9-category dictionary catalog, `/api/site/about` MCP inventory, and all 4 console SPA routes.

@@ -448,12 +448,12 @@ def _drive_console_navigation_and_dicts(client: httpx.Client, state: dict[str, A
     assert len(about_payload["mcp_tools"]) == 7
     steps.append({"step": "about_payload", "status": r_about.status_code, "mcp_tools": len(about_payload["mcp_tools"])})
 
-    for route in ("/", "/runs", "/automations", "/rules", "/settings", "/about"):
+    for route in ("/", "/runs", "/rules", "/settings"):
         r_page = client.get(route)
         assert r_page.status_code == 200 and "<html" in r_page.text.lower()
-    steps.append({"step": "spa_all_6_routes_200", "routes": 6})
+    steps.append({"step": "spa_all_4_routes_200", "routes": 4})
 
-    return {"feature_id": "console-navigation-and-dicts", "entry_point": "5+1 SPA routes + /api/site/dicts + /api/site/about", "ok": True, "steps": steps}
+    return {"feature_id": "console-navigation-and-dicts", "entry_point": "4-space SPA routes + /api/site/dicts + /api/site/about", "ok": True, "steps": steps}
 
 
 DRIVERS = {
