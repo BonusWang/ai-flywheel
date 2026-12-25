@@ -849,7 +849,9 @@ def _build_p03_prompt_parts(
         '"target_kind", "action", "title", "summary" (one Chinese sentence, <= 60 chars, stating what this write captures), '
         '"relative_path" (path or null), "source_session_keys" (array of session_key values copied verbatim from '
         "findings / repeated_workflows / eligible_promotions; empty only if the write comes from none of them), "
-        "plus the kind-specific keys listed below. "
+        "plus the kind-specific keys listed below. Only a write that carries an entry of "
+        '"experience_candidates" is an experience write: add "experience_id" (copied verbatim from that entry) and '
+        "list that entry's session_key in source_session_keys; an ordinary write of the batch omits experience_id. "
         'If nothing is worth writing, return {"planned_writes": []}.\n'
         f"{routing_paragraph}"
         f"{deposit_paragraph}"

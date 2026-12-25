@@ -117,6 +117,15 @@ def test_unknown_execution_and_untagged_write_do_not_count():
     cards = project_experience([observation("pass", adopted=True)], set(),
                                ["guide.md"], {"guide.md"}, None)["cards"]
     assert not cards["guide.md"]["effective"]
-    with pytest.raises(ValueError, match="Missing experience_id"):
-        bind_experience_writes({"planned_writes": [{"source_session_keys": ["p"]}]},
-                               [dict(session_key="p", scope=["range"], kind="correction")], set())
+    # An ordinary write for a reviewed session stays untagged and is not an experience write;
+    # a tagged write must still name a candidate bound to its own source sessions.
+    untagged = {"target_kind": "knowledge_doc", "source_session_keys": ["p"]}
+    candidates = [dict(session_key="p", scope=["range"], kind="correction")]
+    assert bind_experience_writes({"planned_writes": [untagged]}, candidates, set()) == {
+        "planned_writes": [untagged]
+    }
+    with pytest.raises(ValueError, match="Unknown or misbound"):
+        bind_experience_writes(
+            {"planned_writes": [{"experience_id": "exp-unknown", "source_session_keys": ["p"]}]},
+            candidates, set(),
+        )

@@ -304,7 +304,12 @@ def experience_id(item):
 
 
 def bind_experience_writes(parsed, candidates, settled):
-    """Validate references before the existing plan normalizer and approval gate."""
+    """Validate references before the existing plan normalizer and approval gate.
+
+    Only a write that names an experience candidate is an experience write. An ordinary
+    write of the same batch (an experience card, a rule or a Skill for the same session)
+    passes through untagged: it is not an experience write and is never counted as one.
+    """
     if not isinstance(parsed, dict) or not isinstance(parsed.get("planned_writes"), list):
         return parsed
     offered = {experience_id(item): item for item in candidates}
@@ -312,10 +317,6 @@ def bind_experience_writes(parsed, candidates, settled):
     writes = []
     for write in parsed["planned_writes"]:
         if not isinstance(write, dict) or not write.get("experience_id"):
-            if isinstance(write, dict) and candidates:
-                sources = set(write.get("source_session_keys") or [])
-                if not sources or sources.intersection(c["session_key"] for c in candidates):
-                    raise ValueError("Missing experience_id for a reviewed source")
             writes.append(write)
             continue
         ref = str(write["experience_id"])
