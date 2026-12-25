@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ## [Unreleased]
 
 ### Added
+- **Deterministic guardrails for gate zero-results and cross-side contracts** (`scripts/guardrail_registry.py`, `scripts/arch_guards.py`, `scripts/verify_repo.py`, `scripts/export_frontend_enums.py`, `tests/test_guardrail_positive_controls.py`, `tests/test_contract_ssot.py`):
+  - Added a centralized positive-control registry: every repo-gate and Wiki write-gate checker is exercised against a known-bad sample on each `verify_repo.py` run (repo hygiene, architecture structure, Wiki validator, Wiki postflight, Wiki checker), directory scanners raise on a missing target instead of reporting zero findings, and pytest pins the registry against the live inventories of patterns, credential labels and validator/postflight issue codes.
+  - `verify_repo.py` now validates the scan root against repository markers, prints the actual scan path with scanned/hit counts, enforces minimum scan floors (files, pytest passed, OpenSpec items, Vite modules) and fails closed when credential patterns cannot be loaded.
+  - Added generated `frontend/src/generated/contract-enums.ts` exported from `ai_flywheel.models` by `scripts/export_frontend_enums.py`; drift tests re-export and compare against OpenAPI, and `types.ts` references the generated enums.
 - Evidence-linked experience candidates and per-check knowledge verification. Preflight receipts preserve a shadow ranking, and the overview reports scoped recurrence and missing observations.
 - Versioned main-task evidence on the existing outcome tool. A delivery links its preflights, child evidence, required checks and pending confirmations. Retries replay the original receipt. The overview counts first decisions by delivery.
 - Process-local hook skip counters, full-input retry detection, compact recovery guidance and focused read-only review context. A read-only queue comparison groups risk, correction and retry evidence by parent without changing claim order.
@@ -23,6 +27,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - Added shared `tests/conftest.py` factory fixtures (`repo_root`, `make_runtime`, `make_db`, `register_sample_session`).
 
 ### Changed
+- **Portal API rejects unknown keys instead of silently dropping them** (`routes/query_guard.py`, `routes/*.py`, `runtime.py`):
+  - The 22 `/api/site/*` request-body models set `extra="forbid"` (unknown keys return 422; OpenAPI shows `additionalProperties: false`), unknown query parameters on `/api/site/*` return 422 listing `unknown` and `allowed`, and `PUT /api/site/config` returns 400 for unknown top-level sections or non-mapping sections. MCP-shared request models stay `extra="ignore"`.
+  - `scan_project_practice_cards` now raises `WikiGateError` when the project directory is missing, accepts an optional stats dict, and routing evidence records `practice_scan` (project directory, root, scanned files and cards).
 - **Experience writes bind candidates as structured payloads** — P03 writes only need the candidate's `experience_id` and a matching `source_session_keys` entry; the engine binds the validated candidate snapshot onto `PlannedWrite.experience` and persists it, while an unproven claim still just drops the tag and keeps the write as an ordinary one.
 - **Explicit composition for `WorkflowOrchestrator` and `DistillQueueService`** (`core/pipeline/`, `core/orchestrator.py`, `core/queue_*.py`, `routes/runs.py`):
   - Replaced untyped mixins on `WorkflowOrchestrator` with explicit typed collaborators (`RunRecoveryRunner`, `PreApprovalStageRunner`, `PostApprovalStageRunner` over `PipelineContext`), decomposed P03 and P04 into focused sub-methods, and moved background run launch/approval orchestration out of `routes/runs.py` into `WorkflowOrchestrator.start_run_async` / `approve_and_resume_async` so `routes/runs.py` stays pure HTTP transport.
@@ -44,6 +51,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - Removed unreferenced private `_foo` symbols from package `__all__` exports in both `adapters/runners/__init__.py` and `plugins/wiki_schema/__init__.py`.
 
 ### Fixed
+- **Dead private-home-repo hygiene regex** (`scripts/verify_repo.py`): the pattern compiled to a literal `1` because `{1}` inside an f-string became a format field, so it had never matched; it now requires `[\\/]+` and is covered by a positive control.
 - **Experience-write binding fails open on the claim, never the batch** (`backend/ai_flywheel/adapters/runners/{experience,clients,contracts,outcomes,prompts}.py`, `core/pipeline/stage_pre_approval.py`):
   - P03 counts a write as an experience write only when its `experience_id` names a candidate of this review, the candidate's session is among the write's sources, and the write carries the candidate's scope, exclusions, examples, recommended action, verification method and recurrence condition verbatim (a rule in its payload). Ordinary writes for a reviewed session — its experience card, a rule or a Skill — pass untagged and are never counted.
   - A claim that does not hold is dropped instead of failing the node: the write stays in the plan as an ordinary write under the same approval and write gates, and the drop is recorded in `plan_diagnostics.unbound_experience_items`, the P03 node summary and an `experience_binding_dropped` audit event.
