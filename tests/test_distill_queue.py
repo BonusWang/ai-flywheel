@@ -1321,7 +1321,7 @@ def test_subagent_parent_hierarchy_and_automatic_claim_isolation(tmp_path: Path)
     with TestClient(app) as client:
         res = client.post(
             "/api/site/runs",
-            json={"trigger_source": "manual_portal", "queue_ids": [child_item.queue_id]},
+            json={"queue_ids": [child_item.queue_id]},
         )
         assert res.status_code == 200
         run_data = res.json()["run"]
@@ -1542,7 +1542,7 @@ def test_end_to_end_real_jsonl_fastapi_client_playback(tmp_path: Path):
         # 4. Trigger run explicitly claiming child subagent
         run_res = client.post(
             "/api/site/runs",
-            json={"trigger_source": "manual_portal", "queue_ids": [child_item["queue_id"]]},
+            json={"queue_ids": [child_item["queue_id"]]},
         )
         assert run_res.status_code == 200
         p01 = next(n for n in run_res.json()["run"]["nodes"] if n["node_id"] == "P01_BEGIN")
