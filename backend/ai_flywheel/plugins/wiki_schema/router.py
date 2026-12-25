@@ -482,7 +482,20 @@ def evaluate_route(
         proj_dir = decision.project_dir
         if not proj_dir:
             return decision
-        on_disk = context.list_practice_cards(proj_dir) if context.list_practice_cards is not None else []
+        scan: dict[str, Any] = {}
+        on_disk = (
+            context.list_practice_cards(proj_dir, scan)
+            if context.list_practice_cards is not None
+            else []
+        )
+        # Record what the guard actually scanned: a "no duplicate found" verdict must carry
+        # the root and the counts it was reached on, never stand on an unscanned directory.
+        evidence["practice_scan"] = {
+            "project_dir": proj_dir,
+            "root": scan.get("root", ""),
+            "scanned_files": scan.get("scanned_files", 0),
+            "scanned_cards": scan.get("scanned_cards", 0),
+        }
         in_batch = [
             fp
             for fp in (reserved_practice_cards or [])
