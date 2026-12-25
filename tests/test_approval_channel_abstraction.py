@@ -5,7 +5,7 @@
 1. 审批通道契约：飞书通道结构性满足 `ApprovalChannel`，不完整实现不满足；
 2. 规范导入：通道实现唯一位于 `plugins.feishu.*`，历史 `core.feishu_*` 兼容壳已删除；
 3. 忙碌错误：`ApprovalLockBusy` 属于契约级 `ApprovalBusyError`；
-4. 路由表：66 条应用路由逐条一致，HTTP 语义不变。
+4. 路由表：72 条应用路由逐条一致，HTTP 语义不变（含 6 条主管接口路由）。
 """
 from __future__ import annotations
 
@@ -103,6 +103,12 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/api/site/feishu-check"),
     ("GET", "/api/site/dream"),
     ("POST", "/api/site/dream/run"),
+    ("GET", "/api/supervisor/status"),
+    ("GET", "/api/supervisor/runs/{run_id}"),
+    ("POST", "/api/supervisor/runs"),
+    ("POST", "/api/supervisor/runs/{run_id}/approve"),
+    ("POST", "/api/supervisor/runs/{run_id}/reject"),
+    ("POST", "/api/supervisor/recover"),
 )
 
 
@@ -210,7 +216,7 @@ def test_every_application_route_survives_the_split(make_runtime):
     app = create_app(runtime=make_runtime(skills_dir=None, skip_fts_sync=True), process_role="cli")
     registered = _registered_routes(app)
     assert registered == set(EXPECTED_ROUTES)
-    assert len(EXPECTED_ROUTES) == 66
+    assert len(EXPECTED_ROUTES) == 72
 
 
 def test_mcp_stays_mounted_and_the_spa_catch_all_stays_last(make_runtime):
