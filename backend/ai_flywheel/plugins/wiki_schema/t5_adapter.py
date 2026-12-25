@@ -230,6 +230,23 @@ def _render_blocks(blocks: list[tuple[str, list[str]]], section_name: str) -> li
     return rendered
 
 
+def _render_lite_blocks(blocks: list[tuple[str, list[str]]]) -> list[str]:
+    """The lines of one T5b section: every block whole, its heading left out.
+
+    A lite card has a 20-line budget. A draft sub-heading stays out of the rendered
+    body; the points it grouped are kept in order and one blank line separates blocks.
+    """
+    rendered: list[str] = []
+    for _heading, lines in blocks:
+        squeezed = _squeeze_blank_lines(lines)
+        if not squeezed:
+            continue
+        if rendered:
+            rendered.append("")
+        rendered += squeezed
+    return rendered
+
+
 def _first_statement(layout: DraftLayout) -> str:
     """The first real sentence of the draft, in the order a reader looks for one: what went
     wrong, what was found, what to do."""
@@ -277,7 +294,8 @@ def _practice_card_body(clean_title: str, description: str, layout: DraftLayout,
         if bucket == "evidence":
             if rendered:
                 parts += [*rendered, ""]
-            parts += [f"- `{source}`" for source in sources_list]
+            rendered_text = "\n".join(rendered)
+            parts += [f"- `{source}`" for source in sources_list if source not in rendered_text]
         else:
             parts += rendered or [_EMPTY_SECTION_LINE]
         parts.append("")
@@ -290,17 +308,18 @@ def _practice_lite_body(clean_title: str, description: str, layout: DraftLayout,
     """T5b body: one point in three short sections, with no background and no routing tail."""
     blocks = _bucket_blocks(layout, _LITE_HEADINGS, _LITE_BUCKETS, "conclusion")
     parts = [f"# {clean_title}", "", f"## {T5B_SECTIONS[0]}", ""]
-    parts += _render_blocks(blocks["conclusion"], T5B_SECTIONS[0]) or [f"- {description}"]
+    parts += _render_lite_blocks(blocks["conclusion"]) or [f"- {description}"]
     parts += ["", f"## {T5B_SECTIONS[1]}", ""]
-    scope = _render_blocks(blocks["scope"], T5B_SECTIONS[1])
+    scope = _render_lite_blocks(blocks["scope"])
     if layout.trigger:
         scope = [f"- 适用触发：{layout.trigger}", *([""] if scope else []), *scope]
     parts += scope or [_EMPTY_SECTION_LINE]
     parts += ["", f"## {T5B_SECTIONS[2]}", ""]
-    source = _render_blocks(blocks["source"], T5B_SECTIONS[2])
+    source = _render_lite_blocks(blocks["source"])
     if source:
         parts += [*source, ""]
-    parts += [f"- `{item}`" for item in sources_list]
+    source_text = "\n".join(source)
+    parts += [f"- `{item}`" for item in sources_list if item not in source_text]
     parts.append("")
     return "\n".join(parts)
 

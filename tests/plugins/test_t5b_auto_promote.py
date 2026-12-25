@@ -1,7 +1,7 @@
 """Tests for automatic T5b -> T5 v5 promotion when a lite card exceeds 20 body lines.
 
 Reproduces the production P04 failure ``BODY_TOO_LONG: T5b body has 26 lines; hard limit is 20``
-and verifies that ``t5_adapter.normalize_planned_document`` counts body lines identically to
+(the compact T5b rendering of this draft is 24 body lines) and verifies that ``t5_adapter.normalize_planned_document`` counts body lines identically to
 ``validator.validate_document`` and promotes overflowing T5b drafts to ``project-practice-note``.
 """
 from __future__ import annotations
@@ -265,7 +265,7 @@ def test_long_26_line_t5b_draft_auto_promotes_to_t5_v5_and_passes_gate(tmp_path:
         - 适用于 HTTP 同步网关与下游微服务的联调排障。
         """
     )
-    assert _rendered_lite_line_count(title, summary, draft_26, sources) == 26
+    assert _rendered_lite_line_count(title, summary, draft_26, sources) == 24
 
     normalized = gate.normalize_planned_document(
         DRAFT_REL,
