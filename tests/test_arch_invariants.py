@@ -454,15 +454,22 @@ async def test_the_mcp_server_keeps_exactly_seven_tools_and_four_resources(tmp_p
         assert key not in schemas[name].get("required", []), (name, key)
 
 
+def _generated_enum_values(name: str) -> set[str]:
+    """The values of one generated contract enum (`frontend/src/generated/contract-enums.ts`)."""
+    source = (FRONTEND_SRC / "generated" / "contract-enums.ts").read_text(encoding="utf-8")
+    const = re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name).upper() + "_VALUES"
+    match = re.search(rf"export const {const} = \[([^\]]*)\] as const", source)
+    assert match is not None, f"{const} is missing from the generated contract enums"
+    return set(re.findall(r"'([^']+)'", match.group(1)))
+
+
 def test_the_frontend_run_status_union_matches_the_backend_enum():
-    """前端的 `RunStatus` 联合必须与后端枚举逐值对应。"""
+    """前端的 `RunStatus` 引用生成的契约枚举，且与后端枚举逐值对应。"""
     types = (FRONTEND_SRC / "types.ts").read_text(encoding="utf-8")
     block = re.search(r"export interface WorkflowRunRecord \{(.*?)\n\}", types, re.S)
     assert block is not None
-    line = re.search(r"^\s*status:\s*(.+)$", block.group(1), re.M)
-    assert line is not None
-    frontend = set(re.findall(r"'([^']+)'", line.group(1)))
-    assert frontend == {status.value for status in RunStatus}
+    assert re.search(r"^\s*status:\s*RunStatus\s*$", block.group(1), re.M)
+    assert _generated_enum_values("RunStatus") == {status.value for status in RunStatus}
 
 
 def test_the_frontend_labels_cover_every_node_id_and_signal_kind():
@@ -867,16 +874,15 @@ def test_the_builtin_dictionary_covers_every_execution_enum_value(tmp_path: Path
 
 
 def test_the_frontend_queue_types_and_labels_match_the_backend_enums():
-    """前端 `QueueStatus` / `IngressChannel` 联合与标签必须与后端枚举逐值一致。"""
+    """前端 `QueueStatus` / `IngressChannel` 引用生成的契约枚举，且与后端枚举逐值一致。"""
     types = (FRONTEND_SRC / "types.ts").read_text(encoding="utf-8")
+    reexport = re.search(r"export type \{([^}]*)\} from './generated/contract-enums'", types, re.S)
+    assert reexport is not None, "types.ts must re-export the generated contract enums"
+    exported_names = {name.strip() for name in reexport.group(1).split(",") if name.strip()}
+    assert {"QueueStatus", "IngressChannel"} <= exported_names
 
-    def _union(name: str) -> set[str]:
-        line = re.search(rf"export type {name} = ([^\n]+)", types)
-        assert line is not None, f"{name} union is missing from types.ts"
-        return set(re.findall(r"'([^']+)'", line.group(1)))
-
-    assert _union("QueueStatus") == {status.value for status in QueueStatus}
-    assert _union("IngressChannel") == {channel.value for channel in IngressChannel}
+    assert _generated_enum_values("QueueStatus") == {status.value for status in QueueStatus}
+    assert _generated_enum_values("IngressChannel") == {channel.value for channel in IngressChannel}
 
     labels = (FRONTEND_SRC / "lib" / "labels.ts").read_text(encoding="utf-8")
 
