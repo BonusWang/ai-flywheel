@@ -10,20 +10,62 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from mcp.server.transport_security import TransportSecuritySettings
 
 from ai_flywheel import __version__
 from ai_flywheel.core.automation import CATCHUP_CHECK_INTERVAL_SECONDS, recovery_watchdog_settings
+from ai_flywheel.core.supervisor import (
+    SAFE_METHODS,
+    SUPERVISOR_SOURCE,
+    carries_supervisor_token,
+    credential_refusal,
+    is_supervisor_path,
+    load_identity,
+    query_carries_token,
+    read_presentation,
+    route_path,
+    scrub_reason,
+)
 from ai_flywheel.mcp_server import build_mcp_server
 from ai_flywheel.routes import (
     build_automations_router,
     build_governance_router,
     build_overview_router,
     build_runs_router,
+    build_supervisor_router,
 )
 from ai_flywheel.runtime import FlywheelRuntime
+
+
+def _record_supervisor_access(
+    rt: FlywheelRuntime, method: str, path: str, presented_as: str = ""
+) -> None:
+    """Trace a write the supervisor made through the console's own routes.
+
+    The supervisor holds the maintainer's authority on ``/api/site/*``, so a write
+    there with its token would otherwise be indistinguishable from the maintainer's.
+    One row names the method and the path; ``presented_as`` names the place the
+    token was presented in (a header name, a cookie, a query parameter), never its
+    value. Reads are not traced: the console polls them constantly. Never raises —
+    the request is already on its way.
+    """
+    target = scrub_reason(path)[:200]
+    where = scrub_reason(presented_as)[:120]
+    try:
+        rt.db.append_audit_event(
+            entity_type="supervisor",
+            entity_id="access",
+            event_type="supervisor_access",
+            actor=SUPERVISOR_SOURCE,
+            summary=f"主管凭据访问维护者接口：{method} {target}",
+            payload={"method": method, "target": target, "presented_as": where},
+        )
+    except Exception:  # the trace is best-effort; it never decides the request
+        logging.getLogger("ai_flywheel.supervisor").exception(
+            "cannot record the supervisor access"
+        )
 
 
 def create_app(
@@ -178,6 +220,40 @@ def create_app(
             request.scope["path"] = "/mcp/"
         return await call_next(request)
 
+    # Added last, so it is the outermost layer: the supervisor's credential is checked
+    # before the CORS layer could answer for a request. Its own surface only works with
+    # the token; every other request passes exactly as it does without the identity,
+    # and the supervisor's token there carries the maintainer's authority.
+    @app.middleware("http")
+    async def supervisor_credential(request: Request, call_next):
+        # The same path the router matches routes on, so a route and its guard can
+        # never disagree about where a request is going.
+        path = route_path(request.scope.get("path") or "", request.scope.get("root_path") or "")
+        on_surface = is_supervisor_path(path)
+        if not on_surface and not rt.cfg.supervisor.enabled:
+            # The identity is off: nothing outside its own surface is any of its business,
+            # and the request is not even read.
+            return await call_next(request)
+        # Every place a request can carry a credential is read, not only the
+        # Authorization header: a query-string copy must not reach the access log, and
+        # a write carrying the token is traced with the place it was presented in.
+        presentation = read_presentation(
+            request.scope.get("headers") or (), request.scope.get("query_string") or b""
+        )
+        identity = load_identity(rt.cfg)
+        if query_carries_token(presentation, identity):
+            # The server writes its access log off the request's query string. One that
+            # holds the token is dropped from the request, so the log never gets it.
+            request.scope["query_string"] = b""
+        refusal = credential_refusal(path, presentation, identity)
+        if refusal is not None:
+            return JSONResponse(status_code=refusal.status_code, content={"detail": refusal.detail()})
+        if not on_surface and request.method.upper() not in SAFE_METHODS:
+            carriers = carries_supervisor_token(presentation, identity)
+            if carriers:
+                _record_supervisor_access(rt, request.method, path, ", ".join(carriers))
+        return await call_next(request)
+
     # Mount official MCP Streamable HTTP at /mcp
     app.mount("/mcp", mcp_http_app)
 
@@ -208,6 +284,7 @@ def create_app(
     app.include_router(build_governance_router(rt))
     app.include_router(build_runs_router(rt))
     app.include_router(build_automations_router(rt))
+    app.include_router(build_supervisor_router(rt))
 
     # ---- Built React Frontend SPA Hosting ----
     frontend_dist = (rt.cfg.base_dir / "frontend" / "dist").resolve()

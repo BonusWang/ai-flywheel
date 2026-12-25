@@ -175,6 +175,7 @@ export const RunsPipelinePanel: React.FC<{
           >
             <option value="all">全部触发方式</option>
             <option value="scheduled">定时调度</option>
+            <option value="supervisor">主管调度</option>
             <option value="api">手动触发</option>
             <option value="cli">命令行触发</option>
           </select>

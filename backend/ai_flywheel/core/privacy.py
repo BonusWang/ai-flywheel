@@ -89,6 +89,10 @@ SECRET_PATTERNS: tuple[SecretPattern, ...] = (
     SecretPattern("AWS Access Key ID", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     SecretPattern("Slack Token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{14,}\b")),
     SecretPattern("Private Key Block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    # The service token an external supervisor signs its requests with (`core/supervisor.py`).
+    # No `\b` around it: in a Unicode pattern `\b` counts a Chinese character as a word
+    # character, so a token glued to the text around it (令牌fwsp_…) would not match.
+    SecretPattern("Supervisor Service Token", re.compile(r"fwsp_[0-9a-f]{32,}")),
     # Masked wherever they appear, never a reason to refuse a write on their own.
     SecretPattern("API Key", re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{8,}\b"), credential=False),
     SecretPattern("GitHub Legacy Token", re.compile(r"\b(?:gho|ghp|ghu|ghs|ghr)-[A-Za-z0-9_\-]{12,}\b"), credential=False),

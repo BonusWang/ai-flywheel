@@ -360,3 +360,23 @@ safety_valves:
   # The last word on auto-approval: while this is false, `workflow.approval_mode:
   # auto` runs as `smart` instead of approving on its own.
   auto_approve_writes: false
+
+# Service identity for an external supervisor (for example a dedicated bot) that
+# tracks and reviews batches through /api/supervisor/*, and that holds the
+# maintainer's authority on every /api/site/* route when it presents its token.
+# Off by default: while it is off those routes answer 503 and nothing else changes.
+# On its own surface (/api/supervisor/*) the supervisor sends its token only as an
+# "Authorization: Bearer" header. On the maintainer's routes the token is accepted
+# wherever a client can put a credential, and every write there carrying it is
+# traced as a supervisor access; approvals and rejections are recorded under the
+# orca-supervisor source.
+supervisor:
+  enabled: false
+  # The file the supervisor's token is read from, request by request. Empty means
+  # <data_dir>/supervisor.token. The token itself never lives in this file, so no
+  # export of the configuration can carry it. A token is "fwsp_" followed by at
+  # least 32 lower-case hex characters, written as UTF-8 (a file Windows
+  # PowerShell's redirection wrote is UTF-16 and is refused as malformed).
+  # To create one (Git Bash):
+  #   python -c "import secrets; print('fwsp_' + secrets.token_hex(32))" > data/supervisor.token
+  token_file: ""
