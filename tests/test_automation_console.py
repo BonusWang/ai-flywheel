@@ -13,6 +13,7 @@ from apscheduler.events import (
     EVENT_JOB_MAX_INSTANCES,
     EVENT_JOB_MISSED,
 )
+from apscheduler.triggers.cron import CronTrigger
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -65,6 +66,75 @@ def test_cron_validation_and_human_descriptions():
     for bad in ("", "0 20 * *", "0 20 * * * *", "99 20 * * *", "not a cron expr here"):
         with pytest.raises(ValueError):
             validate_cron(bad)
+
+
+#: A Monday, 00:00 Shanghai: the seven days from here cover each weekday once.
+_WEEK_START = datetime(2026, 12, 21, 0, 0, tzinfo=SHANGHAI_TZ)
+
+
+def _fires_in_one_week(trigger: CronTrigger) -> list[datetime]:
+    """Every time a trigger fires from ``_WEEK_START`` up to, not including, a week later."""
+    fire = trigger.get_next_fire_time(None, _WEEK_START)
+    end = _WEEK_START + timedelta(days=7)
+    fires: list[datetime] = []
+    while fire is not None and fire < end:
+        fires.append(fire)
+        fire = trigger.get_next_fire_time(fire, fire)
+    return fires
+
+
+@pytest.mark.parametrize(
+    ("dow", "expected_weekdays"),
+    [
+        # Standard crontab numbers the weekdays from Sunday.
+        ("0", {6}),
+        ("7", {6}),
+        ("1", {0}),
+        ("5", {4}),
+        ("6", {5}),
+        ("1-5", {0, 1, 2, 3, 4}),
+        ("0,6", {5, 6}),
+        ("5-7", {4, 5, 6}),
+        ("0-6", set(range(7))),
+        ("*/2", {1, 3, 5, 6}),
+        ("1-5/2", {0, 2, 4}),
+        ("1/2", {0, 2, 4, 6}),
+        # Weekday names were always read correctly; steps on them now count as standard crontab does.
+        ("fri", {4}),
+        ("SAT,SUN", {5, 6}),
+        ("mon-fri", {0, 1, 2, 3, 4}),
+        ("sat-sun", {5, 6}),
+        ("mon-fri/2", {0, 2, 4}),
+        ("fri/2", {4, 6}),
+        ("*", set(range(7))),
+    ],
+)
+def test_cron_weekday_field_follows_standard_crontab_numbering(dow, expected_weekdays):
+    fires = _fires_in_one_week(validate_cron(f"0 20 * * {dow}")[1])
+    assert {fire.weekday() for fire in fires} == expected_weekdays
+    assert all(fire.hour == 20 and fire.minute == 0 for fire in fires)
+
+
+@pytest.mark.parametrize("dow", ["8", "21", "5-1", "fri-mon", "*/0", "day", "1-"])
+def test_cron_weekday_field_rejects_what_crontab_rejects(dow):
+    with pytest.raises(ValueError):
+        validate_cron(f"0 20 * * {dow}")
+
+
+@pytest.mark.parametrize("dow", ["*", "mon-fri", "fri", "sat,sun", "sat-sun"])
+def test_cron_named_weekday_field_fires_as_before(dow):
+    """Names were never misnumbered, so translating the field must not move their fires."""
+    expr = f"0 20 * * {dow}"
+    assert _fires_in_one_week(validate_cron(expr)[1]) == _fires_in_one_week(
+        CronTrigger.from_crontab(expr, timezone=SHANGHAI_TZ)
+    )
+
+
+def test_cron_description_names_the_weekday_the_trigger_fires_on():
+    assert describe_cron("15 8 * * 5") == "每周五 08:15（上海时间）"
+    assert {fire.weekday() for fire in _fires_in_one_week(validate_cron("15 8 * * 5")[1])} == {4}
+    assert describe_cron("0 20 * * 0,6") == "周末 20:00（上海时间）"
+    assert {fire.weekday() for fire in _fires_in_one_week(validate_cron("0 20 * * 0,6")[1])} == {5, 6}
 
 
 def test_serve_role_hot_reloads_schedule_without_restart(tmp_path: Path):
@@ -121,6 +191,23 @@ def test_invalid_cron_rejected_without_corrupting_running_job(tmp_path: Path):
         snap = client.get("/api/site/automations").json()
         assert snap["scheduler"]["cron"] == "0 20 * * *"
         assert snap["scheduler"]["running"] is True
+
+
+def test_schedule_api_fires_on_the_weekday_the_console_preset_names(tmp_path: Path):
+    rt = _make_runtime(tmp_path, process_role="serve", schedule_enabled=True)
+    app = create_app(runtime=rt, process_role="serve")
+    with TestClient(app) as client:
+        # The console's「每周五」preset saves a 5, which standard crontab reads as Friday.
+        res = client.put("/api/site/automations/schedule", json={"daily_cron": "0 20 * * 5"})
+        assert res.status_code == 200
+        scheduler = res.json()["automations"]["scheduler"]
+        assert scheduler["human_schedule"] == "每周五 20:00（上海时间）"
+        assert datetime.fromisoformat(scheduler["next_run_at"]).weekday() == 4
+        assert datetime.fromisoformat(scheduler["preview_next_run_at"]).weekday() == 4
+
+        bad = client.put("/api/site/automations/schedule", json={"daily_cron": "0 20 * * 8"})
+        assert bad.status_code == 400
+        assert client.get("/api/site/automations").json()["scheduler"]["cron"] == "0 20 * * 5"
 
 
 def test_non_serve_role_never_starts_background_scheduler(tmp_path: Path):
