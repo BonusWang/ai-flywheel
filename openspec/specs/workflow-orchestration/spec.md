@@ -159,13 +159,13 @@ P03 之后系统 SHALL 按生效审批模式决定是否挂起：`auto` 不挂�
 - `smart_auto_approve_project_config: bool = False`：为真时，非破坏性且**草稿与磁盘既有页面均未声明私密或凭据**（`declares_private_page` 均为假）的 `project-config` 页面在 `smart` 模式下不视为必须挂起的敏感情项；
 - `split_routine_and_sensitive: bool = False`：为真时，在 `smart` 模式下启用同批常规与敏感情项分流执行（见「同批常规与敏感情项分流执行」需求）。
 
-**不可豁免硬护栏**：`models.is_sensitive_write(write, *, allow_auto_incidents=False, allow_auto_project_config=False)` MUST 作为跨层唯一事实源，并保持 P03 规范化、审批门、Web 控制台、飞书审批卡片与 Webhook 对敏感情项的判定完全一致。以下项无论上述开关如何配置都 MUST 始终判定为敏感情项并触发人工审批：
+**不可豁免硬护栏**：`models.is_sensitive_write(write, *, allow_auto_incidents=False, allow_auto_project_config=False)` MUST 作为跨层唯一事实源，并保持 P03 规范化、审批门、Web 控制台、飞书审批卡片与 Webhook 对敏感情项的判定完全一致。以下项无论上述开关如何配置都 MUST 始终判定为敏感情项并触发审批门：
 
 - 任意 `skill_improvement`（新建或追加）；
 - 动作属于 `delete` 或 `overwrite_core` 的破坏性写入；
 - 草稿 frontmatter 或磁盘既有文件 frontmatter 声明 `sensitivity: private_sensitive` 或 `contains_credentials: true` 的私密/凭据页面。
 
-挂起时 P04 置为等待审批、运行置为 `AWAITING_APPROVAL`，系统 MUST 追加 `awaiting_approval` 审计事件，创建决策卡并登记门户投递；飞书通道启用时一并登记飞书投递。决策卡的选项为「同意并写入」「取消本次写入」，计划同时含常规项与敏感情项时增加「仅同意常规项」。通道的发送与状态回写按 `approval-card-channels` 执行。
+挂起时 P04 置为等待审批、运行置为 `AWAITING_APPROVAL`，系统 MUST 追加 `awaiting_approval` 审计事件，创建决策卡并登记门户投递；飞书通道启用时一并登记飞书投递。决策卡的选项为「同意并写入」「取消本次写入」，计划同时含常规项与敏感情项时增加「仅同意常规项」。通道的发送与状态回写按 `approval-card-channels` 执行。审批门放行 MUST 走「批准与取消的原子认领」：维护者经门户或飞书可批准任何一项；主管服务身份启用后，主管可经 `/api/supervisor/runs/{run_id}/approve` 以 `orca-supervisor` 来源批准任何一项或其中几项（全权口径，审核类与非审核类写入、任何审批模式皆可，见 `supervisor-integration`），经门户批准也照常生效。审批门自身不预设哪一项留给哪一个审批来源。
 
 #### Scenario: smart 模式遇 Skill 变更挂起
 - **WHEN** 审批模式为 `smart`，且计划含 Skill 封装或优化项（即使开启所有分层放行开关）
@@ -182,7 +182,7 @@ P03 之后系统 SHALL 按生效审批模式决定是否挂起：`auto` 不挂�
 #### Scenario: 开启非涉密项目配置页自动放行但私密或凭据页仍强制审批
 - **WHEN** 审批模式为 `smart`、`smart_auto_approve_project_config = True`
 - **THEN** 不含私密/凭据声明且磁盘既有页也非私密的 `project-config` 写入自动放行
-- **AND** 若草稿或磁盘既有页声明 `sensitivity: private_sensitive` 或 `contains_credentials: true`，该项 MUST 保持 `requires_approval = True` 并挂起等待人工审批
+- **AND** 若草稿或磁盘既有页声明 `sensitivity: private_sensitive` 或 `contains_credentials: true`，该项 MUST 保持 `requires_approval = True` 并挂起等待人工审批（维护者或主管服务身份）
 
 #### Scenario: 默认配置保持全部向后兼容
 - **WHEN** 3 个新增开关均保持默认 `False`
@@ -319,7 +319,7 @@ P06 SHALL 生成运行摘要（处理对话数、沉淀笔记、新增规则、S
 
 取消 MUST 用同一认领原语，在同一个写事务内把运行改为 `CANCELLED`、把准入会话恢复为 `pending`、把 P04–P07 置为跳过、写入完成标记与原因、释放本运行的锁、关闭提问卡并追加审计事件；取消不需要取得锁，MUST NOT 删除其他运行的锁行。
 
-批准与取消的审计事件 MUST 记录来源渠道（取值为门户或飞书）；锁是重新取得而不是连续持有的，MUST 在审计事件中标明。
+批准与取消的审计事件 MUST 记录来源渠道（取值为门户、飞书或主管）；锁是重新取得而不是连续持有的，MUST 在审计事件中标明。主管（`orca-supervisor`）的批准与取消 MUST 走同一个认领原语，MUST NOT 另开一条绕过锁与状态校验的路径。
 
 #### Scenario: 并发批准只生效一次
 - **WHEN** 两个调用方同时批准同一个等待审批的运行
@@ -344,6 +344,10 @@ P06 SHALL 生成运行摘要（处理对话数、沉淀笔记、新增规则、S
 #### Scenario: 批准来源留痕
 - **WHEN** 一次批准或取消生效
 - **THEN** 对应审计事件的载荷记录来源渠道
+
+#### Scenario: 主管批准走同一认领原语
+- **WHEN** 主管的批准通过请求检查并生效
+- **THEN** `approved` 审计事件的执行方与载荷里的来源都是 `orca-supervisor`，锁的占用情况与其他来源一样被记录
 
 ### Requirement: 独占锁续期与执行心跳
 取锁 MUST 只有一个实现，其可取条件以「批准与取消的原子认领」的定义为准；启动运行与批准认领 MUST 共用它，且取锁 MUST 同时写入心跳时间。启动运行取锁失败时 MUST 抛出锁冲突异常、不创建运行记录、不写审计。

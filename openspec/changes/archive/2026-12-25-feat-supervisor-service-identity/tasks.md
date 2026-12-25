@@ -15,4 +15,4 @@
 - [x] 11. `AGENTS.md` 包图、单一事实来源表与跨层清单同步 【static】
 - [x] 12. 基线规格三个 `MODIFIED` 块带全原场景、按全权口径改写，并在仓库外做一次归档演练 【static】
 - [x] 13. 从工作树跑 `python scripts/verify_repo.py --frontend` 与 `openspec validate --all --strict` 并留证据 【real】
-- [ ] 14. 在隔离沙箱用真实 `flywheel serve` 进程走通关闭、鉴权、全权访问、启动、挂起、批准、取消、巡检与游标（留给负责人演练；本变更不在真实服务上启用） 【real】
+- [x] 14. 在隔离沙箱用真实 `flywheel serve` 进程走通关闭、鉴权、全权访问、启动、挂起、批准、取消、巡检与游标（留给负责人演练；本变更不在真实服务上启用） 【real】

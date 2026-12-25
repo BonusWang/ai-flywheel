@@ -70,3 +70,28 @@
 - 未做浏览器检查（前端改动只是在触发方式筛选里加一个选项与一个标签）。
 - 已知缺口（design.md §5）：审查记录不在认领事务内；认领的 `approved` 摘要措辞仍是「人工批准放行（来源=…）」；
   状态只读最近 500 个运行；经门户接口用主管令牌批准时来源记为 `portal`（靠 `supervisor_access` 看出位置）。
+
+## 6. 任务 14：隔离沙箱真实 `flywheel serve` 进程演练【real】
+
+演练由独立 worker 在隔离沙箱完成（worktree 等价 `a8659e7`，真实 uvicorn 进程 `127.0.0.1:8798`，全新临时 data 与空 SQLite DB，最小临时 Wiki 副本，进程内桩 runner 零模型调用，投递/调度/飞书全禁）。自动断言 49/49 通过；未发现需修复的代码缺陷；主仓、`E:/wiki`、`data/`、`flywheel.yaml` 与现役服务零改动。沙箱结束后已清理，令牌值全程未打印、证据与 DB 字节中命中 0 次。
+
+| 步骤 | 实测（请求 → 状态码 → 关键证据） |
+|---|---|
+| 1 关闭 | `GET /api/supervisor/status` 无凭据 → **503** `supervisor_disabled`；`GET /api/site/overview`、`GET /api/site/automations` → **200** |
+| 2 鉴权 | `PUT /api/site/config {"supervisor":{"enabled":true}}` → **200**（`restart_required=false`）；令牌文件缺失 → **503** `supervisor_credential_missing`；无 `Authorization` → **401** `supervisor_credential_required`；错 Bearer → **401** `supervisor_credential_invalid`；正确 Bearer → **200**（`source=orca-supervisor`、`authority_version=2`、`approval_mode=always`）；坏令牌文件（非 hex）→ **503** `supervisor_credential_malformed`，恢复后立刻 200（逐请求重读） |
+| 3 全权访问与门禁 | Bearer `GET /api/site/overview`、`/api/site/automations` → **200**，`supervisor_access` 行数仍 0（读不记）；Bearer `PUT /api/site/automations/schedule {"daily_cron":"5 20 * * *"}` → **200**；audit `supervisor_access`（actor=`orca-supervisor`、`entity_type=supervisor`、`entity_id=access`、payload `{method:"PUT", target:"/api/site/automations/schedule", presented_as:"authorization"}`，无令牌）；`GET /api/supervisor/status?probe=1` → **422** `unknown=["probe"]`；`POST /api/supervisor/runs {"phase":"daily","bogus":1}` → **422** `extra_forbidden`；`since=not-a-timestamp` → **400** `invalid_cursor` |
+| 4 启动 | 合成会话 2 个入队；Bearer `POST /api/supervisor/runs {"phase":"daily","session_keys":[...]}` → **200**（`run_id=run-f32b74d635`、`background=true`）；`workflow_runs.trigger_source=supervisor`、`runner_mode=api:sandbox-stub`；audit `run_started`（actor=`supervisor`）与 `planned_doc_routed`（`routed_docs=2`、`unrouted_docs=0`、`route.source=declared`） |
+| 5 挂起 | `GET /api/supervisor/runs/{id}` → `AWAITING_APPROVAL`、`trigger=supervisor`；2 项 `routine_note` 带 `wiki_route` 与 `practice_index_entry` 副作用；`awaiting=[run]`、`work_pending=true`；批准前沙箱 Wiki 无新增文件 |
+| 6 部分批准 | Bearer `POST /api/supervisor/runs/{id}/approve {"approved_indices":[0],"reason":"…","evidence":{…}}` → **200**；最终 `PASS`、`planned_writes[*].approved=[true,false]`、`lock_released=1`；只写出第 0 篇并更新索引，第 1 项目标文件不存在；audit 顺序 `planned_doc_routed` → `awaiting_approval` → **`supervisor_review`**（actor=`orca-supervisor`、`authority_version:2`、`approved_indices:[0]`、`not_approved_indices:[1]`、`approved_categories:{routine_note:1}`、reason、evidence）→ **`approved`**（actor=`orca-supervisor`、`lock_continuously_held:true`、`selected_option="主管批准并写入"`）→ `run_completed`；决策卡 `done`、`selected_option="主管批准并写入"` |
+| 7 取消 | 会话 3 启动 `run-60dc1dfa5a` 挂起；`reject {"reason":"   "}` → **400** `reason_required`；`reject {}` → **422**；带理由 → **200**，最终 `CANCELLED`、P04–P07 `SKIPPED`、`lock_released=1`；audit `rejected`（actor=`orca-supervisor`、`source=orca-supervisor`、带 reason），无 `supervisor_review`/`approved`；Wiki 无变化，会话回 `pending`、队列项回 `queued` |
+| 8 巡检与游标 | `POST /api/supervisor/recover` → **200** `{reaped_count:0, reaped_run_ids:[]}`；`GET /api/supervisor/status?since=<挂起前游标>` → `settled` 两条各报一次（`run-f32b74d635` PASS、`approval_source=orca-supervisor`；`run-60dc1dfa5a` CANCELLED、`approval_source=auto`），`awaiting=[]`；带上次 `next_cursor` 再取 → `settled=[]`、`work_pending=false`，后续调用不重复 |
+
+观察与边界：
+
+- `POST /api/supervisor/runs` 返回 200（非 202），响应 `run:null`、`background:true`、`status:"RUNNING"`，与实现一致。
+- 单次取消的运行在 `settled` 里的 `approval_source="auto"`：实现从 `approved` 事件推导来源，取消事件自带 `source="orca-supervisor"`；符合规格，调用方需知悉。
+- `next_cursor` 每次调用按服务器当前时间前进，「同一游标不重复上报」由 `since` 语义保证。
+- 待审批时原始 detail 的 `planned_writes[*].approved` 默认全 `true`，认领后持久化为 `[true,false]`；`items` 视图不暴露该字段（既有行为，非本变更引入）。
+- 沙箱边界：投递、调度、模型调用与门禁脚本后检（D2）禁用或空置，未覆盖真实 Wiki 的 D2 与飞书/Git 收口；去重保护在演练中真实触发（`practice_near_duplicate` → `unrouted_docs`），非缺陷。
+- 证据等级：**real**（真实进程、HTTP 状态码、SQLite 工作流/决策卡/审计行、真实临时文件写入）；模型调用、外部投递与 D2 脚本部分不声称 real。
+
