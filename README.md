@@ -7,7 +7,7 @@
 *开工查规矩 · 完工交证据 · 沉淀经审批 · 经验抗腐烂*
 
 <p>
-  <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.0.0-146c76?style=flat-square" alt="Version v1.0.0" /></a>
+  <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.1.0-146c76?style=flat-square" alt="Version v1.1.0" /></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/Frontend-React%2019%20%2B%20TS-146c76?style=flat-square&logo=react&logoColor=white" alt="React 19 + TypeScript" />
   <img src="https://img.shields.io/badge/Protocol-MCP%20(7%20Tools%20%C2%B7%204%20Resources)-0f766e?style=flat-square" alt="MCP" />
