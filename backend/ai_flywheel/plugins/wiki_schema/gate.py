@@ -432,7 +432,7 @@ class WikiGate:
         if rel and self.validate_document(rel, content).ok:
             return rel, content
 
-        return normalize_planned_document(
+        normalized = normalize_planned_document(
             route=route,
             relative_path=rel,
             title=title,
@@ -441,6 +441,14 @@ class WikiGate:
             projects_root_rel=self.schema_loader.projects_root_rel(schema),
             source_sessions=source_sessions,
         )
+        if normalized is None:
+            return None
+        new_rel, new_content = normalized
+        if not self.validate_document(new_rel, new_content).ok:
+            # A normalized draft that still fails the contract is not a landing: never
+            # hand an invalid document to P03's approval snapshot.
+            return None
+        return normalized
 
     # ---------------- post-write validation ----------------
 

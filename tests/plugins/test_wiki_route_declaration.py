@@ -4378,3 +4378,228 @@ def test_incident_root_index_rolls_back_atomically_when_postflight_blocks(
     assert not (rt.knowledge.root / rel).exists()
     assert index_path.read_bytes() == preimage
 
+
+
+# ---------------- P04 approved snapshot stability ----------------
+
+# The generic draft shape behind 2026-12-14 #01: eleven raw lines, two sub-headings
+# that map into the 结论 and 适用范围 buckets. The old normalizer turned it into 22
+# body lines (over the T5b budget) by promoting both sub-headings to H3.
+T5B_OVERLONG_DRAFT = textwrap.dedent(
+    """\
+    ## 结论
+    插件迁入 backend/ai_flywheel/plugins/ 后，存量 openspec 与架构文档仍含旧路径，任何判断当前包结构的动作都以代码与 verify_repo.py 结果为准。
+
+    ## 已核实的旧内容
+    - openspec/specs/approval-card-channels/spec.md 约 L366/L370 仍写 adapters.channels.feishu.*
+    - control-plane-console 与 docs/architecture* 仍沿用旧路径与 5+1 表述
+    - frontend/package-lock.json 版本号一并改为 1.0.0，属任务清单外的附带改动
+
+    ## 边界
+    - 本次授权范围不含这些文档，故明确不越权修改，留维护者统一修订
+    - 引用这些文档做设计判断前，先 grep 实际目录确认文件存在
+    """
+)
+
+# What the draft says: its conclusion sentence and its five points, without headings or blanks.
+T5B_DRAFT_POINTS = [line for line in T5B_OVERLONG_DRAFT.splitlines() if line.strip() and not line.startswith("## ")]
+
+
+def test_t5b_normalization_of_a_draft_with_subheadings_is_valid_and_idempotent(tmp_path: Path):
+    rt = _make_runtime(tmp_path)
+    _add_project(rt.knowledge.root, *ALPHA)
+    gate = rt.knowledge.wiki_gate
+    title = "存量spec与架构图旧路径不可作现行包结构依据"
+    summary = "决策留痕：旧 spec 与架构文档仍写已迁移的旧路径。"
+    lite = _declare("alpha-crm", page_type="project-practice-lite")
+
+    rel, md = gate.normalize_planned_document(
+        f"wiki-知识库/projects-项目/{ALPHA[0]}/实战笔记/2026-12-14-存量spec.md",
+        title,
+        summary,
+        T5B_OVERLONG_DRAFT,
+        source_sessions=["claude-code:6b5cd538"],
+        wiki_route=lite,
+    )
+
+    assert rel is not None and md is not None
+    check = gate.validate_document(rel, md)
+    assert check.ok, check.issues
+    body = md.split("---\n", 2)[2].lstrip("\n")
+    assert len(body.splitlines()) <= 20
+    assert "### 已核实的旧内容" not in body and "### 边界" not in body
+    assert "已核实的旧内容" not in body and "边界" not in body
+    # Only the two sub-heading lines are left out: the conclusion sentence and all
+    # five points survive, in the order the draft states them.
+    assert len(T5B_DRAFT_POINTS) == 6
+    found = [body.index(point) for point in T5B_DRAFT_POINTS]
+    assert found == sorted(found)
+    assert "- openspec/specs/approval-card-channels/spec.md 约 L366/L370 仍写 adapters.channels.feishu.*" in body
+    assert "- 引用这些文档做设计判断前，先 grep 实际目录确认文件存在" in body
+    # The session source line is added exactly once in the body.
+    assert body.count("ai-flywheel session: claude-code:6b5cd538") == 1
+    # A second pass over the normalized card is byte-for-byte the same card.
+    assert gate.normalize_planned_document(
+        rel, title, summary, md, source_sessions=["claude-code:6b5cd538"], wiki_route=lite
+    ) == (rel, md)
+
+
+def test_t5b_normalization_does_not_duplicate_a_source_the_draft_already_states(tmp_path: Path):
+    rt = _make_runtime(tmp_path)
+    _add_project(rt.knowledge.root, *ALPHA)
+    gate = rt.knowledge.wiki_gate
+    draft = T5B_OVERLONG_DRAFT + "\n## 来源\n\n- `ai-flywheel session: claude-code:6b5cd538`\n"
+
+    rel, md = gate.normalize_planned_document(
+        f"wiki-知识库/projects-项目/{ALPHA[0]}/实战笔记/2026-12-14-来源去重.md",
+        "来源去重",
+        "来源只应写一次。",
+        draft,
+        source_sessions=["claude-code:6b5cd538"],
+        wiki_route=_declare("alpha-crm", page_type="project-practice-lite"),
+    )
+
+    assert rel is not None and md is not None
+    assert gate.validate_document(rel, md).ok
+    body = md.split("---\n", 2)[2].lstrip("\n")
+    assert body.count("ai-flywheel session: claude-code:6b5cd538") == 1
+
+
+def test_normalize_planned_document_returns_none_when_the_normalized_page_is_still_invalid(tmp_path: Path, monkeypatch):
+    rt = _make_runtime(tmp_path)
+    _add_project(rt.knowledge.root, *ALPHA)
+    gate = rt.knowledge.wiki_gate
+
+    from ai_flywheel.plugins.wiki_schema import t5_adapter
+
+    def _too_long(clean_title, description, layout, sources_list):
+        return (
+            f"# {clean_title}\n\n## 结论\n\n"
+            + "\n".join(f"- 点{i}" for i in range(25))
+            + "\n\n## 适用范围\n\n- 无\n\n## 来源\n\n- x\n"
+        )
+
+    # An overlong T5b body is promoted to T5; a mapper that still yields an invalid
+    # v5 page on the promoted path must be rejected, not handed to approval.
+    monkeypatch.setitem(t5_adapter._CARD_BODY_MAPPERS, "project-practice-lite", _too_long)
+    monkeypatch.setattr(t5_adapter, "_practice_card_body", _too_long)
+
+    assert gate.normalize_planned_document(
+        f"wiki-知识库/projects-项目/{ALPHA[0]}/实战笔记/2026-12-14-仍不合规.md",
+        "仍不合规",
+        "规范化结果仍超限。",
+        T5B_OVERLONG_DRAFT,
+        source_sessions=["claude-code:6b5cd538"],
+        wiki_route=_declare("alpha-crm", page_type="project-practice-lite"),
+    ) is None
+
+
+def test_p03_reports_an_unlandable_document_as_unrouted_instead_of_approving_it(tmp_path: Path, monkeypatch):
+    rt = _api_runtime(tmp_path)
+    _add_project(rt.knowledge.root, *ALPHA)
+    key = _register(rt, "alpha-1", tmp_path / "work" / "alpha-crm")
+    runner = _ModelPlanRunner(
+        [
+            {
+                **_doc("仍不合规的轻记卡", key, _declare("alpha-crm", page_type="project-practice-lite")),
+                "content_preview": T5B_OVERLONG_DRAFT,
+            }
+        ]
+    )
+    monkeypatch.setattr(orchestrator, "build_runner", lambda cfg, fs_store: runner)
+
+    from ai_flywheel.plugins.wiki_schema import t5_adapter
+
+    def _still_invalid(clean_title: str, description: str, layout: object, sources_list: list[str]) -> str:
+        return f"# {clean_title}\n\n## 结论\n\n" + "\n".join("- x" for _ in range(30)) + "\n"
+
+    # Overlong T5b promotes to T5 first; the promoted mapper is also invalid, so the
+    # normalized page still fails validation and must be reported as unrouted.
+    monkeypatch.setitem(t5_adapter._CARD_BODY_MAPPERS, "project-practice-lite", _still_invalid)
+    monkeypatch.setattr(t5_adapter, "_practice_card_body", _still_invalid)
+
+    run = rt.orchestrator.start_run(trigger="test", phase="daily", session_keys=[key])
+
+    assert run.status == RunStatus.PASS, run.error
+    p03 = _node(run, "P03_ROUTE_PLAN")
+    (unrouted,) = p03.payload["unrouted_docs"]
+    assert unrouted["title"] == "仍不合规的轻记卡"
+    assert unrouted["reason_code"] == "landing_failed"
+    assert [w for w in run.planned_writes if w.target_kind == "knowledge_doc"] == []
+
+
+def test_p04_writes_the_approved_t5b_snapshot_after_the_date_rolls_over(tmp_path: Path, monkeypatch):
+    from ai_flywheel.plugins.wiki_schema import t5_adapter
+
+    rt = _api_runtime(tmp_path)
+    rt.cfg.workflow.approval_mode = "always"
+    _add_project(rt.knowledge.root, *ALPHA)
+    key = _register(rt, "alpha-1", tmp_path / "work" / "alpha-crm")
+    runner = _ModelPlanRunner(
+        [
+            {
+                **_doc("存量spec与架构图旧路径不可作现行包结构依据", key, _declare("alpha-crm", page_type="project-practice-lite")),
+                "summary": "决策留痕：旧 spec 与架构文档仍写已迁移的旧路径。",
+                "content_preview": T5B_OVERLONG_DRAFT,
+            }
+        ]
+    )
+    monkeypatch.setattr(orchestrator, "build_runner", lambda cfg, fs_store: runner)
+    monkeypatch.setattr(t5_adapter, "shanghai_today_ymd", lambda: "2026-12-14")
+
+    run = rt.orchestrator.start_run(trigger="test", phase="daily", session_keys=[key])
+    assert run.status == RunStatus.AWAITING_APPROVAL, run.error
+    (planned,) = [w for w in run.planned_writes if w.target_kind == "knowledge_doc"]
+    approved_path = planned.relative_path
+    approved_content = planned.content_preview
+    assert "2026-12-14" in approved_path
+    assert "record_id: 2026-12-14-" in approved_content
+    assert "event_date: '2026-12-14'" in approved_content
+
+    # The approval happens the next day. The approved snapshot is the write.
+    monkeypatch.setattr(t5_adapter, "shanghai_today_ymd", lambda: "2026-12-15")
+    run = rt.orchestrator.approve_and_resume(run.run_id)
+
+    assert run.status == RunStatus.PASS, run.error
+    written = (rt.knowledge.root / approved_path).read_text(encoding="utf-8")
+    assert written == approved_content
+    assert "event_date: '2026-12-14'" in written
+    assert "record_id: 2026-12-14-" in written
+    assert "2026-12-15" not in approved_path
+    assert not list((rt.knowledge.root / "wiki-知识库" / "projects-项目" / ALPHA[0] / "实战笔记").glob("2026-12-15-*"))
+    index_text = (rt.knowledge.root / "wiki-知识库" / "projects-项目" / ALPHA[0] / "实战笔记" / "笔记索引.md").read_text(encoding="utf-8")
+    assert approved_path.removesuffix(".md") in index_text
+    p04 = _node(run, "P04_WRITE_VERIFY")
+    assert approved_path in p04.payload["written_paths"]
+
+
+def test_p04_does_not_call_normalize_after_approval(tmp_path: Path, monkeypatch):
+    rt = _api_runtime(tmp_path)
+    rt.cfg.workflow.approval_mode = "always"
+    _add_project(rt.knowledge.root, *ALPHA)
+    key = _register(rt, "alpha-1", tmp_path / "work" / "alpha-crm")
+    runner = _ModelPlanRunner(
+        [
+            {
+                **_doc("存量spec与架构图旧路径不可作现行包结构依据", key, _declare("alpha-crm", page_type="project-practice-lite")),
+                "summary": "决策留痕：旧 spec 与架构文档仍写已迁移的旧路径。",
+                "content_preview": T5B_OVERLONG_DRAFT,
+            }
+        ]
+    )
+    monkeypatch.setattr(orchestrator, "build_runner", lambda cfg, fs_store: runner)
+
+    run = rt.orchestrator.start_run(trigger="test", phase="daily", session_keys=[key])
+    assert run.status == RunStatus.AWAITING_APPROVAL, run.error
+    (planned,) = [w for w in run.planned_writes if w.target_kind == "knowledge_doc"]
+    approved_path = planned.relative_path
+    approved_content = planned.content_preview
+
+    def _must_not_renormalize(*args, **kwargs):
+        raise AssertionError("P04 must not re-normalize an approved knowledge_doc")
+
+    monkeypatch.setattr(rt.knowledge.wiki_gate, "normalize_planned_document", _must_not_renormalize)
+    run = rt.orchestrator.approve_and_resume(run.run_id)
+
+    assert run.status == RunStatus.PASS, run.error
+    assert (rt.knowledge.root / approved_path).read_text(encoding="utf-8") == approved_content

@@ -78,11 +78,88 @@ def normalize_cron(expr: str) -> str:
     return cleaned
 
 
+#: Weekday names in APScheduler's Monday-first order: the index is ``datetime.weekday()``.
+_WEEKDAY_NAMES: tuple[str, ...] = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def _named_weekday(token: str) -> int:
+    """A weekday name as an APScheduler index. Names read the same on both sides."""
+    lowered = token.lower()
+    if lowered not in _WEEKDAY_NAMES:
+        raise ValueError(f'Invalid weekday name "{token}"')
+    return _WEEKDAY_NAMES.index(lowered)
+
+
+def _weekday_part(part: str) -> set[int]:
+    """The APScheduler weekday indices one comma-separated part of the field stands for."""
+    base, slash, step_text = part.partition("/")
+    step = 1
+    if slash:
+        if not step_text.isdigit() or int(step_text) == 0:
+            raise ValueError(f'Invalid step "{step_text}" in "{part}"')
+        step = int(step_text)
+    if base == "*":
+        return {(number - 1) % 7 for number in range(0, 8, step)}
+    start_text, dash, end_text = base.partition("-")
+    if start_text.isalpha() and (not dash or end_text.isalpha()):
+        # Named weekdays keep APScheduler's Monday-first range order, so every named
+        # expression fires exactly where it did before this translation: `sat-sun` is a
+        # weekend range, `fri/2` runs to Sunday.
+        first = _named_weekday(start_text)
+        last = _named_weekday(end_text) if dash else (6 if slash else first)
+        if last < first:
+            raise ValueError("The minimum value in a range must not be higher than the maximum")
+        return set(range(first, last + 1, step))
+    # Numeric weekdays follow standard crontab order: 0 and 7 are Sunday, 1 is Monday.
+    if not start_text.isdigit() or (dash and not end_text.isdigit()):
+        raise ValueError(f'Unrecognized weekday expression "{part}"')
+    first = int(start_text)
+    if first > 7:
+        raise ValueError(f"The weekday value {first} is higher than the maximum value 7")
+    if dash:
+        last = int(end_text)
+        if last > 7:
+            raise ValueError(f"The weekday value {last} is higher than the maximum value 7")
+    else:
+        # A step after a single value runs to the end of the week, Sunday included.
+        last = 7 if slash else first
+    if last < first:
+        raise ValueError("The minimum value in a range must not be higher than the maximum")
+    return {(number - 1) % 7 for number in range(first, last + 1, step)}
+
+
+def _standard_dow_names(field: str) -> str:
+    """Expand a crontab day-of-week field into the weekday names it stands for.
+
+    Standard crontab counts 0 as Sunday; APScheduler 3.x counts 0 as Monday and
+    documents the mismatch as a historical mistake it cannot fix in the 3.x line.
+    Handing it a numeric field as it stands fires one weekday late, so the field is
+    expanded here (numbers, names, lists, ranges and steps alike) and passed on as
+    names, which both sides read the same way.
+    """
+    days: set[int] = set()
+    for part in field.split(","):
+        days |= _weekday_part(part)
+    return ",".join(_WEEKDAY_NAMES[index] for index in sorted(days))
+
+
 def validate_cron(expr: str) -> tuple[str, CronTrigger]:
-    """Validate a 5-field crontab expression in Asia/Shanghai time."""
+    """Validate a 5-field crontab expression in Asia/Shanghai time.
+
+    The weekday field keeps standard crontab numbering: 0 and 7 are Sunday, 1 is
+    Monday. The returned expression is the user's own, normalized only in whitespace.
+    """
     cleaned = normalize_cron(expr)
+    minute, hour, day, month, dow = cleaned.split(" ")
     try:
-        trigger = CronTrigger.from_crontab(cleaned, timezone=SHANGHAI_TZ)
+        trigger = CronTrigger(
+            minute=minute,
+            hour=hour,
+            day=day,
+            month=month,
+            day_of_week=_standard_dow_names(dow),
+            timezone=SHANGHAI_TZ,
+        )
     except Exception as exc:
         raise ValueError(f"非法的 Cron 表达式 {cleaned!r}：{exc}") from exc
     return cleaned, trigger
