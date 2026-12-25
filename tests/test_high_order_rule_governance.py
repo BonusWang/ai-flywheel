@@ -972,6 +972,9 @@ def test_governance_example_config_and_cross_layer_parked_status():
     assert parsed.governance.block_single_project_rules is defaults.block_single_project_rules is True
 
     types_ts = (REPO_ROOT / "frontend" / "src" / "types.ts").read_text(encoding="utf-8")
+    # `RuleStatus` is generated from the backend models; types.ts re-exports it.
+    generated_ts = (REPO_ROOT / "frontend" / "src" / "generated" / "contract-enums.ts").read_text(encoding="utf-8")
     labels_ts = (REPO_ROOT / "frontend" / "src" / "lib" / "labels.ts").read_text(encoding="utf-8")
-    assert "'parked'" in types_ts
+    assert "RuleStatus" in types_ts
+    assert "'parked'" in generated_ts
     assert "parked: '停放观察'" in labels_ts
