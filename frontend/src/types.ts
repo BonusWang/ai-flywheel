@@ -301,6 +301,8 @@ export interface QueueSyncResult {
 
 export interface PlannedWrite {
   experience_id?: string
+  /** Engine-bound snapshot of the experience candidate this write carries. */
+  experience?: Record<string, unknown> | null
   target_kind: 'knowledge_doc' | 'flywheel_rule' | 'skill_improvement'
   relative_path: string | null
   action: string

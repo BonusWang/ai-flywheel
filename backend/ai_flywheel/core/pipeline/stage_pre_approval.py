@@ -1105,7 +1105,7 @@ class PreApprovalStageRunner:
                 event_type="experience_binding_dropped",
                 actor="p03_plan",
                 summary=(
-                    f"{len(plan_info.unbound_experience_items)} 项写入声称承载经验候选但未完整携带，"
+                    f"{len(plan_info.unbound_experience_items)} 项写入声称承载经验候选但不成立，"
                     "保留为普通写入，不计为经验写入"
                 ),
                 payload={
@@ -1194,7 +1194,7 @@ class PreApprovalStageRunner:
         if plan_info.deferred_skill_candidates:
             notes.append(f"；{len(plan_info.deferred_skill_candidates)} 个重复流程候选未生成 Skill 计划")
         if plan_info.unbound_experience_items:
-            notes.append(f"；{len(plan_info.unbound_experience_items)} 项写入未完整携带经验候选，按普通写入处理")
+            notes.append(f"；{len(plan_info.unbound_experience_items)} 项写入的经验候选声明不成立，按普通写入处理")
         if gate_res.hand_plan.documents_left_out:
             notes.append(
                 f"；{len(gate_res.hand_plan.documents_left_out)} 篇笔记所属会话已手工沉淀（仅治理提炼），未列入计划"

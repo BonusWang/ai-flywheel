@@ -6,10 +6,10 @@ import pytest
 
 from ai_flywheel.adapters.runners.clients import OpenAICompatibleRunner
 from ai_flywheel.adapters.runners.experience import (
-    EXPERIENCE_CARRY_FIELDS,
     bind_experience_writes,
     bind_experiences,
 )
+from ai_flywheel.adapters.runners.normalizers import _normalize_plan_item
 from ai_flywheel.core.experience_feedback import (
     diagnose, experience_metrics, project_experience, shadow_ranking,
 )
@@ -104,10 +104,12 @@ def test_real_receipt_latest_version_bound_and_missing_evidence(make_runtime):
 
 
 # ---------------------------------------------------------------- experience writes in a plan
-# An `experience_id` on a planned write claims that the write carries one P02 experience
-# candidate whole. What happens to a claim that does not hold is the contract under test:
-# the claim is dropped and put on record, the write stays in the plan as an ordinary one,
-# and the batch is never lost over it. The examples below are fictional.
+# An `experience_id` on a planned write declares that the write carries one P02 experience
+# candidate. The engine validates the declaration (candidate of this review + matching source
+# session) and binds the candidate's structured snapshot itself; the planner never copies the
+# candidate fields verbatim. A claim that does not hold is dropped and put on record, the write
+# stays in the plan as an ordinary one, and the batch is never lost over it. The examples below
+# are fictional.
 
 
 def _candidate(session_key="p", **overrides):
@@ -146,6 +148,7 @@ _CARD_LINES = (
     ("verification_method", "- 验证：{}"),
     ("recurrence_condition", "- 复发条件：{}"),
 )
+_ALL_CARRY = tuple(field for field, _ in _CARD_LINES)
 
 
 def _card(candidate, path, *, omit=()):
@@ -166,20 +169,6 @@ def _card(candidate, path, *, omit=()):
             "---\ntitle: 交付前跑真实回归\nfreshness_tier: evolving\nlast_verified: 2026-12-25\n"
             "valid_until: 2027-03-25\n---\n\n# 交付前跑真实回归\n\n## 做法\n" + "\n".join(lines) + "\n"
         ),
-    }
-
-
-def _carrying(candidate, **extra):
-    """The plainest write that carries every field of ``candidate`` verbatim."""
-    parts = [
-        *candidate["scope"], *candidate["exclusions"], *candidate["positive_examples"],
-        *candidate["negative_examples"], candidate["recommended_action"],
-        candidate["verification_method"], candidate["recurrence_condition"],
-    ]
-    return {
-        "target_kind": "knowledge_doc", "action": "create", "title": "经验卡", "summary": "摘要",
-        "relative_path": "lessons/card.md", "source_session_keys": [candidate["session_key"]],
-        "content_preview": "；".join(parts), **extra,
     }
 
 
@@ -222,53 +211,118 @@ def test_bound_write_is_counted_once_and_a_settled_experience_is_not_rewritten()
     assert review["experience_counts"] == {"refused": 1, "merged": 1}
     ref = candidates[0]["experience_id"]
     write = dict(experience_id=ref, source_session_keys=["p"],
-                 content_preview="range other yes no sum run new")
+                 content_preview="# 卡片正文，没有逐字抄写候选字段")
     parsed = {"planned_writes": [write, write]}
+    planned, dropped = bind_experience_writes(parsed, candidates, set())
+    assert dropped == []
+    bound, = planned["planned_writes"]
+    assert bound["experience_id"] == ref
+    snapshot = bound["experience"]
+    assert snapshot["experience_id"] == ref
+    assert snapshot["session_key"] == "p" and snapshot["kind"] == "success"
+    assert snapshot["root_cause_key"] == "check"
+    assert snapshot["scope"] == ["range"] and snapshot["scope"] is not candidates[0]["scope"]
+    assert snapshot["exclusions"] == ["other"]
+    assert snapshot["positive_examples"] == ["yes"] and snapshot["negative_examples"] == ["no"]
+    assert snapshot["recommended_action"] == "sum" and snapshot["verification_method"] == "run"
+    assert snapshot["source"] == "out-1" and snapshot["recurrence_condition"] == "new"
+    assert snapshot["acceptance_evidence"] == ["count"] and snapshot["verification_kind"] == "real"
+    assert snapshot["first_acceptance"] is True and snapshot["confirmation"] == "confirmed"
     # The same experience twice in one plan is bound once.
-    assert bind_experience_writes(parsed, candidates, set()) == ({"planned_writes": [write]}, [])
-    # An experience an earlier approved batch already wrote is not written twice.
     assert bind_experience_writes(parsed, candidates, {ref}) == ({"planned_writes": []}, [])
     assert parsed["planned_writes"] == [write, write]  # the planner's reply is never edited in place
+
+
+def test_a_model_supplied_experience_snapshot_is_stripped_or_overwritten():
+    (candidate,) = _bound([_candidate()], keys=("p",))
+    ref = candidate["experience_id"]
+    forged = {"experience_id": "exp-forged", "kind": "success", "scope": ["伪造"]}
+    plain = {
+        "target_kind": "knowledge_doc", "action": "create", "title": "普通写入", "summary": "摘要",
+        "relative_path": "lessons/plain.md", "content_preview": "正文",
+        "source_session_keys": ["p"], "experience": forged,
+    }
+    claimed = {
+        **plain, "title": "经验写入", "relative_path": "lessons/claimed.md",
+        "experience_id": ref, "experience": forged,
+    }
+
+    planned, dropped = bind_experience_writes({"planned_writes": [plain]}, [candidate], set())
+    assert dropped == [] and "experience" not in planned["planned_writes"][0]
+
+    planned, dropped = bind_experience_writes({"planned_writes": [claimed]}, [candidate], set())
+    assert dropped == [] and planned["planned_writes"][0]["experience"]["experience_id"] == ref
+    assert planned["planned_writes"][0]["experience"]["kind"] == "correction"
+
+    invalid = dict(claimed, experience_id="exp-not-of-this-review")
+    planned, dropped = bind_experience_writes({"planned_writes": [invalid]}, [candidate], set())
+    assert dropped == [(0, ["EXPERIENCE_UNKNOWN"])]
+    assert "experience" not in planned["planned_writes"][0]
+    assert "experience_id" not in planned["planned_writes"][0]
 
 
 def test_a_claim_that_does_not_hold_drops_the_tag_and_is_on_record():
     (candidate,) = _bound([_candidate()], keys=("p",))
     ref = candidate["experience_id"]
-    carrying = dict(_carrying(candidate), experience_id=ref)
-    invented = dict(carrying, experience_id="exp-not-of-this-review")
-    misbound = dict(carrying, source_session_keys=["c"])
+    plain = _card(candidate, "lessons/plain.md", omit=_ALL_CARRY)
+    plain["experience_id"] = ref
+    invented = dict(plain, experience_id="exp-not-of-this-review", relative_path="lessons/invented.md")
+    misbound = dict(plain, source_session_keys=["c"], relative_path="lessons/misbound.md")
     rule = {
         "target_kind": "flywheel_rule", "action": "register_rule", "experience_id": ref,
-        "source_session_keys": ["p"], "rule_payload": {"checklist": [carrying["content_preview"]]},
+        "source_session_keys": ["p"], "rule_payload": {"checklist": ["跑测试"]},
     }
 
     planned, dropped = bind_experience_writes(
-        {"planned_writes": [invented, misbound, carrying, rule]}, [candidate], set()
+        {"planned_writes": [invented, misbound, plain, rule]}, [candidate], set()
     )
 
     # Each write stays in the plan; only the claim that holds keeps its tag.
     assert [w.get("experience_id") for w in planned["planned_writes"]] == [None, None, ref]
-    # `carrying` bound the experience first, so the rule for the same experience is left out.
     assert dropped == [(0, ["EXPERIENCE_UNKNOWN"]), (1, ["EXPERIENCE_SOURCE_MISMATCH"])]
     assert "experience_id" not in planned["planned_writes"][0]
-    # A rule carries the candidate in its payload.
+    assert "experience" not in planned["planned_writes"][0]
+    assert "experience" not in planned["planned_writes"][1]
+    assert planned["planned_writes"][2]["experience"]["experience_id"] == ref
+    # `plain` bound the experience first, so the rule for the same experience is left out.
     (bound_rule,) = bind_experience_writes({"planned_writes": [rule]}, [candidate], set())[0]["planned_writes"]
-    assert bound_rule is rule
+    assert bound_rule["experience_id"] == ref
+    assert bound_rule["experience"]["recommended_action"] == "交付前运行真实回归测试"
+    # The rule's payload is not inspected: binding needs only the id and the source session.
+    assert bound_rule["rule_payload"] == {"checklist": ["跑测试"]}
 
 
-def test_a_rule_that_leaves_a_field_out_of_its_payload_is_not_bound():
+def test_a_rule_binds_without_copying_candidate_fields_into_its_payload():
     (candidate,) = _bound([_candidate()], keys=("p",))
     rule = {
         "target_kind": "flywheel_rule", "action": "register_rule",
         "experience_id": candidate["experience_id"], "source_session_keys": ["p"],
-        # The body would carry every field; a rule is read by its payload, which carries none.
-        "content_preview": _carrying(candidate)["content_preview"], "rule_payload": {"checklist": ["跑测试"]},
+        "rule_payload": {"checklist": ["跑测试"]},
     }
 
     planned, dropped = bind_experience_writes({"planned_writes": [rule]}, [candidate], set())
 
-    assert "experience_id" not in planned["planned_writes"][0]
-    assert dropped == [(0, [f"EXPERIENCE_FIELD_MISSING: {field}" for field in EXPERIENCE_CARRY_FIELDS])]
+    assert dropped == []
+    (bound,) = planned["planned_writes"]
+    assert bound["experience_id"] == candidate["experience_id"]
+    assert bound["experience"]["scope"] == ["交付代码改动"]
+    assert bound["experience"]["verification_method"] == "运行 pytest 并核对失败数为零"
+
+
+def test_skill_improvement_binds_like_any_other_target_kind():
+    (candidate,) = _bound([_candidate()], keys=("p",))
+    skill = {
+        "target_kind": "skill_improvement", "action": "update",
+        "title": "回归验证技能", "summary": "补充交付前回归步骤",
+        "relative_path": "regression-guard/SKILL.md",
+        "content_preview": "## 交付前回归\n\n运行真实回归测试。\n",
+        "source_session_keys": ["p"], "experience_id": candidate["experience_id"],
+    }
+
+    planned, dropped = bind_experience_writes({"planned_writes": [skill]}, [candidate], set())
+
+    assert dropped == []
+    assert planned["planned_writes"][0]["experience"]["experience_id"] == candidate["experience_id"]
 
 
 def test_a_reply_without_a_plan_has_nothing_to_bind():
@@ -289,30 +343,51 @@ def test_unknown_execution_and_untagged_write_do_not_count():
     )
 
 
+def test_planner_supplied_experience_snapshot_is_sanitized_or_ignored():
+    secret = "sk-" + "9" * 32
+    raw = {
+        "target_kind": "knowledge_doc", "action": "create", "title": "带密钥的经验写入",
+        "summary": "摘要", "relative_path": "lessons/secret.md",
+        "content_preview": "正文", "source_session_keys": ["p"],
+        "experience": {"scope": [f"使用 {secret}"]},
+    }
+    write, reasons, _notes, _completed = _normalize_plan_item(
+        raw, default_doc_prefix="lessons", skills_root=None
+    )
+    assert write is None and reasons == ["SECRET_LEAK_BLOCKED"]
+    plain = {k: v for k, v in raw.items() if k != "experience"}
+    write, reasons, _notes, _completed = _normalize_plan_item(
+        {**plain, "experience": "not-a-dict"}, default_doc_prefix="lessons", skills_root=None
+    )
+    assert reasons == [] and write is not None and write.experience is None
+
+
 def test_planner_keeps_an_unproven_experience_write_and_reports_it(make_runtime):
     rt = make_runtime(runner_mode="api")
     (candidate,) = _bound([_candidate(session_key="codex:s1")], keys=("codex:s1",))
     ref = candidate["experience_id"]
     review = {"findings": [], "experience_candidates": [candidate]}
-    rewritten = _card(candidate, "lessons/2026-12-25-card.md", omit=("negative_examples",))
-    rewritten["experience_id"] = ref
+    misbound = _card(candidate, "lessons/2026-12-25-misbound.md", omit=_ALL_CARRY)
+    misbound["source_session_keys"] = ["codex:other"]
+    misbound["experience_id"] = ref
     runner = OpenAICompatibleRunner(rt.cfg, rt.fs_store)
-    runner._call_chat_completion = _Gateway(review, {"planned_writes": [rewritten]})
+    runner._call_chat_completion = _Gateway(review, {"planned_writes": [misbound]})
 
     outcome = runner.plan_writes_detailed(review, [], 8)
 
-    # The planner paraphrased one field away: that costs the claim, never the plan or the node.
+    # The source session is not the candidate's: that costs the claim, never the plan or the node.
     assert [w.experience_id for w in outcome.planned_writes] == [""]
+    assert outcome.planned_writes[0].experience is None
     assert outcome.diagnostics.kept_count == 1 and outcome.diagnostics.dropped_items == []
     assert outcome.diagnostics.unbound_experience_items == [{
         "index": 0, "target_kind": "knowledge_doc", "action": "create",
-        "relative_path": "lessons/2026-12-25-card.md", "title": "交付前跑真实回归",
-        "experience_id": ref, "reasons": ["EXPERIENCE_FIELD_MISSING: negative_examples"],
+        "relative_path": "lessons/2026-12-25-misbound.md", "title": "交付前跑真实回归",
+        "experience_id": ref, "reasons": ["EXPERIENCE_SOURCE_MISMATCH"],
     }]
     assert outcome.diagnostics.to_dict()["unbound_experience_items"] == outcome.diagnostics.unbound_experience_items
 
 
-def test_p03_passes_with_an_unproven_experience_claim_and_only_the_proven_one_settles(make_runtime, monkeypatch):
+def test_p03_passes_with_a_misbound_claim_and_binds_the_proven_one(make_runtime, monkeypatch):
     rt = make_runtime(runner_mode="api", approval_mode="smart")
     rt.register_session(RegisterSessionRequest(
         client="codex", session_id="exp-1", title="交付前跑真实回归", project="demo",
@@ -330,30 +405,44 @@ def test_p03_passes_with_an_unproven_experience_claim_and_only_the_proven_one_se
     }
     review = {"findings": [finding], "mistakes": [], "dissents": [], "repeated_workflows": [],
               "experience_candidates": [candidate]}
-    unproven = _card(candidate, "lessons/2026-12-25-paraphrased.md", omit=("negative_examples",))
-    unproven["experience_id"] = ref
-    proven = _card(candidate, "lessons/2026-12-25-carried.md")
+    misbound = _card(candidate, "lessons/2026-12-25-misbound.md", omit=_ALL_CARRY)
+    misbound["source_session_keys"] = ["codex:other"]
+    misbound["experience_id"] = ref
+    proven = _card(candidate, "lessons/2026-12-25-bound.md", omit=_ALL_CARRY)
     proven["experience_id"] = ref
     monkeypatch.setattr(
-        OpenAICompatibleRunner, "_call_chat_completion", _Gateway(review, {"planned_writes": [unproven, proven]})
+        OpenAICompatibleRunner, "_call_chat_completion", _Gateway(review, {"planned_writes": [misbound, proven]})
     )
 
     run = rt.orchestrator.start_run(trigger="test", phase="daily", session_keys=["codex:exp-1"])
 
-    # Before the fix either claim failed the node and the batch wrote nothing.
     assert run.status == RunStatus.PASS, run.error
     assert [(w.relative_path, w.experience_id) for w in run.planned_writes] == [
-        ("lessons/2026-12-25-paraphrased.md", ""),
-        ("lessons/2026-12-25-carried.md", ref),
+        ("lessons/2026-12-25-misbound.md", ""),
+        ("lessons/2026-12-25-bound.md", ref),
     ]
+    assert run.planned_writes[0].experience is None
+    snapshot = run.planned_writes[1].experience
+    assert snapshot["experience_id"] == ref
+    assert snapshot["recommended_action"] == "交付前运行真实回归测试"
+    assert snapshot["scope"] == ["交付代码改动"]
     p03 = _node(run, "P03_ROUTE_PLAN")
     assert p03.status == NodeStatus.PASS
-    assert "1 项写入未完整携带经验候选，按普通写入处理" in p03.summary
+    assert "1 项写入的经验候选声明不成立，按普通写入处理" in p03.summary
     (record,) = p03.payload["plan_diagnostics"]["unbound_experience_items"]
     assert (record["index"], record["title"], record["reasons"]) == (
-        0, "交付前跑真实回归", ["EXPERIENCE_FIELD_MISSING: negative_examples"]
+        0, "交付前跑真实回归", ["EXPERIENCE_SOURCE_MISMATCH"]
     )
     (event,) = _events(rt, run, "experience_binding_dropped")
     assert event["actor"] == "p03_plan" and event["payload"]["items"] == [record]
-    # Only the write that carried the candidate whole counts as the experience's write.
+    # The persisted run record carries the engine-bound snapshot.
+    with rt.db.connect() as conn:
+        raw = conn.execute(
+            "SELECT planned_writes_json FROM workflow_runs WHERE run_id = ?", (run.run_id,)
+        ).fetchone()["planned_writes_json"]
+    persisted = json.loads(raw)
+    assert persisted[1]["experience"]["experience_id"] == ref
+    assert persisted[1]["experience"]["scope"] == ["交付代码改动"]
+    assert persisted[0]["experience"] is None
+    # Only the write whose declaration held counts as the experience's write.
     assert settled_experiences(rt.cfg.db_path) == {ref}

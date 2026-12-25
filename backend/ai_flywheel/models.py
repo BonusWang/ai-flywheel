@@ -467,6 +467,10 @@ class OutcomeRecord(BaseModel):
 
 class PlannedWrite(BaseModel):
     experience_id: str = ""
+    # Engine-bound snapshot of the P02 experience candidate this write carries. Only the engine
+    # sets it (after validating the `experience_id` claim); a planner-supplied value is untrusted
+    # and is stripped or overwritten before validation.
+    experience: dict[str, Any] | None = None
     target_kind: str  # knowledge_doc | flywheel_rule | skill_improvement
     relative_path: str | None = None
     action: str  # create | update | register_rule

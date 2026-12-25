@@ -226,8 +226,9 @@ def test_p03_prompt_uses_actual_candidates_to_guide_dedupe_and_writes():
     assert "never invent acceptance evidence" in prompt
     assert "Candidates still go through" in prompt
     # The contract states when a write is an experience write, and what an unproven claim means.
-    assert "An experience write is an item that carries one of these candidates whole" in prompt
-    assert "is written without experience_id" in prompt
+    assert "An experience write is an item that carries one of these candidates" in prompt
+    assert "the engine binds the" in prompt and "do NOT copy the seven candidate fields" in prompt
+    assert "An ordinary write omits experience_id" in prompt
     assert 'add "experience_id" (copied verbatim from that entry)' in prompt
 
 
