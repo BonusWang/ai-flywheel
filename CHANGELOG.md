@@ -28,7 +28,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ### Changed
 - **Portal API rejects unknown keys instead of silently dropping them** (`routes/query_guard.py`, `routes/*.py`, `runtime.py`):
-  - The 22 `/api/site/*` request-body models set `extra="forbid"` (unknown keys return 422; OpenAPI shows `additionalProperties: false`), unknown query parameters on `/api/site/*` return 422 listing `unknown` and `allowed`, and `PUT /api/site/config` returns 400 for unknown top-level sections or non-mapping sections. MCP-shared request models stay `extra="ignore"`.
+  - The 19 portal `/api/site/*` request-body models (22 endpoint bindings) set `extra="forbid"` (unknown keys return 422; OpenAPI shows `additionalProperties: false`), unknown query parameters on `/api/site/*` return 422 listing `unknown` and `allowed`, and `PUT /api/site/config` returns 400 for unknown top-level sections or non-mapping sections. MCP-shared request models stay `extra="ignore"`.
   - `scan_project_practice_cards` now raises `WikiGateError` when the project directory is missing, accepts an optional stats dict, and routing evidence records `practice_scan` (project directory, root, scanned files and cards).
 - **Feishu approval-card spec path aligned with plugin isolation** (`openspec/changes/fix-spec-feishu-channel-plugin-path/`, `openspec/specs/approval-card-channels/spec.md`):
   - Corrected 「通道实现的唯一权威位置」 from `adapters.channels.feishu.*` to `ai_flywheel.plugins.feishu.*` (`backend/ai_flywheel/plugins/feishu/`), with `adapters/channels/` keeping only the vendor-neutral `webhook.py` and legacy `core.feishu_*` / `adapters.channels.feishu.*` / `adapters/lark_cli.py` paths remaining retired.

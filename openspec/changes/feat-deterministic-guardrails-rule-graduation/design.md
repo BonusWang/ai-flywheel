@@ -37,7 +37,7 @@
 
 ### D7. 门户请求体 `extra="forbid"`，MCP 共用模型保持 `extra="ignore"`
 
-`routes/{governance,runs,automations}.py` 中的 22 个 `/api/site/*` 请求体模型改为继承本地 `_PortalBody`（`ConfigDict(extra="forbid")`），OpenAPI 组件出现 `additionalProperties: false`。`models.py` 中与 MCP 工具共用的 `RegisterSessionRequest`、`PreflightRequest`、`CreateRuleRequest`、`ReportSignalRequest`、`RecordOutcomeRequest` 保持 `extra="ignore"`：MCP 是公开契约，新增字段不能变成破坏性变更；且 P04 把 LLM 输出归一化成 `CreateRuleRequest`，收紧会改变模型输出容错语义。已核对 `frontend/src/api.ts` 所有门户请求体只发送已声明键，`npm run build` 与既有测试通过。
+`routes/{governance,runs,automations}.py` 中的 19 个 `/api/site/*` 请求体模型（覆盖 22 个端点绑定）改为继承本地 `_PortalBody`（`ConfigDict(extra="forbid")`），OpenAPI 组件出现 `additionalProperties: false`。`models.py` 中与 MCP 工具共用的 `RegisterSessionRequest`、`PreflightRequest`、`CreateRuleRequest`、`ReportSignalRequest`、`RecordOutcomeRequest` 保持 `extra="ignore"`：MCP 是公开契约，新增字段不能变成破坏性变更；且 P04 把 LLM 输出归一化成 `CreateRuleRequest`，收紧会改变模型输出容错语义。已核对 `frontend/src/api.ts` 所有门户请求体只发送已声明键，`npm run build` 与既有测试通过。
 
 ### D8. 未知查询参数由路由依赖按 FastAPI 声明表校验
 
