@@ -11,4 +11,5 @@
 - [x] 5. 刷新 `knowledge-write-gate` 与 `workflow-orchestration` delta（`MODIFIED` 块带全原场景，`workflow-orchestration` 新增 P04 批准快照需求），并更正 `feat-smart-approval-split-and-t5b-precheck` 中 P04 再次调用的过期表述【static】
   - 证据：`openspec validate --all --strict` 全部通过；原场景清点见 evidence.md §5（evidence.md §5）
 - [x] 6. 运行定向套件与全量门禁 `python scripts/verify_repo.py --frontend`、`openspec validate --all --strict` 并记录真实数字【test】
-  - 结果：定向套件 `250 passed in 83.08s`；门禁 hygiene PASS（574 files clean）、openspec PASS（19 passed, 0 failed）、pytest `1563 passed in 380.46s`、frontend PASS；evidence.md §4 与 §6
+  - 结果：定向套件 `250 passed in 83.08s`；门禁 hygiene PASS（574 files clean）、openspec PASS（19 passed, 0 failed）、pytest `1563 passed in 380.46s`、frontend PASS；evidence.md §4 与 §6
+  - 现役真实批次补充（real，2026-12-25，serve 运行 `b987e09`，`run-9e747dc22e`）：daily 批次 8 项常规写入由 smart 分流自动放行、1 项敏感情项拆到 `run-9c0b3a98f3` 待审批；主批次 P04 写入 7 篇笔记 + 1 条规则后 PASS，P07 交付 `Webhook=PASS (200)`。跨日批准场景在新代码上仍未实机复现，本变更的 test 级结论不变。【real】
