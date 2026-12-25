@@ -380,7 +380,11 @@ def test_declaration_agreeing_with_evidence_is_routed(tmp_path: Path):
     )
     assert decision.reason_code == ""
     assert decision.reason == "本篇是该项目的受控写入复盘"
-    assert decision.evidence == {"workspace": [ALPHA[0]], "content": []}
+    assert decision.evidence["workspace"] == [ALPHA[0]]
+    assert decision.evidence["content"] == []
+    scan = decision.evidence["practice_scan"]
+    assert (scan["project_dir"], scan["scanned_files"], scan["scanned_cards"]) == (ALPHA[0], 0, 0)
+    assert scan["root"].replace("\\", "/").endswith(f"/projects-项目/{ALPHA[0]}")
 
 
 def test_declaration_without_any_evidence_is_still_routed(tmp_path: Path):
@@ -393,7 +397,10 @@ def test_declaration_without_any_evidence_is_still_routed(tmp_path: Path):
 
     assert decision.routed is True
     assert decision.project_dir == ALPHA[0]
-    assert decision.evidence == {"workspace": [], "content": []}
+    assert decision.evidence["workspace"] == []
+    assert decision.evidence["content"] == []
+    assert decision.evidence["practice_scan"]["scanned_files"] == 0
+    assert decision.evidence["practice_scan"]["scanned_cards"] == 0
 
 
 def test_several_content_hits_including_the_declared_project_are_not_a_conflict(tmp_path: Path):
@@ -509,7 +516,9 @@ def test_workspace_agreement_outweighs_a_project_mentioned_in_the_draft(tmp_path
     )
 
     assert decision.routed is True
-    assert decision.evidence == {"workspace": [ALPHA[0]], "content": [BETA[0]]}
+    assert decision.evidence["workspace"] == [ALPHA[0]]
+    assert decision.evidence["content"] == [BETA[0]]
+    assert decision.evidence["practice_scan"]["project_dir"] == ALPHA[0]
 
 
 def test_content_evidence_scans_the_whole_draft(tmp_path: Path):
@@ -1046,9 +1055,15 @@ def test_run_routes_knowledge_docs_by_declaration_and_traces_every_verdict(tmp_p
     assert routed["工作区一致复盘"]["route"]["source"] == ROUTE_DECLARED
     assert routed["工作区一致复盘"]["route"]["project"] == ALPHA[0]
     # The workspace path is also part of the search text, so it shows up under both kinds of evidence.
-    assert routed["工作区一致复盘"]["route"]["evidence"] == {"workspace": [ALPHA[0]], "content": [ALPHA[0]]}
+    evidence = routed["工作区一致复盘"]["route"]["evidence"]
+    assert evidence["workspace"] == [ALPHA[0]]
+    assert evidence["content"] == [ALPHA[0]]
+    assert evidence["practice_scan"]["project_dir"] == ALPHA[0]
     # No identifier anywhere and a workspace that matches no project: the declaration alone routes it.
-    assert routed["草稿无项目标识复盘"]["route"]["evidence"] == {"workspace": [], "content": []}
+    evidence = routed["草稿无项目标识复盘"]["route"]["evidence"]
+    assert evidence["workspace"] == []
+    assert evidence["content"] == []
+    assert evidence["practice_scan"]["scanned_cards"] == 0
     assert routed["草稿无项目标识复盘"]["route"]["reason"] == "本篇是该项目的受控写入复盘"
 
     assert unrouted["跨项目治理审计"]["reason_code"] == "declared_none"

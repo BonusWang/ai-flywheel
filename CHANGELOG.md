@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ## [Unreleased]
 
 ### Added
+- **Deterministic guardrails for gate zero-results and cross-side contracts** (`scripts/guardrail_registry.py`, `scripts/arch_guards.py`, `scripts/verify_repo.py`, `scripts/export_frontend_enums.py`, `tests/test_guardrail_positive_controls.py`, `tests/test_contract_ssot.py`):
+  - Added a centralized positive-control registry: every repo-gate and Wiki write-gate checker is exercised against a known-bad sample on each `verify_repo.py` run (repo hygiene, architecture structure, Wiki validator, Wiki postflight, Wiki checker), directory scanners raise on a missing target instead of reporting zero findings, and pytest pins the registry against the live inventories of patterns, credential labels and validator/postflight issue codes.
+  - `verify_repo.py` now validates the scan root against repository markers, prints the actual scan path with scanned/hit counts, enforces minimum scan floors (files, pytest passed, OpenSpec items, Vite modules) and fails closed when credential patterns cannot be loaded.
+  - Added generated `frontend/src/generated/contract-enums.ts` exported from `ai_flywheel.models` by `scripts/export_frontend_enums.py`; drift tests re-export and compare against OpenAPI, and `types.ts` references the generated enums.
 - Evidence-linked experience candidates and per-check knowledge verification. Preflight receipts preserve a shadow ranking, and the overview reports scoped recurrence and missing observations.
 - Versioned main-task evidence on the existing outcome tool. A delivery links its preflights, child evidence, required checks and pending confirmations. Retries replay the original receipt. The overview counts first decisions by delivery.
 - Process-local hook skip counters, full-input retry detection, compact recovery guidance and focused read-only review context. A read-only queue comparison groups risk, correction and retry evidence by parent without changing claim order.
@@ -23,6 +27,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - Added shared `tests/conftest.py` factory fixtures (`repo_root`, `make_runtime`, `make_db`, `register_sample_session`).
 
 ### Changed
+- **Portal API rejects unknown keys instead of silently dropping them** (`routes/query_guard.py`, `routes/*.py`, `runtime.py`):
+  - The 19 portal `/api/site/*` request-body models (22 endpoint bindings) set `extra="forbid"` (unknown keys return 422; OpenAPI shows `additionalProperties: false`), unknown query parameters on `/api/site/*` return 422 listing `unknown` and `allowed`, and `PUT /api/site/config` returns 400 for unknown top-level sections or non-mapping sections. MCP-shared request models stay `extra="ignore"`.
+  - `scan_project_practice_cards` now raises `WikiGateError` when the project directory is missing, accepts an optional stats dict, and routing evidence records `practice_scan` (project directory, root, scanned files and cards).
 - **Feishu approval-card spec path aligned with plugin isolation** (`openspec/changes/fix-spec-feishu-channel-plugin-path/`, `openspec/specs/approval-card-channels/spec.md`):
   - Corrected 「通道实现的唯一权威位置」 from `adapters.channels.feishu.*` to `ai_flywheel.plugins.feishu.*` (`backend/ai_flywheel/plugins/feishu/`), with `adapters/channels/` keeping only the vendor-neutral `webhook.py` and legacy `core.feishu_*` / `adapters.channels.feishu.*` / `adapters/lark_cli.py` paths remaining retired.
 - **Experience writes bind candidates as structured payloads** — P03 writes only need the candidate's `experience_id` and a matching `source_session_keys` entry; the engine binds the validated candidate snapshot onto `PlannedWrite.experience` and persists it, while an unproven claim still just drops the tag and keeps the write as an ordinary one.
@@ -46,6 +53,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - Removed unreferenced private `_foo` symbols from package `__all__` exports in both `adapters/runners/__init__.py` and `plugins/wiki_schema/__init__.py`.
 
 ### Fixed
+- **Dead private-home-repo hygiene regex** (`scripts/verify_repo.py`): the pattern compiled to a literal `1` because `{1}` inside an f-string became a format field, so it had never matched; it now requires `[\\/]+` and is covered by a positive control.
 - **P04 writes the approved snapshot and normalization rejects unlandable pages** (`backend/ai_flywheel/core/pipeline/stage_post_approval.py`, `backend/ai_flywheel/plugins/wiki_schema/{gate,t5_adapter}.py`, `tests/plugins/test_{wiki_route_declaration,t5b_auto_promote}.py`):
   - P04 no longer re-calls `normalize_planned_document` after approval: it re-checks the route and index scope, then writes the approved `relative_path` and `content_preview` verbatim, so cross-day approval keeps the approved date, `record_id` and body.
   - T5b lite rendering keeps draft points in order without promoting H3 subheadings or duplicating an already-stated source, while still auto-promoting a compact rendering over 20 lines to T5 v5; `WikiGate.normalize_planned_document` validates its result before returning and reports an invalid page as unrouted instead of approving it.

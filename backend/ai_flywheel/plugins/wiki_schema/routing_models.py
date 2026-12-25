@@ -490,7 +490,8 @@ class RouteContext:
     #: directory. Only the incident ledger needs it: a card is numbered after the pages
     #: already there and is never a second card of the same session.
     list_documents: Callable[[str], list[str] | None] | None = None
-    #: Read-only scan of active practice-card fingerprints for one project directory.
-    list_practice_cards: Callable[[str], list[dict[str, Any]]] | None = None
+    #: Read-only scan of active practice-card fingerprints for one project directory. It
+    #: receives an optional ``stats`` dict filled with the scanned root and file/card counts.
+    list_practice_cards: Callable[..., list[dict[str, Any]]] | None = None
     #: Optional FTS5 BM25 Top-K shortlist callback ``(terms, project_prefix=..., exclude_path=..., limit=...)``.
     search_practice_fts: Callable[..., dict[str, tuple[int, float]]] | None = None

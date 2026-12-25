@@ -96,6 +96,38 @@ def _load_verify_repo() -> Any:
 verify_repo = _load_verify_repo()
 
 
+def _load_arch_guards() -> Any:
+    """The structural predicates shared with the gate's positive-control registry."""
+    spec = importlib.util.spec_from_file_location(
+        "flywheel_arch_guards", REPO_ROOT / "scripts" / "arch_guards.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+arch_guards = _load_arch_guards()
+
+
+def _backend_sources() -> dict[str, str]:
+    """Every backend source file, keyed by its path relative to ``backend/ai_flywheel``."""
+    backend_root = REPO_ROOT / "backend" / "ai_flywheel"
+    return {
+        path.relative_to(backend_root).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted(backend_root.rglob("*.py"))
+    }
+
+
+def _frontend_sources() -> dict[str, str]:
+    """Every frontend source file, keyed by its path relative to ``frontend/src``."""
+    return {
+        path.relative_to(FRONTEND_SRC).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted(FRONTEND_SRC.rglob("*.ts*"))
+    }
+
+
 def _join(*parts: str) -> str:
     """Join path fragments, so this file does not contain the path it is testing for."""
     return "".join(parts)
@@ -422,15 +454,22 @@ async def test_the_mcp_server_keeps_exactly_seven_tools_and_four_resources(tmp_p
         assert key not in schemas[name].get("required", []), (name, key)
 
 
+def _generated_enum_values(name: str) -> set[str]:
+    """The values of one generated contract enum (`frontend/src/generated/contract-enums.ts`)."""
+    source = (FRONTEND_SRC / "generated" / "contract-enums.ts").read_text(encoding="utf-8")
+    const = re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name).upper() + "_VALUES"
+    match = re.search(rf"export const {const} = \[([^\]]*)\] as const", source)
+    assert match is not None, f"{const} is missing from the generated contract enums"
+    return set(re.findall(r"'([^']+)'", match.group(1)))
+
+
 def test_the_frontend_run_status_union_matches_the_backend_enum():
-    """前端的 `RunStatus` 联合必须与后端枚举逐值对应。"""
+    """前端的 `RunStatus` 引用生成的契约枚举，且与后端枚举逐值对应。"""
     types = (FRONTEND_SRC / "types.ts").read_text(encoding="utf-8")
     block = re.search(r"export interface WorkflowRunRecord \{(.*?)\n\}", types, re.S)
     assert block is not None
-    line = re.search(r"^\s*status:\s*(.+)$", block.group(1), re.M)
-    assert line is not None
-    frontend = set(re.findall(r"'([^']+)'", line.group(1)))
-    assert frontend == {status.value for status in RunStatus}
+    assert re.search(r"^\s*status:\s*RunStatus\s*$", block.group(1), re.M)
+    assert _generated_enum_values("RunStatus") == {status.value for status in RunStatus}
 
 
 def test_the_frontend_labels_cover_every_node_id_and_signal_kind():
@@ -835,16 +874,15 @@ def test_the_builtin_dictionary_covers_every_execution_enum_value(tmp_path: Path
 
 
 def test_the_frontend_queue_types_and_labels_match_the_backend_enums():
-    """前端 `QueueStatus` / `IngressChannel` 联合与标签必须与后端枚举逐值一致。"""
+    """前端 `QueueStatus` / `IngressChannel` 引用生成的契约枚举，且与后端枚举逐值一致。"""
     types = (FRONTEND_SRC / "types.ts").read_text(encoding="utf-8")
+    reexport = re.search(r"export type \{([^}]*)\} from './generated/contract-enums'", types, re.S)
+    assert reexport is not None, "types.ts must re-export the generated contract enums"
+    exported_names = {name.strip() for name in reexport.group(1).split(",") if name.strip()}
+    assert {"QueueStatus", "IngressChannel"} <= exported_names
 
-    def _union(name: str) -> set[str]:
-        line = re.search(rf"export type {name} = ([^\n]+)", types)
-        assert line is not None, f"{name} union is missing from types.ts"
-        return set(re.findall(r"'([^']+)'", line.group(1)))
-
-    assert _union("QueueStatus") == {status.value for status in QueueStatus}
-    assert _union("IngressChannel") == {channel.value for channel in IngressChannel}
+    assert _generated_enum_values("QueueStatus") == {status.value for status in QueueStatus}
+    assert _generated_enum_values("IngressChannel") == {channel.value for channel in IngressChannel}
 
     labels = (FRONTEND_SRC / "lib" / "labels.ts").read_text(encoding="utf-8")
 
@@ -983,165 +1021,42 @@ def test_the_example_config_matches_the_defaults_of_the_new_review_and_plan_sett
 
 def test_no_class_defines_duplicate_methods_and_no_db_mixins_collide():
     """任何类不得重复定义同名方法；FlywheelDB 的仓储 mixin 不得存在同名方法遮蔽。"""
-    import ast
-    from collections import defaultdict
-
-    backend_root = REPO_ROOT / "backend" / "ai_flywheel"
-    dup_methods: list[str] = []
-    for path in sorted(backend_root.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        rel = path.relative_to(backend_root).as_posix()
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.ClassDef):
-                continue
-            seen: dict[str, list[int]] = defaultdict(list)
-            for item in node.body:
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    is_setter = any(
-                        isinstance(d, ast.Attribute) and d.attr == "setter"
-                        for d in item.decorator_list
-                    )
-                    if not is_setter:
-                        seen[item.name].append(item.lineno)
-            for name, lines in sorted(seen.items()):
-                if len(lines) > 1:
-                    dup_methods.append(f"{rel}::{node.name}.{name} at lines {lines}")
+    dup_methods = arch_guards.duplicate_method_definitions(_backend_sources())
     assert dup_methods == [], f"Duplicate method definitions found: {dup_methods}"
 
-    db_dir = backend_root / "storage" / "db"
-    mixin_methods: dict[str, list[str]] = defaultdict(list)
-    for path in sorted(db_dir.glob("*_repo.py")) + [db_dir / "migrations.py"]:
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in tree.body:
-            if isinstance(node, ast.ClassDef):
-                for item in node.body:
-                    if isinstance(item, ast.FunctionDef):
-                        mixin_methods[item.name].append(f"{path.name}:{node.name}:{item.lineno}")
-    collisions = {name: locs for name, locs in sorted(mixin_methods.items()) if len(locs) > 1}
+    db_dir = REPO_ROOT / "backend" / "ai_flywheel" / "storage" / "db"
+    db_sources = {
+        path.name: path.read_text(encoding="utf-8")
+        for path in sorted(db_dir.glob("*_repo.py")) + [db_dir / "migrations.py"]
+    }
+    assert len(db_sources) >= 5, f"only {len(db_sources)} db repository file(s) scanned"
+    collisions = arch_guards.mixin_method_collisions(db_sources)
     assert collisions == {}, f"FlywheelDB mixin method collisions: {collisions}"
 
 
-_SHARED_LEAF_PRIMITIVES = frozenset(
-    {
-        "ai_flywheel.models",
-        "ai_flywheel.config",
-        "ai_flywheel.core.time_utils",
-        "ai_flywheel.core.privacy",
-        "ai_flywheel.core.markdown_utils",
-        "ai_flywheel.core.approval_channel",
-        "ai_flywheel.plugins",
-        "ai_flywheel.plugins.contracts",
-    }
-)
-
-_DEPRECATED_SHIM_MODULES = frozenset(
-    {
-        "ai_flywheel.adapters.wiki_gate",
-        "ai_flywheel.adapters.wiki",
-        "ai_flywheel.adapters.channels.feishu",
-        "ai_flywheel.adapters.lark_cli",
-        "ai_flywheel.core.feishu_card",
-        "ai_flywheel.core.feishu_channel",
-        "ai_flywheel.core.feishu_listen",
-        "ai_flywheel.core.feishu_check",
-    }
-)
-
-# Zero upward layer exceptions across the backend (PD-002 resolved in B10).
-_KNOWN_LAYER_EXCEPTIONS: frozenset[tuple[str, str]] = frozenset()
+_SHARED_LEAF_PRIMITIVES = arch_guards.SHARED_LEAF_PRIMITIVES
+_DEPRECATED_SHIM_MODULES = arch_guards.DEPRECATED_SHIM_MODULES
+_KNOWN_LAYER_EXCEPTIONS = arch_guards.KNOWN_LAYER_EXCEPTIONS
+_LAYER_RANK = arch_guards.LAYER_RANK
+_layer = arch_guards.layer
+_layer_direction_violations = arch_guards.layer_direction_violations
+_is_module_or_child = arch_guards.is_module_or_child
+_is_plugin_assembly_point = arch_guards.is_plugin_assembly_point
+_runtime_cycles = arch_guards.runtime_cycles
 
 
 def _backend_runtime_import_graph() -> dict[str, set[str]]:
     """Runtime-only internal import graph of ``ai_flywheel`` (skipping ``if TYPE_CHECKING:``)."""
-    import ast
-    from collections import defaultdict
-
-    backend_root = REPO_ROOT / "backend" / "ai_flywheel"
-    edges: dict[str, set[str]] = defaultdict(set)
-
-    def _module_name(path: Path) -> str:
-        rel = path.relative_to(backend_root).with_suffix("")
-        parts = list(rel.parts)
-        if parts[-1] == "__init__":
-            parts = parts[:-1]
-        return "ai_flywheel" + ("." + ".".join(parts) if parts else "")
-
-    for path in sorted(backend_root.rglob("*.py")):
-        mod = _module_name(path)
-        edges.setdefault(mod, set())
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-
-        class _Visitor(ast.NodeVisitor):
-            def visit_If(self, node: ast.If) -> None:
-                if isinstance(node.test, ast.Name) and node.test.id == "TYPE_CHECKING":
-                    return
-                self.generic_visit(node)
-
-            def visit_Import(self, node: ast.Import) -> None:
-                for alias in node.names:
-                    if alias.name.startswith("ai_flywheel"):
-                        edges[mod].add(alias.name)
-
-            def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-                if node.module and node.module.startswith("ai_flywheel"):
-                    edges[mod].add(node.module)
-                elif node.level > 0:
-                    base = mod.split(".")
-                    if path.name != "__init__.py":
-                        base = base[:-1]
-                    up = node.level - 1
-                    if up > 0:
-                        base = base[:-up]
-                    target = ".".join(base + ([node.module] if node.module else []))
-                    edges[mod].add(target)
-
-        _Visitor().visit(tree)
-
-    return edges
-
-
-def _runtime_cycles(edges: dict[str, set[str]]) -> list[list[str]]:
-    """Every strongly connected component of more than one module, each sorted."""
-    idx = 0
-    indices: dict[str, int] = {}
-    low: dict[str, int] = {}
-    stack: list[str] = []
-    on_stack: set[str] = set()
-    cycles: list[list[str]] = []
-
-    def _strongconnect(v: str) -> None:
-        nonlocal idx
-        indices[v] = low[v] = idx
-        idx += 1
-        stack.append(v)
-        on_stack.add(v)
-        for w in sorted(edges.get(v, ())):
-            if w not in indices:
-                _strongconnect(w)
-                low[v] = min(low[v], low[w])
-            elif w in on_stack:
-                low[v] = min(low[v], indices[w])
-        if low[v] == indices[v]:
-            comp: list[str] = []
-            while True:
-                w = stack.pop()
-                on_stack.remove(w)
-                comp.append(w)
-                if w == v:
-                    break
-            if len(comp) > 1:
-                cycles.append(sorted(comp))
-
-    for node in sorted(set(edges) | {t for ts in edges.values() for t in ts}):
-        if node not in indices:
-            _strongconnect(node)
-
-    return cycles
+    return arch_guards.runtime_import_edges(_backend_sources())
 
 
 def test_no_runtime_circular_imports_in_backend():
     """后端运行时模块依赖图必须是有向无环图（DAG），禁止引入循环依赖。"""
-    cycles = _runtime_cycles(_backend_runtime_import_graph())
+    sources = _backend_sources()
+    assert len(sources) >= 100, f"only {len(sources)} backend source file(s) scanned"
+    edges = arch_guards.runtime_import_edges(sources)
+    assert len(edges) == len(sources)
+    cycles = _runtime_cycles(edges)
     assert cycles == [], f"Runtime circular imports detected: {cycles}"
 
 
@@ -1159,8 +1074,6 @@ def test_the_cycle_guard_catches_a_plugin_boundary_cycle():
 
 def test_no_production_code_imports_legacy_shims():
     """已清理的历史兼容壳与旧插件路径不得回流到代码库，且任何后端或测试代码不得再引用它们。"""
-    import ast
-
     backend_root = REPO_ROOT / "backend" / "ai_flywheel"
     expected_gone = (
         backend_root / "adapters" / "wiki_gate.py",
@@ -1187,70 +1100,22 @@ def test_no_production_code_imports_legacy_shims():
     surviving = [p.relative_to(REPO_ROOT).as_posix() for p in expected_gone if _is_real_surviving_path(p)]
     assert surviving == [], f"Deleted legacy shim / migrated plugin path(s) reappeared: {surviving}"
 
-    def _matches_deprecated(mod_name: str) -> bool:
-        return any(mod_name == dep or mod_name.startswith(dep + ".") for dep in _DEPRECATED_SHIM_MODULES)
-
-    offenders: list[str] = []
-    for root_dir in (backend_root, REPO_ROOT / "tests"):
-        for path in sorted(root_dir.rglob("*.py")):
-            rel = path.relative_to(REPO_ROOT).as_posix()
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        if _matches_deprecated(alias.name):
-                            offenders.append(f"{rel} -> {alias.name}")
-                elif isinstance(node, ast.ImportFrom) and node.module:
-                    if _matches_deprecated(node.module):
-                        offenders.append(f"{rel} -> {node.module}")
-                    for alias in node.names:
-                        cand = f"{node.module}.{alias.name}"
-                        if _matches_deprecated(cand):
-                            offenders.append(f"{rel} -> {cand}")
+    sources = dict(_backend_sources())
+    sources.update(
+        {
+            f"tests/{path.relative_to(REPO_ROOT / 'tests').as_posix()}": path.read_text(encoding="utf-8")
+            for path in sorted((REPO_ROOT / "tests").rglob("*.py"))
+        }
+    )
+    assert len(sources) >= 100, f"only {len(sources)} source file(s) scanned"
+    offenders = arch_guards.legacy_shim_import_offenders(sources)
     assert offenders == [], f"Legacy shim / migrated plugin import(s) found: {offenders}"
 
 
 def test_shared_leaf_primitives_have_no_upward_dependencies():
     """共享叶子原语（models/config/time_utils/privacy/markdown_utils/approval_channel/plugins.contracts）不得向上依赖。"""
-    edges = _backend_runtime_import_graph()
-    allowed = _SHARED_LEAF_PRIMITIVES | {"ai_flywheel"}
-    offenders: list[str] = []
-    for mod in sorted(_SHARED_LEAF_PRIMITIVES):
-        for target in sorted(edges.get(mod, ())):
-            if target not in allowed:
-                offenders.append(f"{mod} -> {target}")
+    offenders = arch_guards.shared_leaf_upward_deps(_backend_runtime_import_graph())
     assert offenders == [], f"Shared leaf primitive has upward dependency: {offenders}"
-
-
-_LAYER_RANK = {"entry": 6, "runtime": 5, "core": 4, "adapters": 3, "plugins": 2, "storage": 1, "leaf": 0}
-
-
-def _layer(mod: str) -> str:
-    if mod == "ai_flywheel" or mod in _SHARED_LEAF_PRIMITIVES:
-        return "leaf"
-    parts = mod.split(".")
-    top = parts[1] if len(parts) > 1 else ""
-    if top in {"app", "cli", "mcp_server", "routes"}:
-        return "entry"
-    if top in {"runtime", "core", "adapters", "plugins", "storage"}:
-        return top
-    return "leaf"
-
-
-def _layer_direction_violations(edges: dict[str, set[str]]) -> list[str]:
-    """Every edge that points up the layer order instead of down."""
-    violations: list[str] = []
-    for src, targets in sorted(edges.items()):
-        if src in _DEPRECATED_SHIM_MODULES:
-            continue
-        sl = _layer(src)
-        for target in sorted(targets):
-            tl = _layer(target)
-            if tl == "leaf" or sl == "leaf":
-                continue
-            if _LAYER_RANK[sl] < _LAYER_RANK[tl] and (src, target) not in _KNOWN_LAYER_EXCEPTIONS:
-                violations.append(f"[{sl}->{tl}] {src} -> {target}")
-    return violations
 
 
 def test_backend_respects_layered_dependency_direction():
@@ -1283,59 +1148,18 @@ def test_the_layer_guard_places_plugins_below_the_kernel_adapters():
     ]
 
 
-def _is_module_or_child(mod: str, prefix: str) -> bool:
-    return mod == prefix or mod.startswith(prefix + ".")
-
-
-def _is_plugin_assembly_point(mod: str) -> bool:
-    """The only kernel modules that may import a concrete plugin.
-
-    ``runtime.py`` and ``adapters/delivery.py`` assemble the Feishu channel; the
-    knowledge adapters, the runners and the pipeline use the Wiki contract. Anything
-    else in the kernel takes what it needs from ``plugins.contracts``.
-    """
-    if mod in {"ai_flywheel.runtime", "ai_flywheel.adapters.delivery"}:
-        return True
-    if mod == "ai_flywheel.adapters.knowledge" or mod.startswith("ai_flywheel.adapters.knowledge_"):
-        return True
-    return _is_module_or_child(mod, "ai_flywheel.adapters.runners") or _is_module_or_child(
-        mod, "ai_flywheel.core.pipeline"
-    )
-
-
 #: Every concrete plugin, as the dotted package the import graph names.
 _CONCRETE_PLUGINS: tuple[str, ...] = tuple(f"ai_flywheel.plugins.{name}" for name in PLUGIN_NAMES)
 
 
-def _plugin_isolation_violations(edges: dict[str, set[str]]) -> list[str]:
-    """Every import that crosses the plugin boundary where it must not.
+def test_the_shared_plugin_list_matches_the_contracts_constant():
+    """`arch_guards.DEFAULT_CONCRETE_PLUGINS` 是 `PLUGIN_NAMES` 的镜像，两侧必须一致。"""
+    assert tuple(arch_guards.DEFAULT_CONCRETE_PLUGINS) == _CONCRETE_PLUGINS
 
-    1. ``storage/`` never imports ``plugins/`` — not even ``plugins.contracts``.
-    2. ``core/`` never imports ``plugins.feishu``: the orchestrator and the runtime
-       know the channel only as ``core.approval_channel.ApprovalChannel``.
-    3. A concrete plugin (``plugins.wiki_schema`` / ``plugins.feishu``) is imported
-       only by its own modules or by an assembly point (``_is_plugin_assembly_point``).
-    """
-    violations: list[str] = []
-    for src, targets in sorted(edges.items()):
-        for target in sorted(targets):
-            if _is_module_or_child(src, "ai_flywheel.storage") and _is_module_or_child(
-                target, "ai_flywheel.plugins"
-            ):
-                violations.append(f"[storage->plugins] {src} -> {target}")
-                continue
-            if _is_module_or_child(src, "ai_flywheel.core") and _is_module_or_child(
-                target, "ai_flywheel.plugins.feishu"
-            ):
-                violations.append(f"[core->plugins.feishu] {src} -> {target}")
-                continue
-            for plugin in _CONCRETE_PLUGINS:
-                if not _is_module_or_child(target, plugin):
-                    continue
-                if _is_module_or_child(src, plugin) or _is_plugin_assembly_point(src):
-                    continue
-                violations.append(f"[kernel->plugins] {src} -> {target}")
-    return violations
+
+def _plugin_isolation_violations(edges: dict[str, set[str]]) -> list[str]:
+    """Every import that crosses the plugin boundary where it must not (same predicate as the gate)."""
+    return arch_guards.plugin_isolation_violations(edges, concrete_plugins=_CONCRETE_PLUGINS)
 
 
 def test_the_kernel_reaches_the_plugins_only_through_the_assembly_points():
@@ -1479,146 +1303,17 @@ def test_the_contracts_module_and_the_plugin_package_load_no_plugin():
 
 def test_no_ad_hoc_frontmatter_splitting_outside_markdown_utils():
     """Markdown frontmatter 解析必须走 core.markdown_utils，禁止再散落 .split('---', 2)。"""
-    backend_root = REPO_ROOT / "backend" / "ai_flywheel"
-    offenders: list[str] = []
-    pattern = re.compile(r'\.split\(\s*["\']---["\']\s*,\s*2\s*\)')
-    for path in sorted(backend_root.rglob("*.py")):
-        rel = path.relative_to(backend_root).as_posix()
-        if rel == "core/markdown_utils.py":
-            continue
-        text = path.read_text(encoding="utf-8")
-        if pattern.search(text):
-            offenders.append(rel)
+    sources = _backend_sources()
+    assert len(sources) >= 100, f"only {len(sources)} backend source file(s) scanned"
+    offenders = arch_guards.ad_hoc_frontmatter_split_offenders(sources)
     assert offenders == [], f"Ad-hoc frontmatter split('---', 2) found in: {offenders}"
-
-
-_FORBIDDEN_SENSITIVITY_SYMBOLS = frozenset(
-    {
-        "_is_private_sensitive_fm",
-        "_fm_is_sensitive",
-        "_CONTAINS_CREDENTIALS_LINE_RE",
-        "_SENSITIVITY_LINE_RE",
-    }
-)
-_FORBIDDEN_FRONTMATTER_SYMBOLS = frozenset(
-    {
-        "_read_frontmatter_only",
-        "_DRAFT_FRONTMATTER_RE",
-    }
-)
-_TRUTHY_CRED_LITERALS = frozenset({"true", "yes", "on"})
 
 
 def _find_duplicate_sensitivity_or_frontmatter_parsers(
     source: str, rel: str
 ) -> list[str]:
     """Detect ad-hoc sensitivity or frontmatter parsers outside their leaf SSOT modules."""
-    import ast
-
-    tree = ast.parse(source, filename=rel)
-    findings: list[str] = []
-
-    def _is_triple_dash_cmp(node: ast.AST) -> bool:
-        if not isinstance(node, ast.Compare):
-            return False
-        if not any(isinstance(op, (ast.Eq, ast.NotEq)) for op in node.ops):
-            return False
-        return any(
-            isinstance(comp, ast.Constant) and comp.value == "---"
-            for comp in node.comparators
-        )
-
-    def _calls_yaml_safe_load(node: ast.AST) -> bool:
-        for sub in ast.walk(node):
-            if not isinstance(sub, ast.Call):
-                continue
-            func = sub.func
-            if isinstance(func, ast.Attribute) and func.attr == "safe_load":
-                return True
-            if isinstance(func, ast.Name) and func.id == "safe_load":
-                return True
-        return False
-
-    def _has_ad_hoc_contains_credentials_parse(node: ast.AST) -> bool:
-        mentions_key = any(
-            isinstance(sub, ast.Constant) and sub.value == "contains_credentials"
-            for sub in ast.walk(node)
-        )
-        if not mentions_key:
-            return False
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Compare):
-                # `raw_creds is True` / `fm.get("contains_credentials") == True`
-                if any(isinstance(op, (ast.Is, ast.Eq)) for op in sub.ops) and any(
-                    isinstance(comp, ast.Constant) and comp.value is True
-                    for comp in sub.comparators
-                ):
-                    return True
-                # `str(...).lower() in {"1", "true", "yes", "on"}`
-                if any(isinstance(op, (ast.In, ast.NotIn)) for op in sub.ops):
-                    for comp in sub.comparators:
-                        if isinstance(comp, (ast.Set, ast.Tuple, ast.List)):
-                            str_elts = {
-                                el.value.lower()
-                                for el in comp.elts
-                                if isinstance(el, ast.Constant) and isinstance(el.value, str)
-                            }
-                            if len(str_elts & _TRUTHY_CRED_LITERALS) >= 2:
-                                return True
-        return False
-
-    # 1. Forbidden duplicate symbol definitions or regex literals.
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if rel != "core/privacy.py" and node.name in _FORBIDDEN_SENSITIVITY_SYMBOLS:
-                findings.append(f"{rel}:{node.lineno}: duplicate sensitivity helper `{node.name}`")
-            if rel != "core/markdown_utils.py" and node.name in _FORBIDDEN_FRONTMATTER_SYMBOLS:
-                findings.append(f"{rel}:{node.lineno}: duplicate frontmatter helper `{node.name}`")
-        elif isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    if rel != "core/privacy.py" and target.id in _FORBIDDEN_SENSITIVITY_SYMBOLS:
-                        findings.append(f"{rel}:{node.lineno}: duplicate sensitivity symbol `{target.id}`")
-                    if rel != "core/markdown_utils.py" and target.id in _FORBIDDEN_FRONTMATTER_SYMBOLS:
-                        findings.append(f"{rel}:{node.lineno}: duplicate frontmatter symbol `{target.id}`")
-        elif isinstance(node, ast.Call):
-            func = node.func
-            is_re_compile = (
-                isinstance(func, ast.Attribute)
-                and func.attr == "compile"
-                and isinstance(func.value, ast.Name)
-                and func.value.id == "re"
-            )
-            if is_re_compile and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
-                pat = node.args[0].value
-                if rel != "core/privacy.py" and re.search(r"contains_credentials\s*:", pat):
-                    findings.append(f"{rel}:{node.lineno}: ad-hoc contains_credentials regex parser")
-                if rel != "core/markdown_utils.py" and re.search(r"(?:\\A|\^)[^\n]*---[^\n]*---", pat):
-                    findings.append(f"{rel}:{node.lineno}: ad-hoc frontmatter regex parser")
-
-    # 2. Function-level structural checks (ad-hoc contains_credentials parsing & line-loop YAML frontmatter parsers).
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        if rel != "core/privacy.py" and _has_ad_hoc_contains_credentials_parse(node):
-            findings.append(
-                f"{rel}:{node.lineno}::{node.name}: ad-hoc contains_credentials boolean/string parsing"
-            )
-        if rel != "core/markdown_utils.py":
-            has_dash_loop = any(
-                any(_is_triple_dash_cmp(sub) for sub in ast.walk(loop))
-                for loop in ast.walk(node)
-                if isinstance(loop, (ast.For, ast.While))
-            )
-            if has_dash_loop and _calls_yaml_safe_load(node):
-                findings.append(
-                    f"{rel}:{node.lineno}::{node.name}: ad-hoc '---' line-loop frontmatter YAML parser"
-                )
-
-    if rel != "core/markdown_utils.py" and re.search(r'\.split\(\s*["\']---["\']\s*,\s*2\s*\)', source):
-        findings.append(f"{rel}: ad-hoc .split('---', 2)")
-
-    return findings
+    return arch_guards.sensitivity_parser_offenders(source, rel)
 
 
 def test_no_duplicate_sensitivity_or_frontmatter_parsers():
@@ -1638,12 +1333,12 @@ def test_no_duplicate_sensitivity_or_frontmatter_parsers():
     for routine_fm in (None, {}, {"sensitivity": "public"}, {"contains_credentials": False}, {"contains_credentials": "false"}):
         assert is_sensitive_frontmatter(routine_fm) is False, routine_fm
 
-    backend_root = REPO_ROOT / "backend" / "ai_flywheel"
+    sources = _backend_sources()
+    assert len(sources) >= 100, f"only {len(sources)} backend source file(s) scanned"
     offenders: list[str] = []
-    for path in sorted(backend_root.rglob("*.py")):
-        rel = path.relative_to(backend_root).as_posix()
+    for rel, source in sorted(sources.items()):
         offenders.extend(
-            _find_duplicate_sensitivity_or_frontmatter_parsers(path.read_text(encoding="utf-8"), rel)
+            _find_duplicate_sensitivity_or_frontmatter_parsers(source, rel)
         )
     assert offenders == [], f"Duplicate sensitivity/frontmatter parsers found: {offenders}"
 
@@ -1674,32 +1369,21 @@ def test_no_duplicate_sensitivity_or_frontmatter_parsers():
 
 def test_frontend_http_transport_is_centralized():
     """前端 HTTP 请求必须统一收口在 api.ts，SSE 连接统一收口在 App.tsx。"""
-    fetch_offenders: list[str] = []
-    sse_offenders: list[str] = []
-    for path in sorted(FRONTEND_SRC.rglob("*.ts*")):
-        rel = path.relative_to(FRONTEND_SRC).as_posix()
-        text = path.read_text(encoding="utf-8")
-        if rel != "api.ts" and re.search(r"\bfetch\s*\(", text):
-            fetch_offenders.append(rel)
-        if rel != "App.tsx" and re.search(r"\bnew\s+EventSource\s*\(", text):
-            sse_offenders.append(rel)
+    sources = _frontend_sources()
+    assert len(sources) >= 50, f"only {len(sources)} frontend source file(s) scanned"
+    fetch_offenders = arch_guards.frontend_direct_fetch_offenders(sources)
+    sse_offenders = arch_guards.frontend_event_source_offenders(sources)
     assert fetch_offenders == [], f"Direct fetch() outside api.ts: {fetch_offenders}"
     assert sse_offenders == [], f"Direct EventSource() outside App.tsx: {sse_offenders}"
+    assert "api.ts" in sources and "App.tsx" in sources
 
 
 def test_frontend_has_no_catch_any_or_as_any():
     """前端捕获异常必须使用 unknown + lib/errors.ts:errorMessage，且禁止使用 as any 强转。"""
-    catch_any_re = re.compile(r"(?:\bcatch\s*\([^)]*:\s*any\b|\.catch\s*\(\s*\([^)]*:\s*any\b)")
-    as_any_re = re.compile(r"\bas\s+any\b")
-    catch_offenders: list[str] = []
-    cast_offenders: list[str] = []
-    for path in sorted(FRONTEND_SRC.rglob("*.ts*")):
-        rel = path.relative_to(FRONTEND_SRC).as_posix()
-        text = path.read_text(encoding="utf-8")
-        if catch_any_re.search(text):
-            catch_offenders.append(rel)
-        if as_any_re.search(text):
-            cast_offenders.append(rel)
+    sources = _frontend_sources()
+    assert len(sources) >= 50, f"only {len(sources)} frontend source file(s) scanned"
+    catch_offenders = arch_guards.frontend_typed_any_catch_offenders(sources)
+    cast_offenders = arch_guards.frontend_as_any_offenders(sources)
     assert catch_offenders == [], f"catch (...: any) found in frontend/src: {catch_offenders}"
     assert cast_offenders == [], f"`as any` cast found in frontend/src: {cast_offenders}"
 

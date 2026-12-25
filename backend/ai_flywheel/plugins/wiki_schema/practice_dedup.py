@@ -27,6 +27,7 @@ from ai_flywheel.core.markdown_utils import (
     strip_markdown_boilerplate,
 )
 from ai_flywheel.core.privacy import is_sensitive_frontmatter
+from ai_flywheel.plugins.wiki_schema.schema import WikiGateError
 
 ENTITY_KEYED_KINDS: frozenset[str] = frozenset({"ddl", "service-card"})
 PRACTICE_CARD_TYPES: frozenset[str] = frozenset({"project-practice-note", "project-practice-lite"})
@@ -236,12 +237,26 @@ def scan_project_practice_cards(
     wiki_root: Path,
     projects_root_rel: str,
     project_dir: str,
+    *,
+    stats: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Read-only scan of active non-sensitive practice cards in one project directory."""
+    """Read-only scan of active non-sensitive practice cards in one project directory.
+
+    ``stats`` (optional, filled in place) receives the scanned root, the number of markdown
+    files examined and the number of fingerprints returned: a zero-card answer then says
+    what was actually scanned.
+
+    A missing project directory raises ``WikiGateError`` instead of returning an empty list:
+    the dedupe guard asks this scan "is this card already on disk?", and a missing directory
+    that answered "no cards" would silently disable the guard.
+    """
     proj_root = wiki_root / projects_root_rel / project_dir
     if not proj_root.is_dir():
-        return []
+        raise WikiGateError(
+            f"practice scan root {proj_root} does not exist; refusing to report zero practice cards"
+        )
     cards: list[dict[str, Any]] = []
+    scanned_files = 0
     for subdir_name in ("实战笔记", "practice"):
         practice_dir = proj_root / subdir_name
         if not practice_dir.is_dir():
@@ -249,6 +264,7 @@ def scan_project_practice_cards(
         for md in sorted(practice_dir.glob("*.md")):
             if md.name in {"笔记索引.md", "index.md"} or md.name.startswith(".") or md.name.startswith("archive-"):
                 continue
+            scanned_files += 1
             fm, has_fm = read_frontmatter_only(md)
             if is_sensitive_frontmatter(fm):
                 continue
@@ -288,6 +304,14 @@ def scan_project_practice_cards(
                     scope="on_disk",
                 )
             )
+    if stats is not None:
+        stats.update(
+            {
+                "root": str(proj_root),
+                "scanned_files": scanned_files,
+                "scanned_cards": len(cards),
+            }
+        )
     return cards
 
 

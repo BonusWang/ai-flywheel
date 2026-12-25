@@ -3,19 +3,20 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 from starlette.concurrency import run_in_threadpool
 
 from ai_flywheel import __version__
 from ai_flywheel.core.connect_templates import build_client_connect_guides
 from ai_flywheel.core.publication import MCP_TOOL_CATALOG
+from ai_flywheel.routes.query_guard import reject_unknown_query_params
 from ai_flywheel.runtime import FlywheelRuntime
 from ai_flywheel.storage.seed import seed_demo_data
 
 
 def build_overview_router(rt: FlywheelRuntime) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(dependencies=[Depends(reject_unknown_query_params)])
 
     # ---------------- Public Unified Layer (AIHOT-inspired) ----------------
     @router.get("/health")

@@ -224,8 +224,8 @@ class WikiGate:
             validate_document=self.validate_document,
             read_document=self.read_domain_page,
             list_documents=self.list_ledger_documents,
-            list_practice_cards=lambda proj_dir: scan_project_practice_cards(
-                self.root, projects_root_rel, proj_dir
+            list_practice_cards=lambda proj_dir, stats=None: scan_project_practice_cards(
+                self.root, projects_root_rel, proj_dir, stats=stats
             ),
             search_practice_fts=self._fts_shortlist_fn,
         )
