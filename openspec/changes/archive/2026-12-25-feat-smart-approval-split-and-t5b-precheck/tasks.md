@@ -9,3 +9,4 @@
 - [x] 7. 更新前端 `frontend/src/types.ts`、`frontend/src/lib/labels.ts`（`approval_split: '敏感情项分流'`）、`frontend/src/api.ts` 与 `frontend/src/pages/AutomationsPage.tsx`（`smart` 分层开关、阈值输入、策略摘要与硬护栏提示）并通过 `npm run build` 验证 【test】
 - [x] 8. 合并全部变更后运行全仓门禁 `python scripts/verify_repo.py --frontend` 与形式化不变量检查（11/11 PASS） 【test】
 - [ ] 9. 重启本地 `flywheel serve` 并完成真实运行验证：控制台配置持久化与热生效、超长 T5b 自动升格落盘及混合批次常规/敏感分流审批与取消回退核验 【real】
+  - 进展（2026-12-25）：混合批次常规/敏感分流审批已由真实批次验证（real）——主批 `run-5ff6d2bc32` 的 3 项常规写入自动放行并 PASS，派生 `trigger=approval_split` 的 `run-47958210f7` 仅含敏感情项，负责人批准 3 项后于 12:03:11 PASS。控制台配置持久化与热生效全项、超长 T5b 自动升格落盘、取消回退尚未验证，未勾选；发版时拆到 `chore-smart-approval-followups` 继续跟踪。
