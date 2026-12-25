@@ -390,6 +390,21 @@ class SafetyValvesConfig(BaseModel):
         return bool(self.cli_execution_enabled)
 
 
+class SupervisorConfig(BaseModel):
+    """The service identity an external supervisor uses to track and review batches.
+
+    Off by default. The credential itself is never part of this configuration:
+    the configuration only says which file holds it, so no export of the
+    configuration can carry the token.
+    """
+
+    enabled: bool = False
+    # Empty means `<data_dir>/supervisor.token`; anything else is resolved like
+    # every other path here (an absolute path stays, a relative one is against
+    # the runtime root).
+    token_file: str = ""
+
+
 class GovernanceConfig(BaseModel):
     """High-order rule governance thresholds and parked blind-test auto-pruning."""
 
@@ -416,6 +431,7 @@ class FlywheelConfig(BaseModel):
     runner: RunnerConfig = Field(default_factory=RunnerConfig)
     delivery: DeliveryConfig = Field(default_factory=DeliveryConfig)
     safety_valves: SafetyValvesConfig = Field(default_factory=SafetyValvesConfig)
+    supervisor: SupervisorConfig = Field(default_factory=SupervisorConfig)
 
     # Resolved runtime root (not serialized to YAML)
     base_dir: Path = Field(default_factory=lambda: Path.cwd(), exclude=True)
@@ -476,6 +492,13 @@ class FlywheelConfig(BaseModel):
         if self.capabilities.skills_dirs:
             return self.resolve_path(self.capabilities.skills_dirs[0])
         return self.data_path / "skills"
+
+    @property
+    def supervisor_token_path(self) -> Path:
+        """The file the supervisor's credential is read from, request by request."""
+        if self.supervisor.token_file:
+            return self.resolve_path(self.supervisor.token_file)
+        return self.data_path / "supervisor.token"
 
     @property
     def effective_auto_approve(self) -> bool:

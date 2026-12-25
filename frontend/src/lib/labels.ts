@@ -88,6 +88,7 @@ export const CLIENT_LABELS: Record<string, string> = {
 
 export const TRIGGER_LABELS: Record<string, string> = {
   scheduled: '定时调度',
+  supervisor: '主管调度',
   api: '手动触发',
   cli: '命令行触发',
   manual: '手动添加',

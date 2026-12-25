@@ -234,6 +234,7 @@ def _hygiene_controls() -> list[CheckerControl]:
         "aws-access-key": (_personal_path_sample(("AK", "IA", "A" * 16)), "AWS Access Key ID"),
         "slack-token": (_personal_path_sample(("xo", "xb-", "A" * 16)), "Slack Token"),
         "private-key-block": (_personal_path_sample(("-----BEGIN ", "RSA ", "PRIVATE KEY-----")), "Private Key Block"),
+        "supervisor-token": (_personal_path_sample(("fw", "sp_", "a" * 32)), "Supervisor Service Token"),
     }
     for name, (text, label) in credential_samples.items():
         controls.append(
