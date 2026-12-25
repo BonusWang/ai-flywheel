@@ -79,3 +79,10 @@ OK: 4 check(s) passed.
 - **real 级证据**：未在真实 `serve` 与现役配置上复现「挂载 Wiki 被外部移除」的批次；当前结论为 test + static 级。
 - `evaluate_route` / `normalize_planned_document` 在契约损坏时的低层透传行为保持不变；若契约在 P03 入口检查完成后、同一阶段内瞬时损坏，P03 可能产出透传计划，但 P04 入口检查与写前 `validate_document` 仍会失败关闭，不会落盘。
 - `type` 值大小写或未知类型由配置层既有校验约束；`contract_required` 按配置原值精确比较 `local_markdown_wiki`。
+
+## 8. 负责人复核与归档（2026-12-25）
+
+- 复核：PR #7 代码 diff（gate.py 新增 contract_required / check_contract_present / check_contract_ready 与三个稳定原因码；P00 存在性检查、P03/P04 完整加载检查；`_error_payload_with_telemetry` 透出 reason_code；doctor FAIL；8 条测试含正常 schema 阳性对照与门禁关闭对照；既有断言仅 `tests/test_arch_invariants.py` 插件套件清单登记新文件）。负责人本地复跑 `tests/plugins/test_wiki_gate_fail_closed.py`：8 passed。
+- 合入：PR #7 squash 合入 main（f687bf8，父 fc92331）。
+- 归档：`openspec archive fix-wiki-gate-missing-schema-fail-closed --yes` → `openspec/changes/archive/2026-12-25-fix-wiki-gate-missing-schema-fail-closed/`；主规格 `knowledge-write-gate` 更新 1 条 requirement（原 6 场景保留 + 新增 5 场景：缺 schema / 缺 root / schema 不可读 / 审批期间 schema 消失 / doctor 巡检），`openspec validate --all --strict` 19 passed, 0 failed。
+- 运行期生效：本次归档后重启本机 serve 使修复载入运行期（重启后 `/health` 与 doctor 结果另记）。
