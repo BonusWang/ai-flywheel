@@ -1142,6 +1142,82 @@ def _clean_postflight_probe(result_factory: Any, sink_factory: Any, make_script:
     return run
 
 
+def _gate_normalize_probe(*, break_mapper: bool) -> Callable[[], list[str]]:
+    """``WikiGate.normalize_planned_document`` only returns a landing that passes the contract.
+
+    ``break_mapper=True`` feeds a body mapper that keeps producing an invalid page, so the
+    gate must answer ``None`` (the must-fail control). The clean control runs a real draft
+    through the real mappers and expects a landing whose validation reports no issues.
+    """
+
+    def run() -> list[str]:
+        import yaml
+
+        from ai_flywheel.config import FlywheelConfig
+        from ai_flywheel.plugins.wiki_schema import t5_adapter
+        from ai_flywheel.plugins.wiki_schema.gate import WikiGate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "wiki"
+            practice = root / "wiki-知识库" / "projects-项目" / "demo" / "实战笔记"
+            practice.mkdir(parents=True)
+            (root / ".wiki-schema.md").write_text(_WIKI_SCHEMA_TEXT, encoding="utf-8")
+            index_fm = {
+                "title": "demo 索引",
+                "description": "demo 实战经验卡索引",
+                "type": "project-practice-index",
+                "project_id": "demo",
+                "created": "2026-11-23",
+                "updated": "2026-11-23",
+                "status": "active",
+            }
+            (practice / "笔记索引.md").write_text(
+                f"---\n{yaml.safe_dump(index_fm, allow_unicode=True, sort_keys=False)}---\n\n# demo 索引\n",
+                encoding="utf-8",
+            )
+            cfg = FlywheelConfig(base_dir=Path(tmp))
+            cfg.knowledge_sink.type = "local_markdown_wiki"
+            cfg.knowledge_sink.root = str(root)
+            cfg.knowledge_sink.wiki_gate_enabled = True
+            gate = WikiGate(cfg)
+
+            # Over twenty points: a lite card is too long and promotes to a v5 note.
+            draft = "## 结论\n\n" + "\n".join(f"- 要点{i}" for i in range(25)) + "\n\n## 边界\n\n不越权。\n"
+            route = {"page_type": "project-practice-lite", "project": "demo", "reason": "positive-control probe"}
+            original_map = dict(t5_adapter._CARD_BODY_MAPPERS)
+            original_body = t5_adapter._practice_card_body
+            if break_mapper:
+
+                def _too_long(clean_title: str, description: str, layout: Any, sources_list: list[str]) -> str:
+                    return f"# {clean_title}\n\n## 结论\n\n" + "\n".join(f"- 点{i}" for i in range(25)) + "\n"
+
+                t5_adapter._CARD_BODY_MAPPERS["project-practice-lite"] = _too_long
+                t5_adapter._practice_card_body = _too_long
+            try:
+                normalized = gate.normalize_planned_document(
+                    "wiki-知识库/projects-项目/demo/实战笔记/2026-11-23-lite-probe.md",
+                    "轻记卡探针",
+                    "检查规范化结果是否合规。",
+                    draft,
+                    source_sessions=["claude-code:probe"],
+                    wiki_route=route,
+                )
+            finally:
+                t5_adapter._CARD_BODY_MAPPERS.clear()
+                t5_adapter._CARD_BODY_MAPPERS.update(original_map)
+                t5_adapter._practice_card_body = original_body
+            if break_mapper:
+                if normalized is None:
+                    return ["normalize_planned_document rejected an unlandable page"]
+                return []
+            if normalized is None:
+                return ["normalize_planned_document returned None for a valid draft"]
+            rel, content = normalized
+            return [str(issue.get("code") or "") for issue in gate.validate_document(rel, content).issues]
+
+    return run
+
+
 def _wiki_checker_controls() -> list[CheckerControl]:
     """Positive controls for routing, merge, build and contract helpers."""
 
@@ -1310,6 +1386,19 @@ def _wiki_checker_controls() -> list[CheckerControl]:
                 family="wiki-checker",
                 summary="is_single_table_name refuses a name listing several tables",
                 probe=lambda: _single_table_codes(),
+            ),
+            CheckerControl(
+                id="wiki.gate.normalize-unlandable",
+                family="wiki-checker",
+                summary="WikiGate.normalize_planned_document returns None when the normalized page still fails the contract",
+                probe=_gate_normalize_probe(break_mapper=True),
+            ),
+            CheckerControl(
+                id="wiki.gate.normalize-clean",
+                family="wiki-checker",
+                summary="WikiGate.normalize_planned_document returns a landing that validates for a valid draft",
+                probe=_gate_normalize_probe(break_mapper=False),
+                expect_findings=False,
             ),
         ]
     )

@@ -139,6 +139,8 @@ def test_the_wiki_checker_controls_cover_dedupe_merge_build_and_secret_shape():
         "wiki.build-incident-card.empty-draft",
         "wiki.secret-shape.strict-credential",
         "wiki.single-table-name",
+        "wiki.gate.normalize-unlandable",
+        "wiki.gate.normalize-clean",
     } <= ids
 
 
