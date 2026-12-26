@@ -116,6 +116,106 @@ def _ascii_word_present(term: str, haystack: str) -> bool:
     return re.search(rf"(?<![a-z0-9_]){re.escape(term)}(?![a-z0-9_])", haystack) is not None
 
 
+# ---------------- Lean preflight knowledge scope ----------------
+
+#: Which project scope a knowledge document is in for a preflight request.
+KNOWLEDGE_SCOPE_SAME_PROJECT = "same_project"
+KNOWLEDGE_SCOPE_GENERIC = "generic"
+KNOWLEDGE_SCOPE_CROSS_PROJECT = "cross_project"
+KNOWLEDGE_SCOPE_UNSCOPED = "unscoped"
+
+#: The keys a scoped preflight search counts under, one per rule that keeps a document out.
+KNOWLEDGE_SCOPE_EXCLUDED_KEYS: tuple[str, ...] = (
+    "cross_project_excluded",
+    "unscoped_excluded",
+    "zero_help_excluded",
+)
+
+
+def knowledge_scope_class(doc_project: str, request_project: str) -> str:
+    """Which project scope a knowledge document is in for a preflight request.
+
+    ``same_project`` when the document's project is the request's (compared without case and
+    end whitespace), ``generic`` when the document is declared ``generic``, ``unscoped`` when it
+    carries no project at all (a `legacy-unscoped` document), ``cross_project`` for every other
+    project's document. A request that names no project, or names ``generic``, has no project of
+    its own: every project's documents are ``cross_project`` to it and only ``generic`` ones
+    are in scope.
+    """
+    doc = (doc_project or "").strip().lower()
+    if not doc:
+        return KNOWLEDGE_SCOPE_UNSCOPED
+    if doc == "generic":
+        return KNOWLEDGE_SCOPE_GENERIC
+    request = (request_project or "generic").strip().lower()
+    if request and request != "generic" and doc == request:
+        return KNOWLEDGE_SCOPE_SAME_PROJECT
+    return KNOWLEDGE_SCOPE_CROSS_PROJECT
+
+
+def knowledge_scope_exclusion(
+    doc_project: str,
+    request_project: str,
+    *,
+    scope_filter: bool,
+    surface_count: int = 0,
+    helped_count: int = 0,
+    cited_count: int = 0,
+    zero_help_surface_threshold: int = 0,
+) -> str:
+    """The lean rule that keeps a document out of a preflight result, or ``""`` when none does.
+
+    The answer is the key the exclusion is counted under. With ``scope_filter`` on, a
+    ``cross_project`` or ``unscoped`` document is out whatever its relevance. Then a card
+    surfaced at least ``zero_help_surface_threshold`` times without ever being helped or cited
+    is out too (the threshold must be positive for the rule to apply). Scope is judged first,
+    so one document is never counted twice. The search and the read-only replay script both ask
+    this one question, which keeps the replay's "what would have been kept out" equal to what
+    the search really keeps out.
+    """
+    if scope_filter:
+        scope = knowledge_scope_class(doc_project, request_project)
+        if scope in (KNOWLEDGE_SCOPE_CROSS_PROJECT, KNOWLEDGE_SCOPE_UNSCOPED):
+            return f"{scope}_excluded"
+    if (
+        zero_help_surface_threshold > 0
+        and surface_count >= zero_help_surface_threshold
+        and helped_count == 0
+        and cited_count == 0
+    ):
+        return "zero_help_excluded"
+    return ""
+
+
+def list_legacy_unscoped_documents(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Every indexed document that carries no ``project_id``, with its freshness ledger row.
+
+    The read-only `legacy-unscoped` inventory a migration works from: ``doc_path``, ``title``,
+    ``page_type``, and the ledger's freshness fields and counters (the defaults of a card that
+    has no ledger row yet). Nothing here writes a project back.
+    """
+    rows = conn.execute(
+        """
+        SELECT f.doc_path, f.title_raw AS title, f.page_type,
+               m.freshness_tier, m.last_verified_at, m.valid_until, m.freshness_state,
+               m.surface_count, m.helped_count, m.cited_count
+        FROM knowledge_fts f
+        LEFT JOIN knowledge_card_metrics m ON m.doc_path = f.doc_path
+        WHERE TRIM(COALESCE(f.project_id, '')) = ''
+        ORDER BY f.doc_path
+        """
+    ).fetchall()
+    documents: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        item["freshness_tier"] = item.get("freshness_tier") or "evolving"
+        item["freshness_state"] = item.get("freshness_state") or "fresh"
+        for key in ("surface_count", "helped_count", "cited_count"):
+            item[key] = int(item.get(key) or 0)
+        documents.append(item)
+    return documents
+
+
 class KnowledgeRepoMixin:
     """Full-text search, knowledge-card metrics & freshness, and the growth ledger."""
 
@@ -263,6 +363,9 @@ class KnowledgeRepoMixin:
         preflight_mode: bool = False,
         exclude_paths: set[str] | None = None,
         project: str = "generic",
+        scope_filter: bool = False,
+        zero_help_surface_threshold: int = 0,
+        scope_stats: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """Chinese-capable search over formal Wiki cards.
 
@@ -276,6 +379,25 @@ class KnowledgeRepoMixin:
         and candidates must pass a corpus-scaled metadata/BM25 relevance gate
         (with per-session dedupe, low-action page tightening, and zero-help fatigue
         dampening) so low-signal prompts inject zero cards rather than polluting context.
+
+        ``scope_filter``, ``zero_help_surface_threshold`` and ``scope_stats`` refine that
+        preflight search only; a direct search never applies the first two and refuses them:
+
+        - ``scope_filter``: before ranking, a document of another project
+          (``cross_project_excluded``) or without a project (``legacy-unscoped``,
+          ``unscoped_excluded``) is dropped. The request's own project and ``generic``
+          stay, whatever their rank.
+        - ``zero_help_surface_threshold`` (when positive): a card surfaced at least that
+          often without ever being helped or cited is dropped outright
+          (``zero_help_excluded``) instead of being admitted on two distinctive
+          metadata hits.
+        - ``scope_stats``: a mapping the search counts into, one key per rule above.
+          Only candidates that passed every relevance gate are counted, so the numbers say
+          how many *relevant* documents the rules kept out, never how many matched a word.
+          The mapping is written in place: the return value stays a plain result list for
+          every caller. ``returned`` is left to the caller.
+
+        ``limit`` is an upper bound for both searches: nothing is relaxed to fill it.
         """
         if preflight_mode:
             return self._search_knowledge_fts_preflight(
@@ -283,6 +405,13 @@ class KnowledgeRepoMixin:
                 limit=limit,
                 exclude_paths=exclude_paths,
                 project=project,
+                scope_filter=scope_filter,
+                zero_help_surface_threshold=zero_help_surface_threshold,
+                scope_stats=scope_stats,
+            )
+        if scope_filter or zero_help_surface_threshold:
+            raise ValueError(
+                "scope_filter and zero_help_surface_threshold apply to preflight_mode=True only"
             )
 
         term_plan = _knowledge_query_terms(query)
@@ -352,8 +481,17 @@ class KnowledgeRepoMixin:
         limit: int = 4,
         exclude_paths: set[str] | None = None,
         project: str = "generic",
+        scope_filter: bool = False,
+        zero_help_surface_threshold: int = 0,
+        scope_stats: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        """High-precision preflight card recall with silence, dedupe, page-type, and fatigue gates."""
+        """High-precision preflight card recall with silence, dedupe, page-type, and fatigue gates.
+
+        The lean rules (``scope_filter``, ``zero_help_surface_threshold``) are applied after the
+        relevance gates and before the ranking; see ``search_knowledge_fts``.
+        """
+        if limit <= 0:
+            return []
         signal_terms = extract_preflight_signal_terms(query)
         if not signal_terms:
             return []
@@ -413,6 +551,7 @@ class KnowledgeRepoMixin:
         log_n = math.log(max(corpus_docs, 2))
         enforce_bm25 = corpus_docs >= 20
         proj_lower = (project or "generic").strip().lower()
+        lean_rules = scope_filter or zero_help_surface_threshold > 0
         scored: list[tuple[bool, bool, int, float, dict[str, Any]]] = []
         for row in rows:
             item = dict(row)
@@ -485,6 +624,23 @@ class KnowledgeRepoMixin:
                     if enforce_bm25 and score > -2.4 * log_n:
                         continue
 
+            if lean_rules:
+                # A card the gates just admitted is still kept out when it is out of scope or
+                # zero-help: it takes no rank and no slot, and is counted under its one reason.
+                excluded = knowledge_scope_exclusion(
+                    str(item.get("project_id") or ""),
+                    project,
+                    scope_filter=scope_filter,
+                    surface_count=surfaces,
+                    helped_count=helped,
+                    cited_count=cited,
+                    zero_help_surface_threshold=zero_help_surface_threshold,
+                )
+                if excluded:
+                    if scope_stats is not None:
+                        scope_stats[excluded] = int(scope_stats.get(excluded, 0)) + 1
+                    continue
+
             item_proj = str(item.get("project_id") or "").strip().lower()
             proj_match = bool(proj_lower and proj_lower != "generic" and item_proj and (proj_lower == item_proj or proj_lower in item_proj or item_proj in proj_lower))
             scored.append((proj_match, meta_overlap > 0, overlap, score, item))
@@ -532,6 +688,16 @@ class KnowledgeRepoMixin:
             ).fetchall()
         except sqlite3.OperationalError:
             return []
+
+    def list_legacy_unscoped_knowledge(self) -> list[dict[str, Any]]:
+        """The `legacy-unscoped` inventory: every indexed document without a ``project_id``.
+
+        Read-only. Each row carries ``doc_path``, ``title``, ``page_type`` and the freshness
+        ledger (tier, dates, state, surface / helped / cited counts). It is what a migration
+        works from; nothing here writes a project back.
+        """
+        with self.connect() as conn:
+            return list_legacy_unscoped_documents(conn)
 
     # ---------------- Knowledge card metrics (D6 + v3 freshness) ----------------
     def record_knowledge_surfaces(self, doc_paths: list[str], at: str) -> None:

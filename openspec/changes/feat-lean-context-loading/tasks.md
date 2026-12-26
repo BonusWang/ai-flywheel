@@ -7,13 +7,13 @@
 
 ## 阶段 1A：知识范围与召回（Worker A）
 
-- [ ] 3. `storage/db/knowledge_repo.py`：`preflight_mode=True` 时在排序前按项目过滤（当前项目 + `generic`），空 `project_id` 归为 `legacy-unscoped` 排除，零帮助高曝光卡禁入，`limit` 作为上限；返回按原因排除的计数 【test】
-- [ ] 4. `core/activation.py` 知识检索调用段：读取 `lean_context` 配置传入检索，使用 `knowledge_max_pointers`，回执写入 `knowledge_scope`（`enabled`、`project`、`cross_project_excluded`、`unscoped_excluded`、`zero_help_excluded`、`returned`） 【test】
-- [ ] 5. 提供 `legacy-unscoped` 文档只读清单（既有知识列表按空 `project_id` 过滤），不自动回填 【test】
-- [ ] 6. 新增 `tests/test_lean_knowledge_scope.py`：跨项目排除、无项目排除、零帮助禁入、直调搜索不受影响、开关关闭回到旧行为 【test】
-- [ ] 7. 更新 `tests/test_preflight_retrieval_gate.py` 夹具的项目字段，保证 15 条技术提问在开关开启时仍召回目标卡、15 条闲聊仍静音 【test】
-- [ ] 8. 新增只读回放脚本 `scripts/replay_knowledge_scope.py`：读取最近 N 条回执的项目与 `knowledge_pointers`，对照索引与卡片台账分类，输出开关开启时会被跨项目 / 无项目 / 零帮助规则排除的指针数与归零回执数（回执只存任务指纹，不存原文） 【real】
-- [ ] 9. 运行 `python scripts/verify_repo.py` 全绿，并把回放脚本在本地运行库上的输出摘录进报告 【test】【real】
+- [x] 3. `storage/db/knowledge_repo.py`：`preflight_mode=True` 时在排序前按项目过滤（当前项目 + `generic`），空 `project_id` 归为 `legacy-unscoped` 排除，零帮助高曝光卡禁入，`limit` 作为上限；返回按原因排除的计数 【test】
+- [x] 4. `core/activation.py` 知识检索调用段：读取 `lean_context` 配置传入检索，使用 `knowledge_max_pointers`，回执写入 `knowledge_scope`（`enabled`、`project`、`cross_project_excluded`、`unscoped_excluded`、`zero_help_excluded`、`returned`） 【test】
+- [x] 5. 提供 `legacy-unscoped` 文档只读清单（既有知识列表按空 `project_id` 过滤），不自动回填 【test】
+- [x] 6. 新增 `tests/test_lean_knowledge_scope.py`：跨项目排除、无项目排除、零帮助禁入、直调搜索不受影响、开关关闭回到旧行为 【test】
+- [x] 7. 更新 `tests/test_preflight_retrieval_gate.py` 夹具的项目字段，保证 15 条技术提问在开关开启时仍召回目标卡、15 条闲聊仍静音 【test】
+- [x] 8. 新增只读回放脚本 `scripts/replay_knowledge_scope.py`：读取最近 N 条回执的项目与 `knowledge_pointers`，对照索引与卡片台账分类，输出开关开启时会被跨项目 / 无项目 / 零帮助规则排除的指针数与归零回执数（回执只存任务指纹，不存原文） 【real】
+- [x] 9. 运行 `python scripts/verify_repo.py` 全绿，并把回放脚本在本地运行库上的输出摘录进报告 【test】【real】
 
 ## 阶段 1B：派发收紧、策略块、预算与 P02（Worker B）
 

@@ -422,8 +422,10 @@ def test_card_metrics_surface_cited_and_helped(tmp_path: Path):
     rel = doc.relative_to(root).as_posix()
     rt.knowledge.sync_fts_index()
 
+    # The note sits under `projects-项目/demo/`, so its indexed project is `demo`: the request
+    # must name that project for the lean knowledge scope to keep the note in scope.
     pf = rt.activation.preflight_activate(
-        PreflightRequest(task="缓存雪崩怎么快速定位", client="claude-code", session_id="s1")
+        PreflightRequest(task="缓存雪崩怎么快速定位", project="demo", client="claude-code", session_id="s1")
     )
     assert any(hit["doc_path"] == rel for hit in pf.knowledge_hits)
     metrics = {row["doc_path"]: row for row in rt.db.get_knowledge_card_metrics()}

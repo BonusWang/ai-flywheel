@@ -114,8 +114,10 @@ def _seed_synthetic_wiki(kb_root: Path) -> None:
         target = kb_root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         tag_lines = "\n".join(f"  - {t}" for t in tags)
+        # `project_id: generic`: in scope for every request project, so the benchmark keeps
+        # recalling its targets with the lean knowledge scope rules on.
         target.write_text(
-            f"---\ntitle: {title}\ndescription: {desc}\ntags:\n{tag_lines}\nfreshness_tier: evolving\nlast_verified: 2026-12-01\n---\n\n# {title}\n\n{body}\n",
+            f"---\ntitle: {title}\ndescription: {desc}\ntags:\n{tag_lines}\nproject_id: generic\nfreshness_tier: evolving\nlast_verified: 2026-12-01\n---\n\n# {title}\n\n{body}\n",
             encoding="utf-8",
         )
 
@@ -170,23 +172,32 @@ RECALL_BENCHMARK_CASES = [
 
 
 def test_preflight_30_query_desensitized_benchmark_silence_and_recall(tmp_path: Path):
-    """All 15 silent/chitchat/off-topic queries inject 0 cards; all 15 technical queries recall their target."""
+    """All 15 silent/chitchat/off-topic queries inject 0 cards; all 15 technical queries recall their target.
+
+    The corpus declares ``project_id: generic``, so the same 30 queries are checked twice: with the
+    lean knowledge scope rules off (the legacy path) and on (the project scope filter and the
+    zero-help ban, as ``preflight_activate`` passes them when ``lean_context.enabled`` is true).
+    """
     rt = _runtime_with_synthetic_wiki(tmp_path)
+    modes = {
+        "legacy": {},
+        "lean-scope": {"scope_filter": True, "zero_help_surface_threshold": 15, "project": "proj-a"},
+    }
+    for mode, scope_kwargs in modes.items():
+        silent_leaks: list[tuple[str, list[str]]] = []
+        for query in SILENT_BENCHMARK_QUERIES:
+            hits = rt.db.search_knowledge_fts(query, limit=4, preflight_mode=True, **scope_kwargs)
+            if hits:
+                silent_leaks.append((query, [h["doc_path"] for h in hits]))
+        assert silent_leaks == [], f"[{mode}] Unexpected preflight recall on silent queries: {silent_leaks}"
 
-    silent_leaks: list[tuple[str, list[str]]] = []
-    for query in SILENT_BENCHMARK_QUERIES:
-        hits = rt.db.search_knowledge_fts(query, limit=4, preflight_mode=True)
-        if hits:
-            silent_leaks.append((query, [h["doc_path"] for h in hits]))
-    assert silent_leaks == [], f"Unexpected preflight recall on silent queries: {silent_leaks}"
-
-    recall_misses: list[tuple[str, str, list[str]]] = []
-    for query, expected_path in RECALL_BENCHMARK_CASES:
-        hits = rt.db.search_knowledge_fts(query, limit=4, preflight_mode=True)
-        returned_paths = [h["doc_path"] for h in hits]
-        if expected_path not in returned_paths:
-            recall_misses.append((query, expected_path, returned_paths))
-    assert recall_misses == [], f"Missed expected target cards in Top-4: {recall_misses}"
+        recall_misses: list[tuple[str, str, list[str]]] = []
+        for query, expected_path in RECALL_BENCHMARK_CASES:
+            hits = rt.db.search_knowledge_fts(query, limit=4, preflight_mode=True, **scope_kwargs)
+            returned_paths = [h["doc_path"] for h in hits]
+            if expected_path not in returned_paths:
+                recall_misses.append((query, expected_path, returned_paths))
+        assert recall_misses == [], f"[{mode}] Missed expected target cards in Top-4: {recall_misses}"
 
 
 def test_preflight_activate_silences_chitchat_and_records_telemetry(tmp_path: Path):
@@ -314,7 +325,7 @@ def test_preflight_suppresses_fatigued_zero_help_source_cards_and_infers_hook_pr
     # Add a raw `source` page carrying broad generic tech tokens (python / codex / hook)
     raw_doc = Path(rt.cfg.knowledge_sink.root) / "lessons" / "raw-source-dump.md"
     raw_doc.write_text(
-        "---\ntitle: 原始资料摘录\ndescription: 包含 python 与 codex 的长篇会议记录\ntype: source\ntags:\n  - python\n  - codex\n---\n\n"
+        "---\ntitle: 原始资料摘录\ndescription: 包含 python 与 codex 的长篇会议记录\ntype: source\ntags:\n  - python\n  - codex\nproject_id: generic\n---\n\n"
         "# 原始资料摘录\n" + ("关于 python 脚本和 codex 工具的一些普通讨论内容。\n" * 40),
         encoding="utf-8",
     )

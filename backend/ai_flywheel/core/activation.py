@@ -623,17 +623,33 @@ class ActivationEngine:
                 and not project_lookup
             )
         )
+        # What the lean knowledge scope rules kept out of this turn and what they left. It is
+        # recorded with the rules off too (every count 0), so the two modes can be compared
+        # receipt by receipt.
+        lean = self.cfg.lean_context
+        knowledge_scope: dict[str, Any] = {
+            "enabled": lean.enabled,
+            "project": req.project,
+            "cross_project_excluded": 0,
+            "unscoped_excluded": 0,
+            "zero_help_excluded": 0,
+            "returned": 0,
+        }
         knowledge_hits = (
             []
             if knowledge_silenced
             else self.db.search_knowledge_fts(
                 task,
-                limit=4,
+                limit=lean.knowledge_max_pointers,
                 preflight_mode=True,
                 exclude_paths=already_surfaced,
                 project=req.project,
+                scope_filter=lean.enabled,
+                zero_help_surface_threshold=lean.zero_help_surface_threshold if lean.enabled else 0,
+                scope_stats=knowledge_scope,
             )
         )
+        knowledge_scope["returned"] = len(knowledge_hits)
         open_dissents = self.db.get_open_dissents_by_targets([r.rule_id for r in matched_rules])
         # An empty path list would read every card metric there is; with no hit there is
         # nothing to look up.
@@ -763,6 +779,7 @@ class ActivationEngine:
                 protected=bool(matched_rules or explicit_knowledge),
             ) if knowledge_hits else [],
             "knowledge_retrieval_silenced": knowledge_silenced,
+            "knowledge_scope": knowledge_scope,
             "focused_review": focused_review,
             "created_at": self.db._now_iso(),
         }

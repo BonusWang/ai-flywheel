@@ -69,7 +69,7 @@ deep:
     kb = tmp_path / "kb"
     (kb / "lessons").mkdir(parents=True)
     (kb / "lessons" / "db-migration.md").write_text(
-        "---\ntitle: 数据库写入迁移与回滚检查\ndescription: 数据库写入边界与回滚规范\ntags:\n  - database\n  - rollback\n---\n# 数据库写入迁移与回滚检查\n\n涉及数据库写入与表结构迁移前必须核对回滚脚本。\n",
+        "---\ntitle: 数据库写入迁移与回滚检查\ndescription: 数据库写入边界与回滚规范\ntags:\n  - database\n  - rollback\nproject_id: generic\n---\n# 数据库写入迁移与回滚检查\n\n涉及数据库写入与表结构迁移前必须核对回滚脚本。\n",
         encoding="utf-8",
     )
 
@@ -295,6 +295,7 @@ def test_fast_tier_surfaces_knowledge_for_structured_project_lookup_but_not_chat
         "description: batch_queue 表的任务状态流转与 WorkerHandler 重试边界\n"
         "tags:\n"
         "  - queue\n"
+        "project_id: generic\n"
         "---\n"
         "# batch_queue 三级闸门与死信状态机\n\n"
         "任务108 涉及 batch_queue 与 WorkerHandler 重试口径。\n",
