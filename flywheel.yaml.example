@@ -294,6 +294,11 @@ runner:
     # in the middle of a long investigation reaches the reviewer; a longer one keeps
     # its head and its tail around one explicit omission marker.
     p02_session_char_limit: 16000
+    # P02 辅助上下文 Top-K：Skill 摘要按与本批会话文本重合度取前 N（描述截 60 字），
+    # 既有观察与先例规则各取前 N 条。范围分别是 1..120、1..100、1..50。
+    p02_max_skills: 15
+    p02_max_observations: 10
+    p02_max_preflight_rules: 10
     # Per-stage model layering. A stage uses its own model and reasoning effort when
     # they are set and `model` / `reasoning_effort` otherwise. Setting `plan_reasoning_effort`
     # (e.g. "low") on reasoning-capable endpoints avoids spending 70%+ of P03 completion tokens

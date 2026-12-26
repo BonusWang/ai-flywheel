@@ -68,8 +68,6 @@ from ai_flywheel.adapters.runners.outcomes import (
 )
 from ai_flywheel.adapters.runners.prompts import (
     P02_MIDDLE_OMITTED,
-    P02_SESSION_HEAD_CHARS,
-    P02_SESSION_TAIL_CHARS,
     P02_SESSION_TEXT_LIMIT,
     StagePrompt,
     _build_p02_prompt,
@@ -87,8 +85,6 @@ __all__ = [
     "OpenAICompatibleRunner",
     "P02_MAX_SESSIONS",
     "P02_MIDDLE_OMITTED",
-    "P02_SESSION_HEAD_CHARS",
-    "P02_SESSION_TAIL_CHARS",
     "P02_SESSION_TEXT_LIMIT",
     "P03_ITEM_REQUIRED_KEYS",
     "P03_REPAIR_ITEM",
