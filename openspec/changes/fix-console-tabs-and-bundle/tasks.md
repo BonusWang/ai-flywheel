@@ -12,11 +12,11 @@
 
 ### Ticket 2（issue #10）：路由级懒加载与框架运行时拆包
 
-- [ ] 8. `App.tsx` 以 `React.lazy` 动态导入四个空间页面，并用位于页面框架内的单一 `Suspense` 边界包裹路由元素；只改 import、路由元素包裹与 fallback【test】
-- [ ] 9. `vite.config.ts` 配置 `manualChunks` 将 React 框架运行时拆为独立 chunk；不提高 `chunkSizeWarningLimit`、不新增依赖【test】
-- [ ] 10. 验证构建输出无 `Some chunks are larger than 500 kB after minification` 告警且模块数 ≥ 1500；记录 `/` 首屏 JS（未压缩与 gzip）与各懒加载 chunk 大小【test】
-- [ ] 11. 验证直达刷新 `/`、`/runs`、`/rules`、`/settings` 返回 SPA 文档并落到对应空间（后端 SPA 回退静态核对；有浏览器工具时补 real）【static】
-- [ ] 12. `cd frontend && npm test && npm run build`、`openspec validate --all --strict`、`verify_repo.py --frontend` 全量门禁通过【static】
+- [x] 8. `App.tsx` 以 `React.lazy` 动态导入四个空间页面，并用位于页面框架内的单一 `Suspense` 边界包裹路由元素；只改 import、路由元素包裹与 fallback【test】
+- [x] 9. `vite.config.ts` 配置 `manualChunks` 将 React 框架运行时拆为独立 chunk；不提高 `chunkSizeWarningLimit`、不新增依赖【test】
+- [x] 10. 验证构建输出无 `Some chunks are larger than 500 kB after minification` 告警且模块数 ≥ 1500；记录 `/` 首屏 JS（未压缩与 gzip）与各懒加载 chunk 大小【test】——2026-12-26 实测构建 1652 modules、无告警；`/` 首屏（entry + react-vendor + HomePage 及其静态依赖）345,533 B / gzip 110,534 B（gzip -9），懒加载 chunk：HomePage 31.16 kB (gzip 9.62)、RunsPage 86.41 kB (gzip 24.92)、GovernancePage 140.10 kB (gzip 36.31)、SettingsPage 78.65 kB (gzip 20.78)、react-vendor 223.24 kB (gzip 69.25)
+- [x] 11. 验证直达刷新 `/`、`/runs`、`/rules`、`/settings` 返回 SPA 文档并落到对应空间（后端 SPA 回退静态核对；有浏览器工具时补 real）【static】——2026-12-26 用隔离临时配置的 FastAPI `TestClient` 实测四个路径均返回 200 + SPA `index.html`（`<div id="root">`）；无已连接的浏览器会话，未录浏览器级 real 证据
+- [x] 12. `cd frontend && npm test && npm run build`、`openspec validate --all --strict`、`verify_repo.py --frontend` 全量门禁通过【static】——2026-12-26 实测：`npm test` 7 files / 18 tests 通过；`verify_repo.py --frontend` 全 5 项 PASS（hygiene 644、openspec 20、pytest 1839、frontend 1652 modules 构建无告警，含 `npm test` 步骤）
 
 ### 收尾
 
