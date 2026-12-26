@@ -3,7 +3,7 @@ import { Archive, Loader2, Play } from 'lucide-react'
 import type { NavigateFn } from '../App'
 import { api } from '../api'
 import { ActionDesk } from '../components/home/ActionDesk'
-import { navigateToHref } from '../components/home/detailHref'
+import { PendingDrawer } from '../components/home/PendingDrawer'
 import { HomeDeskSkeleton, HomeEmptyState, HomeErrorState } from '../components/home/HomeStateViews'
 import type { HomeDeskStore, PendingItem } from '../components/home/deskTypes'
 import { PageHeader, PageShell } from '../components/PageLayout'
@@ -22,6 +22,7 @@ export const HomePage: React.FC<Props> = ({ home, onNavigate, onGlobalRefresh })
   const { loadState, reload } = home
   const [syncing, setSyncing] = useState(false)
   const [startingRun, setStartingRun] = useState(false)
+  const [activeItem, setActiveItem] = useState<PendingItem | null>(null)
 
   const handleSyncArchives = async () => {
     if (syncing) return
@@ -71,7 +72,13 @@ export const HomePage: React.FC<Props> = ({ home, onNavigate, onGlobalRefresh })
   }
 
   const handleOpenItem = (item: PendingItem) => {
-    navigateToHref(item.detailHref, onNavigate)
+    setActiveItem(item)
+  }
+
+  const handleActionCompleted = () => {
+    setActiveItem(null)
+    if (onGlobalRefresh) onGlobalRefresh()
+    else reload()
   }
 
   return (
@@ -142,6 +149,13 @@ export const HomePage: React.FC<Props> = ({ home, onNavigate, onGlobalRefresh })
           onReload={reload}
         />
       )}
+
+      <PendingDrawer
+        item={activeItem}
+        onClose={() => setActiveItem(null)}
+        onNavigate={onNavigate}
+        onCompleted={handleActionCompleted}
+      />
     </PageShell>
   )
 }

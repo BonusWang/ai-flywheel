@@ -176,6 +176,7 @@ function projectApproval(run: WorkflowRunRecord): PendingItem {
     sensitiveCount,
     riskHints: riskHintsOf(writes, views),
     admittedCount: run.admitted_sessions?.length ?? 0,
+    admittedSessions: [...(run.admitted_sessions ?? [])],
     startedAt: run.started_at,
     waitingSince,
     summary:
@@ -209,6 +210,7 @@ function projectRunFailure(run: WorkflowRunRecord): PendingItem {
     type: 'run-failure',
     runId: run.run_id,
     batchId,
+    phase: run.phase,
     phaseLabel: labelOf(PHASE_LABELS, run.phase, run.phase),
     triggerLabel: labelOf(TRIGGER_LABELS, run.trigger, run.trigger),
     runnerModeLabel: formatRunnerMode(run.runner_mode),
@@ -219,6 +221,7 @@ function projectRunFailure(run: WorkflowRunRecord): PendingItem {
     digestMarkdown: info.digestMarkdown,
     artifacts: info.artifacts,
     admittedCount: run.admitted_sessions?.length ?? 0,
+    admittedSessions: [...(run.admitted_sessions ?? [])],
     startedAt: run.started_at,
     finishedAt: run.finished_at,
   }
@@ -305,6 +308,7 @@ function projectBlockedRun(
     staleAfterSeconds,
     lockHeldByAnotherRun: info.lockHeldByAnotherRun,
     admittedCount: run.admitted_sessions?.length ?? 0,
+    admittedSessions: [...(run.admitted_sessions ?? [])],
     reason,
   }
   const occurredAt =

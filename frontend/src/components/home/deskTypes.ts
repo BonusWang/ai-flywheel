@@ -119,6 +119,8 @@ export interface ApprovalDetail {
   /** Deterministic risk hints derived from the plan; empty when nothing stands out. */
   riskHints: string[]
   admittedCount: number
+  /** Session keys admitted to this batch (the keys receipts are stored under). */
+  admittedSessions: string[]
   startedAt: string
   waitingSince: string
   summary: string
@@ -128,6 +130,8 @@ export interface RunFailureDetail {
   type: 'run-failure'
   runId: string
   batchId: string | null
+  /** Raw engine phase (`daily` / `weekly` / `both`) and its plain label. */
+  phase: string
   phaseLabel: string
   triggerLabel: string
   runnerModeLabel: string
@@ -140,6 +144,7 @@ export interface RunFailureDetail {
   digestMarkdown: string
   artifacts: string[]
   admittedCount: number
+  admittedSessions: string[]
   startedAt: string
   finishedAt: string | null
 }
@@ -158,6 +163,7 @@ export interface BlockedRunDetail {
   /** True when the lock row belongs to a different run than the stuck one. */
   lockHeldByAnotherRun: boolean
   admittedCount: number
+  admittedSessions: string[]
   reason: string
 }
 

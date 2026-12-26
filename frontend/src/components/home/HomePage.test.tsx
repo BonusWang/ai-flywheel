@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NavigateFn } from '../../App'
@@ -32,6 +32,12 @@ vi.mock('../../api', async (importOriginal) => {
       listDicts: vi.fn(),
       syncQueue: vi.fn(),
       startRun: vi.fn(),
+      getRunEvents: vi.fn(),
+      getQueueEvents: vi.fn(),
+      listOutcomes: vi.fn(),
+      approveRun: vi.fn(),
+      rejectRun: vi.fn(),
+      queueItemAction: vi.fn(),
     },
   }
 })
@@ -91,6 +97,9 @@ function pulseColumn() {
 
 beforeEach(() => {
   vi.mocked(api.listDicts).mockResolvedValue({ dicts: {}, items: [], total: 0 })
+  vi.mocked(api.getRunEvents).mockResolvedValue({ events: [] })
+  vi.mocked(api.getQueueEvents).mockResolvedValue({ events: [] })
+  vi.mocked(api.listOutcomes).mockResolvedValue({ outcomes: [] })
 })
 
 afterEach(() => {
@@ -471,5 +480,70 @@ describe('HomePage action desk', () => {
     expect(vi.mocked(api.overview)).toHaveBeenCalledTimes(1)
     await user.click(screen.getByRole('button', { name: '刷新今日状态' }))
     expect(vi.mocked(api.overview)).toHaveBeenCalledTimes(2)
+  })
+
+  it('handles a simple approval in the drawer without leaving the page and refreshes the list', async () => {
+    vi.mocked(api.overview)
+      .mockResolvedValueOnce(makeOverview({ latest_run: makeAwaitingRun() }))
+      .mockResolvedValue(makeOverview())
+    vi.mocked(api.automations).mockResolvedValue(makeAutomations())
+    mockQueue()
+    vi.mocked(api.approveRun).mockResolvedValue({ run: makeRun({ status: 'PASS' }), background: true })
+    const user = userEvent.setup()
+    const { onNavigate } = renderDesk()
+
+    await screen.findByRole('region', { name: '待我处理' })
+    const row = within(leftColumn().getByRole('list', { name: '待处理事项' })).getByRole('listitem')
+    await user.click(within(row).getByRole('button', { name: '查看审批详情' }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('本批共 3 项计划写入')
+    expect(onNavigate).not.toHaveBeenCalled()
+
+    await user.click(within(dialog).getByRole('button', { name: '批准' }))
+    expect(vi.mocked(api.approveRun)).not.toHaveBeenCalled()
+    await user.click(within(dialog).getByRole('button', { name: '确认批准' }))
+
+    expect(vi.mocked(api.approveRun)).toHaveBeenCalledWith('run-awaiting-1', [0, 1, 2], {
+      background: true,
+    })
+    // The list reloads and the handled item leaves it.
+    expect(
+      await leftColumn().findByRole('heading', { name: '当前无需介入' })
+    ).toBeInTheDocument()
+    expect(vi.mocked(api.overview)).toHaveBeenCalledTimes(2)
+    expect(leftColumn().queryByRole('list', { name: '待处理事项' })).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    )
+    expect(onNavigate).not.toHaveBeenCalled()
+  })
+
+  it('requeues a dead letter from the drawer and refreshes the list', async () => {
+    const dead = makeQueueItem({ queue_id: 'q-dead-1', title: '被卡住的那段对话' })
+    vi.mocked(api.overview).mockResolvedValue(makeOverview())
+    vi.mocked(api.automations).mockResolvedValue(makeAutomations())
+    vi.mocked(api.listQueue)
+      .mockResolvedValueOnce({ summary: makeOverview().queue_summary!, items: [dead], total: 1 })
+      .mockResolvedValue({ summary: makeOverview().queue_summary!, items: [], total: 0 })
+    vi.mocked(api.queueItemAction).mockResolvedValue({
+      item: makeQueueItem({ queue_id: 'q-dead-1', status: 'queued' }),
+      summary: makeOverview().queue_summary!,
+    })
+    const user = userEvent.setup()
+    renderDesk()
+
+    await screen.findByRole('region', { name: '待我处理' })
+    const row = within(leftColumn().getByRole('list', { name: '待处理事项' })).getByRole('listitem')
+    await user.click(within(row).getByRole('button', { name: '查看失败原因' }))
+
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: '重试' }))
+    await user.click(within(dialog).getByRole('button', { name: '确认重试' }))
+
+    expect(vi.mocked(api.queueItemAction)).toHaveBeenCalledWith('q-dead-1', 'requeue')
+    expect(
+      await leftColumn().findByRole('heading', { name: '当前无需介入' })
+    ).toBeInTheDocument()
   })
 })
