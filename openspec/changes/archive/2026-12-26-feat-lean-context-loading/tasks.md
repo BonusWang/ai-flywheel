@@ -40,4 +40,4 @@
 ## 阶段 4：落地与归档（维护者）
 
 - [x] 23. 落地到 `main`，重启本地 `serve`，用真实 preflight 请求核验 `knowledge_scope`、`context_budget`、`elapsed_ms` 出现在新回执中且注入内容符合预期 【real】
-- [ ] 24. 归档变更并更新基线 specs 【static】
+- [x] 24. 归档变更并更新基线 specs 【static】
