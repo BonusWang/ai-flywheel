@@ -188,6 +188,13 @@ knowledge_sink:
   # inside a repository and not git-ignored for commits to land.
   auto_git_commit: false
 
+  # Empty-root guard for the knowledge index (default off). When a full rebuild of
+  # `knowledge_fts` finds no candidate document under the root while the table still
+  # holds rows (the root was deleted or emptied), the rebuild is skipped, the table is
+  # kept and a WARNING naming this switch is logged at startup. Set this to true to let
+  # such a rebuild run as before and empty the table.
+  allow_empty_root_rebuild: false
+
 # Autonomous workflow P00-P07 execution engine
 workflow:
   schedule_enabled: false
