@@ -380,3 +380,35 @@ supervisor:
   # To create one (Git Bash):
   #   python -c "import secrets; print('fwsp_' + secrets.token_hex(32))" > data/supervisor.token
   token_file: ""
+
+# Lean preflight context loading: the preflight only injects what is in scope,
+# relevant and within budget. One master switch rolls the whole feature back.
+lean_context:
+  # false restores the behaviour before this feature for knowledge scoping,
+  # zero-help card exclusion, skill / rule dispatch, the merged policy block and
+  # the context budget. Receipts keep recording used_chars and elapsed_ms.
+  enabled: true
+  # A knowledge card surfaced at least this often without ever being helped or
+  # cited is kept out of preflight results (direct search is unaffected).
+  zero_help_surface_threshold: 15
+  # Upper bound of knowledge pointers per turn; pointers must still pass the
+  # relevance gates, so fewer than this is the normal case.
+  knowledge_max_pointers: 4
+  # Skills need a primary hit (rule-bound or name) to qualify, and at most this
+  # many are suggested per turn in every mode.
+  skill_max_per_turn: 3
+  # A rule whose `projects` is only `generic` needs at least this many signal
+  # hits (triggers or title tokens) to be injected.
+  rule_generic_min_hits: 2
+  # Character budgets for one compact_context. A layer over its cap is trimmed
+  # inside itself first (knowledge pointers -> skill descriptions -> rules down
+  # to one -> preference details -> non-core policy lines); the total is the last
+  # line of defence. Red lines, hard-gate core lines and the closing reminder
+  # are never trimmed.
+  context_budget:
+    total_chars: 2400
+    policy_chars: 900
+    rules_chars: 700
+    skills_chars: 400
+    knowledge_chars: 300
+    reminder_chars: 120

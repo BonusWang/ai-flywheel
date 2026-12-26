@@ -420,6 +420,48 @@ class GovernanceConfig(BaseModel):
     stale_skill_days: int = Field(default=21, ge=1, le=365)
 
 
+class ContextBudgetConfig(BaseModel):
+    """Per-layer and total character budgets for one preflight `compact_context`.
+
+    Layers are trimmed inside themselves first; the total is the last line of
+    defence. Collaboration red lines, hard-gate / anti-laziness core lines and
+    the execution-mode closing reminder are never trimmed.
+    """
+
+    total_chars: int = Field(default=2400, ge=600)
+    policy_chars: int = Field(default=900, ge=100)
+    rules_chars: int = Field(default=700, ge=100)
+    skills_chars: int = Field(default=400, ge=50)
+    knowledge_chars: int = Field(default=300, ge=50)
+    reminder_chars: int = Field(default=120, ge=50)
+
+
+class LeanContextConfig(BaseModel):
+    """Lean preflight context loading.
+
+    One master switch for the whole feature so it can be rolled back in a
+    single line: knowledge project scoping and zero-help card exclusion,
+    skill / rule dispatch tightening, the merged policy block and the layered
+    context budget. With `enabled: false` every one of them behaves exactly as
+    before the change; receipts still record `used_chars` and `elapsed_ms`.
+    """
+
+    enabled: bool = True
+    # A knowledge card surfaced at least this often without ever being helped
+    # or cited is kept out of preflight results (direct search is unaffected).
+    zero_help_surface_threshold: int = Field(default=15, ge=1)
+    # Upper bound of knowledge pointers per turn; pointers must still pass the
+    # relevance gates, so fewer than this is the normal case.
+    knowledge_max_pointers: int = Field(default=4, ge=0, le=8)
+    # Skills need a primary hit (rule-bound or name) to qualify and at most this
+    # many are suggested per turn, in every mode.
+    skill_max_per_turn: int = Field(default=3, ge=1, le=10)
+    # A rule whose `projects` is only `generic` needs at least this many signal
+    # hits (triggers or title tokens) to be injected.
+    rule_generic_min_hits: int = Field(default=2, ge=1)
+    context_budget: ContextBudgetConfig = Field(default_factory=ContextBudgetConfig)
+
+
 class FlywheelConfig(BaseModel):
     server: ServerConfig = Field(default_factory=ServerConfig)
     profile: ProfileConfig = Field(default_factory=ProfileConfig)
@@ -432,6 +474,7 @@ class FlywheelConfig(BaseModel):
     delivery: DeliveryConfig = Field(default_factory=DeliveryConfig)
     safety_valves: SafetyValvesConfig = Field(default_factory=SafetyValvesConfig)
     supervisor: SupervisorConfig = Field(default_factory=SupervisorConfig)
+    lean_context: LeanContextConfig = Field(default_factory=LeanContextConfig)
 
     # Resolved runtime root (not serialized to YAML)
     base_dir: Path = Field(default_factory=lambda: Path.cwd(), exclude=True)
