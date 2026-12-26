@@ -2,8 +2,10 @@ import React, { useState } from 'react'
 import { Archive, Loader2, Play } from 'lucide-react'
 import type { NavigateFn } from '../App'
 import { api } from '../api'
+import { ActionDesk } from '../components/home/ActionDesk'
+import { navigateToHref } from '../components/home/detailHref'
 import { HomeDeskSkeleton, HomeEmptyState, HomeErrorState } from '../components/home/HomeStateViews'
-import type { HomeDeskStore } from '../components/home/deskTypes'
+import type { HomeDeskStore, PendingItem } from '../components/home/deskTypes'
 import { PageHeader, PageShell } from '../components/PageLayout'
 import { useToast } from '../components/ui/Toast'
 import { errorMessage } from '../lib/errors'
@@ -68,6 +70,10 @@ export const HomePage: React.FC<Props> = ({ home, onNavigate, onGlobalRefresh })
     }
   }
 
+  const handleOpenItem = (item: PendingItem) => {
+    navigateToHref(item.detailHref, onNavigate)
+  }
+
   return (
     <PageShell>
       <PageHeader
@@ -128,9 +134,13 @@ export const HomePage: React.FC<Props> = ({ home, onNavigate, onGlobalRefresh })
       )}
 
       {loadState.status === 'ready' && (
-        <div className="card p-4 text-[13px] text-ink-3 num">
-          今日数据已加载（{loadState.loadedAt}）。
-        </div>
+        <ActionDesk
+          data={loadState.data}
+          loadedAt={loadState.loadedAt}
+          onOpenItem={handleOpenItem}
+          onNavigate={onNavigate}
+          onReload={reload}
+        />
       )}
     </PageShell>
   )
