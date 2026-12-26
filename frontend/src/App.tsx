@@ -6,7 +6,7 @@ import {
   Settings,
   Shield,
 } from 'lucide-react'
-import { api } from './api'
+import { useHomeData } from './components/home/useHomeData'
 import { ThemeCycleButton, ThemeSwitch } from './components/ThemeSwitch'
 import { BackToTop } from './components/ui/BackToTop'
 import { ToastProvider } from './components/ui/Toast'
@@ -16,7 +16,6 @@ import { GovernancePage } from './pages/GovernancePage'
 import { HomePage } from './pages/HomePage'
 import { RunsPage } from './pages/RunsPage'
 import { SettingsPage } from './pages/SettingsPage'
-import type { OverviewResponse } from './types'
 
 export type PageKey = 'home' | 'runs' | 'rules' | 'settings'
 
@@ -151,7 +150,10 @@ function AppShell() {
   const initial = parseLocation(window.location.pathname, window.location.search)
   const [page, setPageState] = useState<PageKey>(initial.page)
   const [routeIntent, setRouteIntent] = useState<RouteIntent>({ ...initial.intent, nonce: 1 })
-  const [overview, setOverview] = useState<OverviewResponse | null>(null)
+  // Home data store: one load state for the home page; the shell reads the brand and
+  // nav badges from the loaded bundle, and the bundle is cleared on a failed load.
+  const home = useHomeData(page === 'home')
+  const overview = home.data?.overview ?? null
   const [sseConnected, setSseConnected] = useState(false)
   const [refreshToken, setRefreshToken] = useState(0)
   const [runsRefreshToken, setRunsRefreshToken] = useState(0)
@@ -202,12 +204,9 @@ function AppShell() {
     return () => window.removeEventListener('popstate', onPopState)
   }, [])
 
-  const refreshOverview = useCallback(() => {
-    api
-      .overview()
-      .then((data) => setOverview(data))
-      .catch(() => {})
-  }, [])
+  // The overview request is the home desk's own load (timeout, failure state and all):
+  // a failed load is shown on the home page, never swallowed here.
+  const { reload: refreshOverview } = home
 
   const refreshAll = useCallback(() => {
     refreshOverview()
@@ -423,7 +422,7 @@ function AppShell() {
           <div key={page} className="animate-page-enter">
             {page === 'home' && (
               <HomePage
-                overview={overview}
+                home={home}
                 onNavigate={navigate}
                 onGlobalRefresh={refreshAll}
               />
