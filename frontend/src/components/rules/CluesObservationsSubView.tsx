@@ -3,7 +3,7 @@ import { Archive, ArrowUpRight, Eye } from 'lucide-react'
 import { formatDateYMD } from '../../lib/labels'
 import type { MistakeObservation } from '../../types'
 import { ListToolbar, PaginationBar, usePagination } from '../ListControls'
-import { SegmentedControl } from '../PageLayout'
+import { SegmentedFilterGroup } from '../PageLayout'
 import { StatusBadge } from '../StatusBadge'
 import { ActionMenu } from '../ui/ActionMenu'
 import { ClueDetailDrawer } from './ClueDetailDrawer'
@@ -100,7 +100,7 @@ export const CluesObservationsSubView: React.FC<Props> = ({
       </p>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <SegmentedControl
+        <SegmentedFilterGroup
           size="sm"
           ariaLabel="错题状态筛选"
           items={[

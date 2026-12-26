@@ -4,7 +4,7 @@ import { api } from '../../api'
 import { errorMessage, requestFailureMessage } from '../../lib/errors'
 import { POLICY_SOURCE_LABELS } from '../../lib/labels'
 import type { PolicyId, PolicyItem, PolicyPreviewResponse, PolicySet } from '../../types'
-import { SegmentedControl } from '../PageLayout'
+import { SegmentedControl, tabId, tabPanelId } from '../PageLayout'
 import { ConfirmButton } from '../ui/ConfirmButton'
 import { useToast } from '../ui/Toast'
 import { PolicyPreviewPane, type AntiLazinessMode } from './PolicyPreviewPane'
@@ -34,6 +34,7 @@ const SOURCE_TEXT_CLASS: Record<string, string> = {
 }
 const ISSUE_LIST_ID = 'policy-yaml-issues'
 const PREVIEW_DEBOUNCE_MS = 200
+const POLICY_TABS_ID = 'policy-yaml-tabs'
 
 interface Text {
   /** What the server holds. */
@@ -527,6 +528,7 @@ export const PolicyYamlTab: React.FC<{
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line pb-2.5">
         <SegmentedControl
           ariaLabel="切换执行规矩策略"
+          idBase={POLICY_TABS_ID}
           className="shrink-0"
           items={TAB_ORDER.map((id) => ({
             key: id,
@@ -667,6 +669,12 @@ export const PolicyYamlTab: React.FC<{
       </div>
 
       {/* Quiet status & gutter legend strip */}
+      <div
+        role="tabpanel"
+        id={tabPanelId(POLICY_TABS_ID, policyId)}
+        aria-labelledby={tabId(POLICY_TABS_ID, policyId)}
+        className="flex min-h-0 flex-1 flex-col gap-2"
+      >
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px]">
         {editableFields.length > 0 && (
           <span
@@ -784,6 +792,7 @@ export const PolicyYamlTab: React.FC<{
             onModeChange={setMode}
           />
         )}
+      </div>
       </div>
     </div>
   )

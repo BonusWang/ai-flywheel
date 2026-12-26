@@ -50,3 +50,15 @@
 | **`flywheel_register_session`** | 是（upsert 元数据） | **否**（仅登记） | 向引擎登记会话元数据（`client` / `session_id` / `workspace` / `transcript_path` / `summary`），由后续归档同步或显式意图决定是否入队。 |
 | **`flywheel_ingest_session`** | 是（含正文/摘要） | **是**（`channel=mcp_explicit` 立即入队） | 直接推送完整会话内容或结构化摘要（支持 `structured_brief`，经 `core/privacy.py` 深度脱敏并置顶送入 P02），适合 Claude Desktop 等无本地归档扫描的纯 MCP 客户端。 |
 | **`flywheel_session_intent`** | 按需补建/更新标记 | **是**（按 `action` 驱动状态机） | 对当前会话（建议传入 Hook 注入的 `session_key`）声明显式生命周期意图：`enqueue`（高优绕过噪音筛立即入队）、`hand_distilled`（手工沉淀回调，`governance_only=true` 只提炼治理项不重写 Wiki，`false` 完全跳过）、`opt_out`（永久退出并清队列）、`withdraw`（撤回排队项）。 |
+
+---
+
+## 5. 运行与协作领域术语（Domain Terms）
+
+| 术语 / Term | 含义与作用 / Definition | 权威上下文 / Context |
+|---|---|---|
+| **运行 / Run** | 引擎执行的一次过程，从开始到结束形成完整状态与结果。 | 领域术语 |
+| **批次 / Batch** | 一次集中处理的内容集合，作为统一复核和交付的单位。 | 领域术语 |
+| **待处理项 / Pending Item** | 需要人工介入的界面入口，带类型、严重程度与可执行动作。 | 领域术语 |
+| **审批 / Approval** | 对计划写入或高风险动作做出决定（允许、拒绝或部分允许）。 | 领域术语 |
+| **回执 / Receipt** | 可以核对的结果和证据，说明发生了什么、结果如何以及何时完成。 | 领域术语 |

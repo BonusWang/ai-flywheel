@@ -6,17 +6,34 @@ import {
   Settings,
   Shield,
 } from 'lucide-react'
-import { api } from './api'
+import { useHomeData } from './components/home/useHomeData'
 import { ThemeCycleButton, ThemeSwitch } from './components/ThemeSwitch'
 import { BackToTop } from './components/ui/BackToTop'
 import { ToastProvider } from './components/ui/Toast'
 import { DictsProvider } from './lib/DictsContext'
 import { formatShanghaiToday } from './lib/labels'
-import { GovernancePage } from './pages/GovernancePage'
-import { HomePage } from './pages/HomePage'
-import { RunsPage } from './pages/RunsPage'
-import { SettingsPage } from './pages/SettingsPage'
-import type { OverviewResponse } from './types'
+
+const HomePage = React.lazy(() =>
+  import('./pages/HomePage').then((module) => ({ default: module.HomePage })),
+)
+const RunsPage = React.lazy(() =>
+  import('./pages/RunsPage').then((module) => ({ default: module.RunsPage })),
+)
+const GovernancePage = React.lazy(() =>
+  import('./pages/GovernancePage').then((module) => ({ default: module.GovernancePage })),
+)
+const SettingsPage = React.lazy(() =>
+  import('./pages/SettingsPage').then((module) => ({ default: module.SettingsPage })),
+)
+
+const ROUTE_FALLBACK = (
+  <div
+    role="status"
+    className="flex min-h-[40vh] items-center justify-center text-[13px] text-ink-4"
+  >
+    正在加载…
+  </div>
+)
 
 export type PageKey = 'home' | 'runs' | 'rules' | 'settings'
 
@@ -151,7 +168,10 @@ function AppShell() {
   const initial = parseLocation(window.location.pathname, window.location.search)
   const [page, setPageState] = useState<PageKey>(initial.page)
   const [routeIntent, setRouteIntent] = useState<RouteIntent>({ ...initial.intent, nonce: 1 })
-  const [overview, setOverview] = useState<OverviewResponse | null>(null)
+  // Home data store: one load state for the home page; the shell reads the brand and
+  // nav badges from the loaded bundle, and the bundle is cleared on a failed load.
+  const home = useHomeData(page === 'home')
+  const overview = home.data?.overview ?? null
   const [sseConnected, setSseConnected] = useState(false)
   const [refreshToken, setRefreshToken] = useState(0)
   const [runsRefreshToken, setRunsRefreshToken] = useState(0)
@@ -202,12 +222,9 @@ function AppShell() {
     return () => window.removeEventListener('popstate', onPopState)
   }, [])
 
-  const refreshOverview = useCallback(() => {
-    api
-      .overview()
-      .then((data) => setOverview(data))
-      .catch(() => {})
-  }, [])
+  // The overview request is the home desk's own load (timeout, failure state and all):
+  // a failed load is shown on the home page, never swallowed here.
+  const { reload: refreshOverview } = home
 
   const refreshAll = useCallback(() => {
     refreshOverview()
@@ -421,37 +438,39 @@ function AppShell() {
 
         <main className="flex-1 px-4 pb-24 pt-5 lg:px-8 lg:pb-10 lg:pt-6">
           <div key={page} className="animate-page-enter">
-            {page === 'home' && (
-              <HomePage
-                overview={overview}
-                onNavigate={navigate}
-                onGlobalRefresh={refreshAll}
-              />
-            )}
-            {page === 'runs' && (
-              <RunsPage
-                refreshToken={runsRefreshToken}
-                onGlobalRefresh={refreshAll}
-                intent={routeIntent}
-              />
-            )}
-            {page === 'rules' && (
-              <GovernancePage
-                overview={overview}
-                refreshToken={refreshToken}
-                onGlobalRefresh={refreshAll}
-                intent={routeIntent}
-              />
-            )}
-            {page === 'settings' && (
-              <SettingsPage
-                intent={routeIntent}
-                refreshToken={runsRefreshToken}
-                queuedCount={queuedCount}
-                onNavigate={navigate}
-                onGlobalRefresh={refreshAll}
-              />
-            )}
+            <React.Suspense fallback={ROUTE_FALLBACK}>
+              {page === 'home' && (
+                <HomePage
+                  home={home}
+                  onNavigate={navigate}
+                  onGlobalRefresh={refreshAll}
+                />
+              )}
+              {page === 'runs' && (
+                <RunsPage
+                  refreshToken={runsRefreshToken}
+                  onGlobalRefresh={refreshAll}
+                  intent={routeIntent}
+                />
+              )}
+              {page === 'rules' && (
+                <GovernancePage
+                  overview={overview}
+                  refreshToken={refreshToken}
+                  onGlobalRefresh={refreshAll}
+                  intent={routeIntent}
+                />
+              )}
+              {page === 'settings' && (
+                <SettingsPage
+                  intent={routeIntent}
+                  refreshToken={runsRefreshToken}
+                  queuedCount={queuedCount}
+                  onNavigate={navigate}
+                  onGlobalRefresh={refreshAll}
+                />
+              )}
+            </React.Suspense>
           </div>
         </main>
       </div>

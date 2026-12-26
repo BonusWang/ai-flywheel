@@ -9,7 +9,8 @@ import {
 } from '../components/connect/SettingsScheduleTab'
 import { SettingsStorageTab } from '../components/connect/SettingsStorageTab'
 import { useSettingsForm } from '../components/connect/useSettingsForm'
-import { PageHeader, PageShell, UnderlineTabs } from '../components/PageLayout'
+import { useScheduleDrafts } from '../components/connect/useScheduleDrafts'
+import { PageHeader, PageShell, UnderlineTabs, tabId, tabPanelId } from '../components/PageLayout'
 import { Collapse } from '../components/ui/Collapse'
 
 interface Props {
@@ -21,6 +22,8 @@ interface Props {
 }
 
 type SettingsTabKey = 'schedule' | 'storage' | 'connect'
+
+const SETTINGS_TABS_ID = 'settings-tabs'
 
 const INITIAL_SCHEDULE_STATUS: ScheduleTabStatus = {
   dirty: false,
@@ -43,6 +46,8 @@ export const SettingsPage: React.FC<Props> = ({
   const [restartNotice, setRestartNotice] = useState<string[]>([])
   const [scheduleStatus, setScheduleStatus] = useState<ScheduleTabStatus>(INITIAL_SCHEDULE_STATUS)
   const scheduleActionsRef = useRef<ScheduleTabActions | null>(null)
+  // Unsaved schedule drafts live here so unmounting the tab keeps them.
+  const scheduleDrafts = useScheduleDrafts()
 
   const handleRestartNotice = useCallback((reasons: string[]) => {
     if (reasons.length === 0) return
@@ -226,6 +231,7 @@ export const SettingsPage: React.FC<Props> = ({
 
       <UnderlineTabs
         ariaLabel="设置视图切换"
+        idBase={SETTINGS_TABS_ID}
         items={[
           {
             key: 'schedule',
@@ -280,79 +286,104 @@ export const SettingsPage: React.FC<Props> = ({
         </div>
       </Collapse>
 
-      {/* Tab 1: Scheduler, Approval Stratification, Safety Valves, Weekly Dream & Watchdogs (kept mounted via hidden) */}
-      <div hidden={tab !== 'schedule'} className={tab === 'schedule' ? undefined : 'hidden'}>
-        <SettingsScheduleTab
-          refreshToken={refreshToken}
-          queuedCount={queuedCount}
-          connectConfig={connectData?.config}
-          onNavigate={handleNavigate}
-          onGlobalRefresh={onGlobalRefresh}
-          onConfigSynced={refreshConnectMeta}
-          onRestartNotice={handleRestartNotice}
-          onStatusChange={setScheduleStatus}
-          actionsRef={scheduleActionsRef}
-        />
-      </div>
+      {/* Tab 1: Scheduler, Approval Stratification, Safety Valves, Weekly Dream & Watchdogs */}
+      {tab === 'schedule' && (
+        <div
+          key="schedule-tab"
+          role="tabpanel"
+          id={tabPanelId(SETTINGS_TABS_ID, 'schedule')}
+          aria-labelledby={tabId(SETTINGS_TABS_ID, 'schedule')}
+          className="animate-tab-enter"
+        >
+          <SettingsScheduleTab
+            refreshToken={refreshToken}
+            queuedCount={queuedCount}
+            connectConfig={connectData?.config}
+            onNavigate={handleNavigate}
+            onGlobalRefresh={onGlobalRefresh}
+            onConfigSynced={refreshConnectMeta}
+            onRestartNotice={handleRestartNotice}
+            onStatusChange={setScheduleStatus}
+            actionsRef={scheduleActionsRef}
+            drafts={scheduleDrafts}
+          />
+        </div>
+      )}
 
-      {/* Tab 2: Directories, Runner Model & Notification Channels (kept mounted via hidden) */}
-      <div hidden={tab !== 'storage'} className={tab === 'storage' ? undefined : 'hidden'}>
-        <SettingsStorageTab
-          draft={draft}
-          apiKey={apiKey}
-          apiKeyConfigured={apiKeyConfigured}
-          webhookSecret={webhookSecret}
-          webhookSecretConfigured={webhookSecretConfigured}
-          webhookTimeoutValid={webhookTimeoutValid}
-          feishuCheck={feishuCheck}
-          feishuCheckBusy={feishuCheckBusy}
-          feishuCheckError={feishuCheckError}
-          onFieldChange={setField}
-          onApiKeyChange={setApiKey}
-          onWebhookSecretChange={setWebhookSecret}
-          onRunFeishuCheck={() => void runFeishuCheck()}
-        />
+      {/* Tab 2: Directories, Runner Model & Notification Channels */}
+      {tab === 'storage' && (
+        <div
+          key="storage-tab"
+          role="tabpanel"
+          id={tabPanelId(SETTINGS_TABS_ID, 'storage')}
+          aria-labelledby={tabId(SETTINGS_TABS_ID, 'storage')}
+          className="animate-tab-enter"
+        >
+          <SettingsStorageTab
+            draft={draft}
+            apiKey={apiKey}
+            apiKeyConfigured={apiKeyConfigured}
+            webhookSecret={webhookSecret}
+            webhookSecretConfigured={webhookSecretConfigured}
+            webhookTimeoutValid={webhookTimeoutValid}
+            feishuCheck={feishuCheck}
+            feishuCheckBusy={feishuCheckBusy}
+            feishuCheckError={feishuCheckError}
+            onFieldChange={setField}
+            onApiKeyChange={setApiKey}
+            onWebhookSecretChange={setWebhookSecret}
+            onRunFeishuCheck={() => void runFeishuCheck()}
+          />
 
-        {isDirty && (
-          <div className="sticky bottom-4 z-20 mt-5 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-line-strong bg-surface/95 px-4 py-2.5 shadow-[var(--shadow-soft)] backdrop-blur-md">
-            <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-ink">
-              <span className="size-2 rounded-full bg-amber shrink-0" />
-              <span>有未保存的设置修改</span>
-              <span className="hidden sm:inline text-[12px] font-normal text-ink-4">
-                （支持 Ctrl / Cmd + S 快捷保存）
+          {isDirty && (
+            <div className="sticky bottom-4 z-20 mt-5 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-line-strong bg-surface/95 px-4 py-2.5 shadow-[var(--shadow-soft)] backdrop-blur-md">
+              <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-ink">
+                <span className="size-2 rounded-full bg-amber shrink-0" />
+                <span>有未保存的设置修改</span>
+                <span className="hidden sm:inline text-[12px] font-normal text-ink-4">
+                  （支持 Ctrl / Cmd + S 快捷保存）
+                </span>
               </span>
-            </span>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={discardChanges}
-                className="btn-secondary"
-              >
-                放弃修改
-              </button>
-              <button
-                type="button"
-                disabled={saving || !webhookTimeoutValid}
-                onClick={() => void saveSettings()}
-                className="btn-primary-action h-8 rounded-[var(--radius-control)] px-3.5 text-[12.5px]"
-              >
-                {saving ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Save className="w-3.5 h-3.5" />
-                )}
-                <span>{saving ? '保存中…' : '保存设置'}</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={discardChanges}
+                  className="btn-secondary"
+                >
+                  放弃修改
+                </button>
+                <button
+                  type="button"
+                  disabled={saving || !webhookTimeoutValid}
+                  onClick={() => void saveSettings()}
+                  className="btn-primary-action h-8 rounded-[var(--radius-control)] px-3.5 text-[12.5px]"
+                >
+                  {saving ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>{saving ? '保存中…' : '保存设置'}</span>
+                </button>
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      )}
 
-      {/* Tab 3: AI Client Connection Guides (kept mounted so selectedClient persists) */}
-      <div hidden={tab !== 'connect'} className={tab === 'connect' ? undefined : 'hidden'}>
-        <ConnectClientsTab connectData={connectData} />
-      </div>
+      {/* Tab 3: AI Client Connection Guides */}
+      {tab === 'connect' && (
+        <div
+          key="connect-tab"
+          role="tabpanel"
+          id={tabPanelId(SETTINGS_TABS_ID, 'connect')}
+          aria-labelledby={tabId(SETTINGS_TABS_ID, 'connect')}
+          className="animate-tab-enter"
+        >
+          <ConnectClientsTab connectData={connectData} />
+        </div>
+      )}
     </PageShell>
   )
 }
