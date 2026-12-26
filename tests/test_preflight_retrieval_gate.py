@@ -350,11 +350,11 @@ def test_review_receipt_keeps_all_rule_constraints(make_runtime):
 
     rt = make_runtime()
     rule = rt.activation.register_rule(CreateRuleRequest(
-        rule_id="review-limit", title="缓存核对", triggers=["缓存"],
+        rule_id="review-limit", title="缓存核对", projects=["demo"], triggers=["缓存"],
         checklist=["校验键", "核对过期", "核对数量", "核对冷启动"],
         forbidden_routes=["重启", "切换", "绕过隔离"],
     ))
-    first = PreflightRequest(task="排查缓存", session_id="review-limit", client="codex")
+    first = PreflightRequest(task="排查缓存", project="demo", session_id="review-limit", client="codex")
     rt.activation.preflight_activate(first)
     review = rt.activation.preflight_activate(first.model_copy(update={"task": "只读复审缓存"}))
     assert "核对冷启动" in review.compact_context and "绕过隔离" in review.compact_context

@@ -125,7 +125,7 @@ def test_probe_local_skills_cache_hits_and_invalidates_on_change(tmp_path: Path,
 def test_active_rules_cache_and_batch_hit_increment(tmp_path: Path):
     rt = _make_runtime(tmp_path)
     rt.activation.register_rule(
-        CreateRuleRequest(rule_id="rule-act-1", title="Active deployment rule", triggers=["deploy-check"], checklist=["verify config"])
+        CreateRuleRequest(rule_id="rule-act-1", title="Active deployment rule", triggers=["deploy-check", "deploy"], checklist=["verify config"])
     )
     rt.db.upsert_rule(
         RuleRecord(rule_id="rule-ret-1", title="Retired deployment rule", triggers=["deploy-check"], status=RuleStatus.RETIRED)

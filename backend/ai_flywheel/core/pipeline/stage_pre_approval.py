@@ -27,11 +27,7 @@ from ai_flywheel.adapters.runners.contracts import (
     is_single_project_rule_projects,
 )
 from ai_flywheel.adapters.runners.normalizers import normalize_rule_evaluations
-from ai_flywheel.adapters.runners.prompts import (
-    P02_EXISTING_OBSERVATIONS_LIMIT,
-    P02_PREFLIGHT_RULES_LIMIT,
-    p03_has_writable_input,
-)
+from ai_flywheel.adapters.runners.prompts import p03_has_writable_input
 from ai_flywheel.core.activation import rule_content_version
 from ai_flywheel.core.markdown_utils import parse_frontmatter
 from ai_flywheel.core.pipeline.constants import (
@@ -529,6 +525,7 @@ class PreApprovalStageRunner:
                 sessions_by_rule[rule_id].append(session_key)
         active_statuses = {RuleStatus.UNVERIFIED_ACTIVE, RuleStatus.VERIFIED_ACTIVE}
         rules_by_id = {rule.rule_id: rule for rule in self.ctx.db.list_rules()}
+        max_rules = self.ctx.cfg.runner.api.p02_max_preflight_rules
         entries: list[dict[str, Any]] = []
         versions: dict[str, dict[str, str]] = {}
         for rule_id in order:
@@ -559,7 +556,7 @@ class PreApprovalStageRunner:
                     "session_keys": offered_sessions,
                 }
             )
-            if len(entries) >= P02_PREFLIGHT_RULES_LIMIT:
+            if len(entries) >= max_rules:
                 break
         offered_ids = {entry["rule_id"] for entry in entries}
         offered_versions = {
@@ -595,7 +592,7 @@ class PreApprovalStageRunner:
             all_observing,
             admitted,
             existing_rule_keys=_active_rule_root_cause_keys(self.ctx.db),
-            limit=P02_EXISTING_OBSERVATIONS_LIMIT,
+            limit=self.ctx.cfg.runner.api.p02_max_observations,
         )
         review_kwargs: dict[str, Any] = {
             "existing_skills": existing_skills,

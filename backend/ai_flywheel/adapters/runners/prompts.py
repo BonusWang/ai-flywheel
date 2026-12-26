@@ -7,6 +7,7 @@ produces the same prompt, so a cached reply is always the reply to that batch.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -23,21 +24,21 @@ from ai_flywheel.models import RetroItem, RuleRecord, SessionRecord
 # another budget (`runner.api.p02_session_char_limit`). A longer session is excerpted head +
 # tail: the conclusions, the fixes and the verifications live at its end, and a plain prefix
 # would drop exactly the part the reviewer needs. 16000 carries a long investigation whole;
-# the two halves leave room for the omission marker inside the budget.
+# the head and the tail each take half of the configured budget around the omission marker.
 P02_SESSION_TEXT_LIMIT = 16000
-P02_SESSION_HEAD_CHARS = 7800
-P02_SESSION_TAIL_CHARS = 7800
 P02_MIDDLE_OMITTED = "\n...[middle omitted]...\n"
 
-# The observing mistake observations the P02 prompt may carry, so a recurrence reuses the key
-# it already has: at most 30 entries, and no title longer than 60 characters.
-P02_EXISTING_OBSERVATIONS_LIMIT = 30
+# Auxiliary-context Top-K bounds. The API runner passes the configured values; these
+# defaults keep direct callers bounded too.
+P02_MAX_SKILLS = 15
+P02_SKILL_DESCRIPTION_CHARS = 60
+P02_EXISTING_OBSERVATIONS_LIMIT = 10
 P02_EXISTING_OBSERVATION_TITLE_CHARS = 60
 
 # The active precedent rules the P02 prompt may carry for a rule check, so a rule a session
-# was shown before it ran is judged against what the session then did: at most 20 entries,
+# was shown before it ran is judged against what the session then did: at most 10 entries,
 # a title no longer than 80 characters and list items no longer than 120.
-P02_PREFLIGHT_RULES_LIMIT = 20
+P02_PREFLIGHT_RULES_LIMIT = 10
 P02_PREFLIGHT_RULE_TITLE_CHARS = 80
 P02_PREFLIGHT_RULE_ITEM_CHARS = 120
 
@@ -60,9 +61,54 @@ def excerpt_session_text(text: str, limit: int = P02_SESSION_TEXT_LIMIT) -> str:
     if len(body) <= limit:
         return body
     marker = len(P02_MIDDLE_OMITTED)
-    head_chars = min(P02_SESSION_HEAD_CHARS, max(0, (limit - marker) // 2))
-    tail_chars = min(P02_SESSION_TAIL_CHARS, max(0, limit - marker - head_chars))
+    # Head and tail each take 50% of the configured budget; an odd remainder goes to the tail.
+    head_chars = max(0, (limit - marker) // 2)
+    tail_chars = max(0, limit - marker - head_chars)
     return f"{body[:head_chars]}{P02_MIDDLE_OMITTED}{body[-tail_chars:]}" if tail_chars else body[:head_chars]
+
+
+_P02_ASCII_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_-]+")
+_P02_CJK_RUN_RE = re.compile(r"[一-鿿]+")
+
+
+def _p02_text_tokens(text: str) -> set[str]:
+    """ASCII words (length >= 2) and CJK bigrams for overlap ranking."""
+    lower = str(text or "").lower()
+    tokens = set(_P02_ASCII_TOKEN_RE.findall(lower))
+    for run in _P02_CJK_RUN_RE.findall(lower):
+        if len(run) <= 2:
+            tokens.add(run)
+        else:
+            for index in range(len(run) - 1):
+                tokens.add(run[index : index + 2])
+    return tokens
+
+
+def _rank_skills_for_sessions(
+    skills: list[dict[str, Any]] | None,
+    session_texts: list[str],
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Top-K Skill summaries by token overlap with this batch's session text."""
+    session_tokens: set[str] = set()
+    for text in session_texts:
+        session_tokens |= _p02_text_tokens(text)
+    ranked: list[tuple[int, int, dict[str, Any]]] = []
+    for index, skill in enumerate(skills or []):
+        if not isinstance(skill, dict):
+            continue
+        name = str(skill.get("name", ""))
+        description = str(skill.get("description", ""))
+        overlap = len((_p02_text_tokens(name) | _p02_text_tokens(description)) & session_tokens)
+        ranked.append((-overlap, index, skill))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    return [
+        {
+            "name": str(skill.get("name", "")),
+            "description": str(skill.get("description", ""))[:P02_SKILL_DESCRIPTION_CHARS],
+        }
+        for _, _, skill in ranked[: max(0, int(limit))]
+    ]
 
 
 def split_appended_brief(text: str) -> tuple[str, str]:
@@ -109,15 +155,18 @@ def _render_structured_brief(brief: Any) -> str:
 
 def _render_existing_observations(
     observations: list[dict[str, Any]] | None,
+    *,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
     """The compact observing-mistake list the P02 prompt may carry.
 
-    At most `P02_EXISTING_OBSERVATIONS_LIMIT` entries, each with the four fields a reviewer
-    needs to recognise a recurrence: the key to reuse, a short title, the grade and how
-    often it already happened. Field bodies, sessions and ids stay out. A title is put
-    through the same privacy helpers as the rest of the prompt and truncated; an entry
+    At most `limit` (default `P02_EXISTING_OBSERVATIONS_LIMIT`) entries, each with the four
+    fields a reviewer needs to recognise a recurrence: the key to reuse, a short title, the
+    grade and how often it already happened. Field bodies, sessions and ids stay out. A title
+    is put through the same privacy helpers as the rest of the prompt and truncated; an entry
     without a usable key is skipped, because there is no key to hand back.
     """
+    max_entries = P02_EXISTING_OBSERVATIONS_LIMIT if limit is None else max(0, int(limit))
     entries: list[dict[str, Any]] = []
     for observation in observations or []:
         if not isinstance(observation, dict):
@@ -147,22 +196,27 @@ def _render_existing_observations(
                 "occurrence_count": max(1, count),
             }
         )
-        if len(entries) >= P02_EXISTING_OBSERVATIONS_LIMIT:
+        if len(entries) >= max_entries:
             break
     return entries
 
 
-def _render_preflight_rules(rules: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+def _render_preflight_rules(
+    rules: list[dict[str, Any]] | None,
+    *,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
     """The compact precedent-rule list the P02 prompt may carry.
 
-    At most `P02_PREFLIGHT_RULES_LIMIT` entries, each with what a reviewer needs to judge
-    whether the session honoured the rule: its id, a short title, the must-checks, the
-    forbidden routes and the sessions it was injected into. The checklist and the
-    forbidden routes are the ones the listed sessions were actually given, as the
-    preflight receipts recorded them; they are carried as they are and not cut down
-    again. Every text goes through the same privacy helpers as the rest of the prompt; an
-    entry without a usable rule id is skipped, because there is no id to hand back.
+    At most `limit` (default `P02_PREFLIGHT_RULES_LIMIT`) entries, each with what a reviewer
+    needs to judge whether the session honoured the rule: its id, a short title, the
+    must-checks, the forbidden routes and the sessions it was injected into. The checklist
+    and the forbidden routes are the ones the listed sessions were actually given, as the
+    preflight receipts recorded them; they are carried as they are and not cut down again.
+    Every text goes through the same privacy helpers as the rest of the prompt; an entry
+    without a usable rule id is skipped, because there is no id to hand back.
     """
+    max_entries = P02_PREFLIGHT_RULES_LIMIT if limit is None else max(0, int(limit))
     entries: list[dict[str, Any]] = []
     for rule in rules or []:
         if not isinstance(rule, dict):
@@ -194,7 +248,7 @@ def _render_preflight_rules(rules: list[dict[str, Any]] | None) -> list[dict[str
                 "session_keys": session_keys[:P02_MAX_SESSIONS],
             }
         )
-        if len(entries) >= P02_PREFLIGHT_RULES_LIMIT:
+        if len(entries) >= max_entries:
             break
     return entries
 
@@ -264,15 +318,20 @@ def _build_p02_prompt_parts(
     session_char_limit: int | None = None,
     existing_observations: list[dict[str, Any]] | None = None,
     preflight_rules: list[dict[str, Any]] | None = None,
+    max_skills: int | None = None,
+    max_observations: int | None = None,
+    max_preflight_rules: int | None = None,
 ) -> tuple[str, str]:
     """Return structured ``(static_instructions, payload_json)`` for the P02 review prompt."""
     limit = P02_SESSION_TEXT_LIMIT if session_char_limit is None else max(1, int(session_char_limit))
-    payload = [_p02_session_entry(s, t, limit) for s, t in sessions[:P02_MAX_SESSIONS]]
-    skills_brief = [
-        {"name": sk.get("name", ""), "description": str(sk.get("description", ""))[:120]}
-        for sk in (existing_skills or [])[:60]
-    ]
-    observation_entries = _render_existing_observations(existing_observations)
+    sent_sessions = sessions[:P02_MAX_SESSIONS]
+    payload = [_p02_session_entry(s, t, limit) for s, t in sent_sessions]
+    skills_brief = _rank_skills_for_sessions(
+        existing_skills,
+        [text for _, text in sent_sessions],
+        P02_MAX_SKILLS if max_skills is None else int(max_skills),
+    )
+    observation_entries = _render_existing_observations(existing_observations, limit=max_observations)
     existing_observations_note = (
         "EXISTING MISTAKE OBSERVATIONS: \"existing_observations\" in the input lists the root causes already "
         "in the observing mistake pool (root_cause_key, title, severity_grade, occurrence_count). Before you "
@@ -283,7 +342,7 @@ def _build_p02_prompt_parts(
         if observation_entries
         else ""
     )
-    preflight_rule_entries = _render_preflight_rules(preflight_rules)
+    preflight_rule_entries = _render_preflight_rules(preflight_rules, limit=max_preflight_rules)
     preflight_rules_note = (
         "PREFLIGHT RULE CHECK: \"preflight_rules\" in the input lists the precedent rules this batch's preflight "
         "receipts recorded for these sessions (rule_id, title, checklist, forbidden_routes, session_keys). The "
@@ -433,6 +492,9 @@ def _build_p02_prompt(
     session_char_limit: int | None = None,
     existing_observations: list[dict[str, Any]] | None = None,
     preflight_rules: list[dict[str, Any]] | None = None,
+    max_skills: int | None = None,
+    max_observations: int | None = None,
+    max_preflight_rules: int | None = None,
 ) -> StagePrompt:
     """The P02 prompt of a batch.
 
@@ -442,8 +504,10 @@ def _build_p02_prompt(
     the reviewer to reuse an existing ``root_cause_key`` for a recurrence. ``preflight_rules``
     is the precedent rules this batch's preflight receipts recorded for the sessions, when the
     caller read them: a non-empty list adds the rule-check instruction and the
-    ``rule_evaluations`` output. A caller that passes none, or an empty list, for either gets
-    the prompt without that block, byte for byte.
+    ``rule_evaluations`` output. ``max_skills`` / ``max_observations`` /
+    ``max_preflight_rules`` bound the auxiliary context; none keeps the catalog defaults.
+    A caller that passes none, or an empty list, for either list gets the prompt without
+    that block, byte for byte.
     """
     instructions, payload_json = _build_p02_prompt_parts(
         sessions,
@@ -453,6 +517,9 @@ def _build_p02_prompt(
         session_char_limit=session_char_limit,
         existing_observations=existing_observations,
         preflight_rules=preflight_rules,
+        max_skills=max_skills,
+        max_observations=max_observations,
+        max_preflight_rules=max_preflight_rules,
     )
     return StagePrompt(instructions, payload_json)
 

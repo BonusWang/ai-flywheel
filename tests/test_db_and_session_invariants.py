@@ -304,10 +304,11 @@ def test_the_p02_prompt_keeps_the_head_and_the_tail_of_a_long_session():
     """W1.1.3 / P1: 长会话取头尾摘录，中间明确标注省略，默认不超过 16000 字符且支持显式 limit。"""
     body = "".join(f"{i:04d}" for i in range(5000))  # 20000 字符
     excerpt = excerpt_session_text(body)
+    half = (16000 - len("\n...[middle omitted]...\n")) // 2
 
-    assert len(excerpt) <= 16000
-    assert excerpt.startswith(body[:7800])
-    assert excerpt.endswith(body[-7800:])
+    assert len(excerpt) == 16000
+    assert excerpt.startswith(body[:half])
+    assert excerpt.endswith(body[-half:])
     assert "\n...[middle omitted]...\n" in excerpt
 
     narrow = excerpt_session_text(body, limit=3000)

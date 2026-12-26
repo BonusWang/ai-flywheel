@@ -238,6 +238,7 @@ def _register_two_rules(rt: FlywheelRuntime) -> None:
         CreateRuleRequest(
             rule_id="rule-cache",
             title="缓存失效键必须核对",
+            projects=["demo"],
             triggers=["缓存"],
             checklist=["核对失效键"],
         )
@@ -246,6 +247,7 @@ def _register_two_rules(rt: FlywheelRuntime) -> None:
         CreateRuleRequest(
             rule_id="rule-pool",
             title="连接池上限必须核对",
+            projects=["demo"],
             triggers=["连接池"],
             checklist=["核对上限"],
         )
@@ -488,6 +490,7 @@ def _register_rule(
             rule_id=rule_id,
             title="缓存失效键必须核对",
             domain="engineering",
+            projects=["demo"],
             triggers=list(triggers),
             checklist=["核对失效键"],
             forbidden_routes=["跳过失效键核对"],

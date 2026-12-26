@@ -197,7 +197,7 @@ def test_dissent_preservation_preflight_surface_and_portal_api(rt: FlywheelRunti
         CreateRuleRequest(
             rule_id="rule-cache-check",
             title="缓存变更前必须校验失效策略",
-            triggers=["缓存", "cache"],
+            triggers=["缓存", "cache", "TTL"],
             checklist=["确认 TTL 与失效键"],
             origin_session_key="codex:s0",
         )

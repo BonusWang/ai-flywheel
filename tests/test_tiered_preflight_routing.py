@@ -208,6 +208,9 @@ def test_rule_bound_skill_still_surfaces_in_fast_mode(tmp_path: Path) -> None:
 
 def test_cjk_skill_triggers_negative_stripping_and_english_noise_guard(tmp_path: Path) -> None:
     rt = _tiered_runtime(tmp_path)
+    # This test pins the description-token scoring rules of the legacy dispatcher;
+    # lean_context.enabled=False keeps that behaviour.
+    rt.cfg.lean_context.enabled = False
     skills_dir = Path(rt.cfg.capabilities.skills_dirs[0])
     (skills_dir / "deploy-checker").mkdir(parents=True)
     (skills_dir / "deploy-checker" / "SKILL.md").write_text(

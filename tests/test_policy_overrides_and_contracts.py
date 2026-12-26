@@ -963,7 +963,7 @@ def test_a_continuation_turn_reinjects_the_card_only_when_its_content_changed(tm
     # The preferences change (a web edit here; a YAML edit behaves the same): the current card is news.
     _save_policy(rt, "user_preferences", {"address_as": "Maintainer"})
     third = rt.activation.preflight_activate(request.model_copy(update={"turn_id": "t-3", "task": "继续"}))
-    assert third.compact_context.startswith("[协作对象] 称呼：Maintainer\n")
+    assert third.compact_context.startswith("[协作策略]\n[协作对象] 称呼：Maintainer\n")
     assert "[协作红线]" in third.compact_context
 
     # ...and once told, it is not repeated again.
@@ -1577,6 +1577,7 @@ def test_the_receipt_records_what_a_session_was_shown_and_p02_offers_exactly_tha
         CreateRuleRequest(
             rule_id="rule-shown-demo",
             title="缓存失效键必须核对",
+            projects=["demo"],
             triggers=["缓存"],
             checklist=["核对失效键", "核对过期时间", "核对命中率", "第四条检查不会展示"],
             forbidden_routes=["跳过失效键核对", "直接重启", "第三条路线不会展示"],
@@ -1659,6 +1660,7 @@ def test_a_session_that_saw_a_superseded_version_is_not_offered(tmp_path: Path):
         CreateRuleRequest(
             rule_id="rule-shown-demo",
             title="缓存失效键必须核对",
+            projects=["demo"],
             triggers=["缓存"],
             checklist=["核对失效键", "核对过期时间", "核对命中率"],
             forbidden_routes=["跳过失效键核对", "直接重启"],
@@ -1672,6 +1674,7 @@ def test_a_session_that_saw_a_superseded_version_is_not_offered(tmp_path: Path):
         CreateRuleRequest(
             rule_id=rule.rule_id,
             title="缓存失效键必须逐个核对",
+            projects=["demo"],
             triggers=["缓存"],
             checklist=["逐个核对失效键", "核对过期时间", "核对命中率"],
             forbidden_routes=["跳过失效键核对", "直接重启"],

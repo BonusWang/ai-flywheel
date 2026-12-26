@@ -312,7 +312,7 @@ def _rule(rt: FlywheelRuntime) -> str:
             title="缓存失效必须核对过期时间打散",
             domain="engineering",
             projects=["generic"],
-            triggers=["缓存雪崩"],
+            triggers=["缓存雪崩", "排查"],
             checklist=["核对过期时间是否打散", "核对连接池上限"],
             forbidden_routes=["只调大连接池不查过期时间"],
         )

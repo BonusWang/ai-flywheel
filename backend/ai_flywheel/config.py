@@ -281,6 +281,13 @@ class ApiRunnerConfig(BaseModel):
     # within the budget is carried whole, so a root cause in the middle of a long
     # investigation reaches the reviewer.
     p02_session_char_limit: int = Field(default=16000, ge=2000, le=64000)
+    # Top-K bounds for the P02 prompt's auxiliary context (feat-lean-context-loading).
+    # Skills are ranked by token overlap with this batch's session text and their
+    # descriptions cut to 60 characters; observations and preflight rules are capped
+    # to keep the review prompt bounded.
+    p02_max_skills: int = Field(default=15, ge=1, le=120)
+    p02_max_observations: int = Field(default=10, ge=1, le=100)
+    p02_max_preflight_rules: int = Field(default=10, ge=1, le=50)
     # Per-stage model layering. Each key falls back to `model` / `reasoning_effort`
     # when empty, so a configuration written before these keys existed keeps its
     # meaning. The effective pair of a stage enters the api_cache key: switching
