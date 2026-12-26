@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import re
 import shutil
 import subprocess
@@ -703,6 +704,23 @@ def check_frontend() -> CheckResult:
         return CheckResult(
             "frontend", False, "npm is not on PATH", [], scan_root=str(frontend_dir), scanned=0, hits=0
         )
+    try:
+        scripts = json.loads(package_json.read_text(encoding="utf-8")).get("scripts") or {}
+    except (OSError, ValueError):
+        scripts = {}
+    if "test" in scripts:
+        test_proc = _run("npm test", frontend_dir)
+        if test_proc.returncode != 0:
+            test_output = ((test_proc.stdout or "") + (test_proc.stderr or "")).strip()
+            return CheckResult(
+                "frontend",
+                False,
+                f"`npm test` exited with code {test_proc.returncode}",
+                test_output.splitlines()[-25:],
+                scan_root=str(frontend_dir),
+                scanned=0,
+                hits=0,
+            )
     proc = _run("npm run build", frontend_dir)
     output = ((proc.stdout or "") + (proc.stderr or "")).strip()
     if proc.returncode == 0:

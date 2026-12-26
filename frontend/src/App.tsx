@@ -12,11 +12,29 @@ import { BackToTop } from './components/ui/BackToTop'
 import { ToastProvider } from './components/ui/Toast'
 import { DictsProvider } from './lib/DictsContext'
 import { formatShanghaiToday } from './lib/labels'
-import { GovernancePage } from './pages/GovernancePage'
-import { HomePage } from './pages/HomePage'
-import { RunsPage } from './pages/RunsPage'
-import { SettingsPage } from './pages/SettingsPage'
 import type { OverviewResponse } from './types'
+
+const HomePage = React.lazy(() =>
+  import('./pages/HomePage').then((module) => ({ default: module.HomePage })),
+)
+const RunsPage = React.lazy(() =>
+  import('./pages/RunsPage').then((module) => ({ default: module.RunsPage })),
+)
+const GovernancePage = React.lazy(() =>
+  import('./pages/GovernancePage').then((module) => ({ default: module.GovernancePage })),
+)
+const SettingsPage = React.lazy(() =>
+  import('./pages/SettingsPage').then((module) => ({ default: module.SettingsPage })),
+)
+
+const ROUTE_FALLBACK = (
+  <div
+    role="status"
+    className="flex min-h-[40vh] items-center justify-center text-[13px] text-ink-4"
+  >
+    正在加载…
+  </div>
+)
 
 export type PageKey = 'home' | 'runs' | 'rules' | 'settings'
 
@@ -421,37 +439,39 @@ function AppShell() {
 
         <main className="flex-1 px-4 pb-24 pt-5 lg:px-8 lg:pb-10 lg:pt-6">
           <div key={page} className="animate-page-enter">
-            {page === 'home' && (
-              <HomePage
-                overview={overview}
-                onNavigate={navigate}
-                onGlobalRefresh={refreshAll}
-              />
-            )}
-            {page === 'runs' && (
-              <RunsPage
-                refreshToken={runsRefreshToken}
-                onGlobalRefresh={refreshAll}
-                intent={routeIntent}
-              />
-            )}
-            {page === 'rules' && (
-              <GovernancePage
-                overview={overview}
-                refreshToken={refreshToken}
-                onGlobalRefresh={refreshAll}
-                intent={routeIntent}
-              />
-            )}
-            {page === 'settings' && (
-              <SettingsPage
-                intent={routeIntent}
-                refreshToken={runsRefreshToken}
-                queuedCount={queuedCount}
-                onNavigate={navigate}
-                onGlobalRefresh={refreshAll}
-              />
-            )}
+            <React.Suspense fallback={ROUTE_FALLBACK}>
+              {page === 'home' && (
+                <HomePage
+                  overview={overview}
+                  onNavigate={navigate}
+                  onGlobalRefresh={refreshAll}
+                />
+              )}
+              {page === 'runs' && (
+                <RunsPage
+                  refreshToken={runsRefreshToken}
+                  onGlobalRefresh={refreshAll}
+                  intent={routeIntent}
+                />
+              )}
+              {page === 'rules' && (
+                <GovernancePage
+                  overview={overview}
+                  refreshToken={refreshToken}
+                  onGlobalRefresh={refreshAll}
+                  intent={routeIntent}
+                />
+              )}
+              {page === 'settings' && (
+                <SettingsPage
+                  intent={routeIntent}
+                  refreshToken={runsRefreshToken}
+                  queuedCount={queuedCount}
+                  onNavigate={navigate}
+                  onGlobalRefresh={refreshAll}
+                />
+              )}
+            </React.Suspense>
           </div>
         </main>
       </div>
