@@ -197,7 +197,7 @@ def test_dissent_preservation_preflight_surface_and_portal_api(rt: FlywheelRunti
         CreateRuleRequest(
             rule_id="rule-cache-check",
             title="缓存变更前必须校验失效策略",
-            triggers=["缓存", "cache"],
+            triggers=["缓存", "cache", "TTL"],
             checklist=["确认 TTL 与失效键"],
             origin_session_key="codex:s0",
         )
@@ -265,7 +265,7 @@ def test_friday_dream_freshness_expiry_renewal_and_skill_theater(rt: FlywheelRun
     recent_until = (datetime.now(timezone.utc) - timedelta(days=5)).strftime("%Y-%m-%d")
     rt.knowledge.write_document_verified(
         "lessons/2026-01-01-old-api.md",
-        f"---\ntitle: 旧版网关超时排查指南\nfreshness_tier: volatile\nlast_verified: {recent_v}\nvalid_until: {recent_until}\n---\n\n# 旧版网关超时排查指南\n网关超时需要检查代理配置。\n",
+        f"---\ntitle: 旧版网关超时排查指南\nproject_id: generic\nfreshness_tier: volatile\nlast_verified: {recent_v}\nvalid_until: {recent_until}\n---\n\n# 旧版网关超时排查指南\n网关超时需要检查代理配置。\n",
     )
 
     # 3. Seed a stale unused flywheel skill (>21d, 0 invocations) and a failing skill

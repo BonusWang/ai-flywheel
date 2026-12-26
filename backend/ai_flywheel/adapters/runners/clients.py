@@ -50,6 +50,9 @@ from ai_flywheel.adapters.runners.outcomes import (
     reply_carries_secret,
 )
 from ai_flywheel.adapters.runners.prompts import (
+    P02_EXISTING_OBSERVATIONS_LIMIT,
+    P02_MAX_SKILLS,
+    P02_PREFLIGHT_RULES_LIMIT,
     P02_SESSION_TEXT_LIMIT,
     _build_p02_prompt,
     _build_p03_prompt,
@@ -222,6 +225,14 @@ class _CachedModelRunner(BaseWorkflowRunner):
         """
         return P02_SESSION_TEXT_LIMIT
 
+    def _p02_aux_limits(self) -> tuple[int, int, int]:
+        """``(max_skills, max_observations, max_preflight_rules)`` for P02 auxiliary blocks.
+
+        CLI subprocess runners use the catalog defaults; :class:`OpenAICompatibleRunner`
+        overrides this to read the configured ``runner.api.p02_max_*`` bounds.
+        """
+        return P02_MAX_SKILLS, P02_EXISTING_OBSERVATIONS_LIMIT, P02_PREFLIGHT_RULES_LIMIT
+
     def _review_runner_label(self, model: str | None) -> str:
         raise NotImplementedError
 
@@ -243,6 +254,7 @@ class _CachedModelRunner(BaseWorkflowRunner):
             (s.model_copy(update={"metadata": {**s.metadata, "delivery_evidence": ledger.get(s.session_key)}}), text)
             for s, text in sessions
         ]
+        max_skills, max_observations, max_preflight_rules = self._p02_aux_limits()
         prompt = _build_p02_prompt(
             supplied,
             open_retros,
@@ -251,6 +263,9 @@ class _CachedModelRunner(BaseWorkflowRunner):
             session_char_limit=self._p02_session_char_limit(),
             existing_observations=existing_observations,
             preflight_rules=preflight_rules,
+            max_skills=max_skills,
+            max_observations=max_observations,
+            max_preflight_rules=max_preflight_rules,
         )
         cache_file = self._cache_file(P02_STAGE, prompt)
         reply_trace: dict[str, Any] = {}
@@ -759,6 +774,10 @@ class OpenAICompatibleRunner(_CachedModelRunner):
     def _p02_session_char_limit(self) -> int:
         """Per-session P02 character budget configured under ``runner.api.p02_session_char_limit``."""
         return self.cfg.runner.api.p02_session_char_limit
+
+    def _p02_aux_limits(self) -> tuple[int, int, int]:
+        api = self.cfg.runner.api
+        return api.p02_max_skills, api.p02_max_observations, api.p02_max_preflight_rules
 
     def _review_runner_label(self, model: str | None) -> str:
         return f"api:{model or ''}"

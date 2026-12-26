@@ -37,7 +37,7 @@
 
 ### 2. 知识范围过滤放在 `search_knowledge_fts(preflight_mode=True)` 内、排序之前
 
-过滤规则：`project_id == 当前项目` 或 `project_id == "generic"` 保留；`project_id` 为空视为 `legacy-unscoped`，在预检中排除；直调搜索（`preflight_mode=False`）不变。各排除原因计数（`cross_project_excluded` / `unscoped_excluded` / `zero_help_excluded`）从同一次检索返回，避免在 `activation.py` 再做一遍后过滤。
+过滤规则：`project_id == 当前项目` 或 `project_id == "generic"` 保留；`project_id` 为空视为 `legacy-unscoped`，在预检中排除；直调搜索（`preflight_mode=False`）不变。各排除原因计数（`cross_project_excluded` / `unscoped_excluded` / `zero_help_excluded`）从同一次检索返回，避免在 `activation.py` 再做一遍后过滤。回执的 `knowledge_scope.returned` 只计预算裁剪后实际进入 `compact_context` 的指针，`knowledge_scope.retrieved` 计通过检索门控、预算裁剪前的数量；`knowledge_pointers`、`knowledge_shadow` 与 `record_knowledge_surfaces` 同样只记实际注入的指针。
 
 备选：
 
@@ -67,7 +67,7 @@
 
 ### 6. 策略卡与偏好卡归并为一个策略块，段落仍按原条件输出
 
-`compact_context` 只渲染一个块级标题；块内 `[协作对象]` / `[表达偏好]` / `[思考判断]` / `[协作红线]` 与反偷懒段各自按"内容是否变化 / 模式是否已覆盖"决定是否输出。新增 `policy_block_hash` 用于整块去重，既有偏好哈希字段与响应体 `policy_card` / `user_preferences_card` 保持不变。
+`compact_context` 只渲染一个块级标题；块内 `[协作对象]` / `[表达偏好]` / `[思考判断]` / `[协作红线]` 与反偷懒段各自按"内容是否变化 / 模式是否已覆盖"决定是否输出。新增 `policy_block_hash` 用于整块去重，既有偏好哈希字段与响应体 `policy_card` / `user_preferences_card` 保持不变。续轮以会话最新回执记录的 `policy_block_hash` 判断整块是否已过期：整块变化时，偏好段按 `user_preferences_hash` 补发、反偷懒段按新增的 `policy_card_hash`（回执按模式记录）补发，两段都未变则只走既有的"模式升级才补发"逻辑；旧回执没有 `policy_block_hash` 时按"未知"处理，该会话下一轮输出一次完整策略块后恢复按哈希去重。开关关闭时不做这套哈希判断，沿用两张独立卡片与既有去重。
 
 备选：保留两张卡（无法对策略层做统一预算与去重）；把两卡合并成新格式并改响应字段（破坏 policy-studio 的偏好补发契约与既有调用方）。
 
@@ -85,24 +85,24 @@ Skill 候选按名称 / 描述词与本批会话文本的 token 重合数排序�
 
 ### 9. 回执记账只做 JSON 字段增量，不建新表
 
-`preflight_receipts.payload_json` 新增 `context_budget`、`elapsed_ms`、`knowledge_scope`、`skills_considered`、`rules_generic_excluded`、`policy_block_hash`。好处是零 DDL、零路由变更；代价是无法用 SQL 对 JSON 内字段建索引，当前规模（3 千级）可接受。
+`preflight_receipts.payload_json` 新增 `context_budget`、`elapsed_ms`、`knowledge_scope`、`skills_considered`、`rules_generic_excluded`、`policy_block_hash`、`policy_card_hash`。好处是零 DDL、零路由变更；代价是无法用 SQL 对 JSON 内字段建索引，当前规模（3 千级）可接受。`knowledge_pointers`、`knowledge_shadow`、`injected_rules` 与 `knowledge_scope.returned` 只记录裁剪后实际进入 `compact_context` 的内容（`injected_rules` 的检查项与禁用路线与渲染行一致），`matched_rule_ids` 保持"命中规则"语义；被裁剪的指针与规则不进入会话的"已展示"状态，后续轮次可再次注入。
 
 ### 10. 只读回放脚本提供 before / after 数字
 
 两个脚本都只读运行库（只读连接）与索引，不写库、不写知识库。`preflight_receipts` 只存任务指纹不存原文，所以：
 
 - 知识脚本读取最近 N 条回执的 `project` 与 `knowledge_pointers`，对照 `knowledge_fts.project_id` 与 `knowledge_card_metrics` 把每个历史指针分类为同项目 / generic / 跨项目 / 无项目 / 零帮助，统计开关开启时会被排除的指针数与归零回执数。这是对历史注入的"若当时已开启会怎样"的真实回放。
-- 上下文脚本对任务样本文件（默认内置脱敏样本，可传 `--tasks-file`）在本地运行库上以开关开 / 关组装 `compact_context`，统计字数分位数、各层字数与裁剪项。任务样本是人工挑选而非历史原文，报告里要如实标注。
+- 上下文脚本对任务样本文件（默认内置脱敏样本，可传 `--tasks-file`）在本地运行库上以开关开 / 关组装 `compact_context`，统计字数分位数、各层字数与裁剪项。任务样本是人工挑选而非历史原文，报告里要如实标注。输出只用占位符：运行库显示为 `<runtime-db>`，裁剪项把知识指针与规则 id 显示为 `knowledge#n` / `rules#n`（Skill 名与策略段标签保留），默认项目自动取库中文档最多的命名项目并显示为 `project#1`，`--project` 可显式指定。知识回放脚本的汇总表只输出聚合计数，不打印路径与项目名；`--list-unscoped` 的清单是迁移用途，按文档路径列出。
 
 ### 11. 并行分工与文件归属
 
 | 归属 | 文件 |
 |---|---|
-| Worker A（知识） | `storage/db/knowledge_repo.py`、`core/activation.py` 中知识检索调用与 `knowledge_scope` 回执段、`tests/test_lean_knowledge_scope.py`、`scripts/replay_knowledge_scope.py`、既有 `tests/test_preflight_retrieval_gate.py` 夹具项目字段 |
-| Worker B（派发 / 预算 / P02） | `core/pipeline/prompts.py`、`core/pipeline/stage_pre_approval.py`、`core/activation.py` 其余段（Skill / 规则打分、策略块、预算、回执）、`config.py` 的 `runner.api` Top-K 键、`flywheel.yaml.example` 的 `runner.api` 段、`tests/test_lean_dispatch_budget.py`、`tests/test_p02_lean_context.py`、`scripts/measure_context_budget.py` |
-| 维护者 | OpenSpec 产物、`LeanContextConfig` 配置脚手架、集成合并、`verify_repo.py`、落地与归档 |
+| Worker A（知识） | `storage/db/knowledge_repo.py`、`core/activation.py` 中知识检索调用与 `knowledge_scope` 回执段、`scripts/replay_knowledge_scope.py`、`tests/test_lean_knowledge_scope.py`；既有测试夹具的必要邻接改动：`tests/test_preflight_retrieval_gate.py`、`tests/test_flywheel_evolution_and_dream.py`、`tests/test_tiered_preflight_routing.py`、`tests/plugins/test_wiki_gate_and_metrics.py`（夹具补 `project_id` / 项目名） |
+| Worker B（派发 / 预算 / P02） | `adapters/runners/prompts.py`、`adapters/runners/clients.py`、`adapters/runners/__init__.py`、`core/pipeline/stage_pre_approval.py`、`core/activation.py` 其余段（Skill / 规则打分、策略块、预算、回执）、`config.py` 的 `runner.api` Top-K 键、`flywheel.yaml.example` 的 `runner.api` 段、`scripts/measure_context_budget.py`、`tests/test_lean_dispatch_budget.py`、`tests/test_p02_lean_context.py`；既有测试夹具的必要邻接改动：`tests/test_p02_review_contract.py`、`tests/test_preflight_retrieval_gate.py`、`tests/test_preflight_cache_and_llm_perf.py`、`tests/test_policy_overrides_and_contracts.py`、`tests/test_tiered_preflight_routing.py`、`tests/test_db_and_session_invariants.py`、`tests/test_flywheel_evolution_and_dream.py`、`tests/test_governance_hygiene_and_core_card.py`、`tests/test_passive_attribution_and_reminder.py` |
+| 维护者 | OpenSpec 产物、`LeanContextConfig` 配置脚手架、集成合并（`core/activation.py` 两路合并）、独立审核第 1 轮修复（`core/activation.py` 裁剪后注入记账与 `policy_block_hash` 续轮去重、`storage/db/session_repo.py` 会话状态读取、`scripts/measure_context_budget.py` 自动项目与占位符输出、规格与设计同步）、`verify_repo.py`、落地与归档 |
 
-`core/activation.py` 为共享文件，按段划分；`config.py` 与 `flywheel.yaml.example` 两路改动的区域互不相邻。集成时由维护者合并并解决冲突。
+`core/activation.py` 为共享文件，按段划分；`config.py` 与 `flywheel.yaml.example` 两路改动的区域互不相邻。集成时由维护者合并并解决冲突。上表列出的是实际落地的文件：审核第 1 轮修复把会话状态的读取放进 `storage/db/session_repo.py`（`get_session_preflight_state`），并把它与 `core/activation.py` 的续轮去重一起列为维护者改动。
 
 ## Risks / Trade-offs
 

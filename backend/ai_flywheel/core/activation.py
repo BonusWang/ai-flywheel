@@ -407,6 +407,81 @@ def _extract_skill_desc_signals(description: str) -> tuple[list[str], list[str]]
     return explicit_tokens, general_tokens
 
 
+_POLICY_BLOCK_TITLE = "[协作策略]"
+_CONTEXT_LAYERS = ("policy", "rules", "skills", "knowledge", "reminder")
+
+
+def _prefs_line_kind(line: str) -> str:
+    """Classify one preference line for the budget's fixed trim order."""
+    stripped = line.lstrip()
+    if stripped.startswith("[协作红线]"):
+        return "core"
+    if stripped.startswith("[思考判断]"):
+        return "detail_thinking"
+    if stripped.startswith("[表达偏好]"):
+        return "detail_expression"
+    return "noncore"
+
+
+def _policy_block_entries(policy_card: str, prefs_card: str) -> list[list[str]]:
+    """The merged policy block's lines as ``[kind, line]``, in emission order.
+
+    Anti-laziness lines and ``[协作红线]`` are core (never trimmed); preference
+    detail lines (``[思考判断]`` then ``[表达偏好]``) and non-core lines such as
+    ``[协作对象]`` are trimmed before them, in that fixed order.
+    """
+    entries: list[list[str]] = []
+    for line in (policy_card or "").split("\n"):
+        if line.strip():
+            entries.append(["core", line])
+    for line in (prefs_card or "").split("\n"):
+        if line.strip():
+            entries.append([_prefs_line_kind(line), line])
+    return entries
+
+
+def _render_policy_layer(
+    entries: list[list[str]],
+    *,
+    enabled: bool,
+    policy_card: str = "",
+    prefs_card: str = "",
+) -> str:
+    """One merged policy block with a single block title; legacy two cards when disabled."""
+    if not enabled:
+        return "\n".join(part for part in (policy_card, prefs_card) if part)
+    if not entries:
+        return ""
+    return "\n".join([_POLICY_BLOCK_TITLE, *(line for _, line in entries)])
+
+
+def _render_rules_layer(rule_blocks: list[dict[str, Any]]) -> str:
+    if not rule_blocks:
+        return ""
+    lines = ["[命中先例规则]"]
+    for block in rule_blocks:
+        lines.extend(block["lines"])
+    return "\n".join(lines)
+
+
+def _render_skills_layer(skill_entries: list[dict[str, str]], *, enabled: bool) -> str:
+    if not skill_entries:
+        return ""
+    if enabled:
+        parts = []
+        for entry in skill_entries:
+            desc = entry.get("description") or ""
+            parts.append(f"{entry['name']}（{desc}）" if desc else entry["name"])
+        return "[推荐 Skill] " + ", ".join(parts)
+    return "[推荐 Skill] " + ", ".join(entry["name"] for entry in skill_entries)
+
+
+def _render_knowledge_layer(knowledge_entries: list[dict[str, str]]) -> str:
+    if not knowledge_entries:
+        return ""
+    return "[关联知识指针] " + ", ".join(entry["text"] for entry in knowledge_entries)
+
+
 class ActivationEngine:
     """Context activation, skill probing, and two-tier rule revalidation lifecycle."""
 
@@ -501,11 +576,14 @@ class ActivationEngine:
         self._active_rules_cache = (self.db.rules_generation, time.monotonic(), rules)
         return rules
 
-    def match_rules(self, task: str, project: str = "generic") -> list[RuleRecord]:
-        """Match active rules (`unverified_active` and `verified_active`) against task text."""
+    def _match_rules_scored(self, task: str, project: str = "generic") -> tuple[list[RuleRecord], int]:
+        """`match_rules` plus how many generic rules the signal threshold excluded."""
         lower_task = task.lower()
         lower_proj = (project or "generic").lower()
-        scored: list[tuple[int, RuleRecord]] = []
+        lean = bool(self.cfg.lean_context.enabled)
+        min_generic_hits = int(self.cfg.lean_context.rule_generic_min_hits)
+        scored: list[tuple[tuple[int, int], int, RuleRecord]] = []
+        generic_excluded = 0
 
         for rule in self._active_rules():
             if rule.status not in {RuleStatus.VERIFIED_ACTIVE, RuleStatus.UNVERIFIED_ACTIVE}:
@@ -514,24 +592,42 @@ class ActivationEngine:
             if lower_proj != "generic" and "generic" not in rule_projects and lower_proj not in rule_projects:
                 continue
             score = 0
+            trigger_hits = 0
             for trig in rule.triggers:
                 t = trig.strip().lower()
                 if t and _token_matches_task(t, lower_task):
+                    trigger_hits += 1
                     score += 10
+            title_hits = 0
             # Fallback token overlap with title
             if score == 0:
                 title_tokens = [w for w in re.split(r"[\s/\-_,，。:：]+", rule.title.lower()) if len(w) >= 2]
-                hits = sum(1 for tok in title_tokens if _token_matches_task(tok, lower_task))
-                if hits >= 2:
-                    score += hits * 3
+                title_hits = sum(1 for tok in title_tokens if _token_matches_task(tok, lower_task))
+                if title_hits >= 2:
+                    score += title_hits * 3
             if score > 0:
+                signal_hits = trigger_hits + title_hits
+                is_generic_only = not rule_projects or all(p == "generic" for p in rule_projects)
+                if lean and is_generic_only and signal_hits < min_generic_hits:
+                    generic_excluded += 1
+                    continue
                 if rule.status == RuleStatus.VERIFIED_ACTIVE:
                     score += 2
-                scored.append((score, rule))
+                project_scoped = lower_proj != "generic" and lower_proj in rule_projects
+                scored.append(((1 if project_scoped else 0, score), score, rule))
 
-        scored.sort(key=lambda x: x[0], reverse=True)
+        if lean:
+            scored.sort(key=lambda x: (x[0][0], x[1]), reverse=True)
+        else:
+            scored.sort(key=lambda x: x[1], reverse=True)
         # The cached rules are shared: a caller gets its own copies and may change them.
-        return [rule.model_copy(deep=True) for _, rule in scored[:5]]
+        rules = [rule.model_copy(deep=True) for _, _, rule in scored[:5]]
+        return rules, generic_excluded
+
+    def match_rules(self, task: str, project: str = "generic") -> list[RuleRecord]:
+        """Match active rules (`unverified_active` and `verified_active`) against task text."""
+        rules, _generic_excluded = self._match_rules_scored(task, project)
+        return rules
 
     def suggest_skills(
         self,
@@ -543,6 +639,7 @@ class ActivationEngine:
         skills = self.probe_local_skills()
         if not skills:
             return []
+        lean = bool(self.cfg.lean_context.enabled)
         rule_skill_names = {s for r in matched_rules for s in r.applicable_skills}
         lower_task = task.lower()
         # Fast-tier prompts only surface explicitly named or rule-bound skills;
@@ -551,10 +648,13 @@ class ActivationEngine:
         out: list[dict[str, Any]] = []
         for sk in skills:
             score = 0
+            primary_hit = False
             if sk["name"] in rule_skill_names:
                 score += 20
+                primary_hit = True
             if _token_matches_task(sk["name"].lower(), lower_task):
                 score += 15
+                primary_hit = True
             explicit_tokens, general_tokens = _extract_skill_desc_signals(sk["description"])
             desc_score = 0
             for tok in explicit_tokens:
@@ -566,21 +666,35 @@ class ActivationEngine:
             # Cap description-only score below fast-tier threshold (15) so fast mode
             # never surfaces speculative skills without explicit name or rule binding.
             score += min(desc_score, 12)
-            if score >= min_score:
+            if lean:
+                if primary_hit:
+                    out.append({**sk, "score": score})
+            elif score >= min_score:
                 out.append({**sk, "score": score})
         out.sort(key=lambda x: x["score"], reverse=True)
+        if lean:
+            return out[: int(self.cfg.lean_context.skill_max_per_turn)]
         return out if mode == "fast" else out[:3]
 
     def preflight_activate(self, req: PreflightRequest) -> PreflightResponse:
+        started_at = time.perf_counter()
         task = _selection_text(req.task)
         focused_review = _focused_review(task)
         mode = self.policies.determine_anti_laziness_mode(task, req.mode)
+        lean_enabled = bool(self.cfg.lean_context.enabled)
         # The structured response keeps carrying the full cards; only the injected
         # compact context is incremental, so a continuation turn does not repeat
         # what the same session was already told in an earlier turn.
         policy_card = self.policies.render_anti_laziness_card(mode)
         prefs_card = self.policies.render_user_preferences_card(mode=mode)
         prefs_hash = canonical_hash({"user_preferences_card": prefs_card})[:16]
+        policy_card_hash = canonical_hash({"policy_card": policy_card})[:16]
+        # The merged policy block as this turn would render it in full: its content hash is
+        # what the session's next turn compares against (feat-lean-context-loading).
+        full_policy_entries = _policy_block_entries(policy_card, prefs_card)
+        policy_block_hash = canonical_hash(
+            {"policy_block": _render_policy_layer(full_policy_entries, enabled=True)}
+        )[:16]
         session_key = f"{req.client}:{req.session_id}" if req.session_id else ""
         # What the session's earlier receipts say (the modes and rules it was already
         # injected, the preferences card it was told last, the knowledge it was pushed):
@@ -592,7 +706,7 @@ class ActivationEngine:
         prior_rule_ids = session_state.prior_rule_ids
         last_prefs_hash = session_state.last_prefs_hash
         already_surfaced = set(session_state.already_surfaced)
-        matched_rules = self.match_rules(task, req.project)
+        matched_rules, rules_generic_excluded = self._match_rules_scored(task, req.project)
         # One transaction counts every hit; the returned records carry the counted value, so
         # no rule is read back. The timestamp is "" (nothing counted) when no rule matched.
         hit_now = self.db.increment_rule_hits([rule.rule_id for rule in matched_rules])
@@ -611,6 +725,7 @@ class ActivationEngine:
         suggested_skills = self.suggest_skills(
             task, matched_rules, mode="fast" if focused_review or short_followup else mode
         )
+        skills_considered = len(self.probe_local_skills())
         project_lookup = _has_project_lookup_signal(task, req.project)
         knowledge_silenced = (
             (not explicit_knowledge and not matched_rules and not extract_preflight_signal_terms(task))
@@ -623,17 +738,35 @@ class ActivationEngine:
                 and not project_lookup
             )
         )
+        # What the lean knowledge scope rules kept out of this turn and what they left. It is
+        # recorded with the rules off too (every count 0), so the two modes can be compared
+        # receipt by receipt. `retrieved` is what the retrieval gates returned, `returned`
+        # is what survived the context budget and was actually injected into `compact_context`.
+        lean = self.cfg.lean_context
+        knowledge_scope: dict[str, Any] = {
+            "enabled": lean.enabled,
+            "project": req.project,
+            "cross_project_excluded": 0,
+            "unscoped_excluded": 0,
+            "zero_help_excluded": 0,
+            "retrieved": 0,
+            "returned": 0,
+        }
         knowledge_hits = (
             []
             if knowledge_silenced
             else self.db.search_knowledge_fts(
                 task,
-                limit=4,
+                limit=lean.knowledge_max_pointers,
                 preflight_mode=True,
                 exclude_paths=already_surfaced,
                 project=req.project,
+                scope_filter=lean.enabled,
+                zero_help_surface_threshold=lean.zero_help_surface_threshold if lean.enabled else 0,
+                scope_stats=knowledge_scope,
             )
         )
+        knowledge_scope["retrieved"] = len(knowledge_hits)
         open_dissents = self.db.get_open_dissents_by_targets([r.rule_id for r in matched_rules])
         # An empty path list would read every card metric there is; with no hit there is
         # nothing to look up.
@@ -683,6 +816,19 @@ class ActivationEngine:
                 compact_policy_card = self.policies.render_anti_laziness_card("baseline")
             else:
                 compact_policy_card = ""
+            if lean_enabled:
+                # The whole-block hash the session's newest receipt recorded decides whether
+                # what the session was told has gone stale; the two sections are then each
+                # sent again only when their own content changed. A receipt from before the
+                # hash existed leaves it unknown: the full block goes out once, and the
+                # receipt written below makes the next turn known.
+                if not session_state.policy_block_hash_known:
+                    compact_policy_card = policy_card
+                    compact_prefs_card = prefs_card
+                elif policy_block_hash != session_state.last_policy_block_hash:
+                    shown_card_hash = session_state.policy_card_hashes.get(mode)
+                    if shown_card_hash is not None and shown_card_hash != policy_card_hash:
+                        compact_policy_card = policy_card
         # A reviewer may inherit an earlier, abbreviated execution card.
         new_rules = [r for r in matched_rules if focused_review or r.rule_id not in prior_rule_ids]
 
@@ -699,46 +845,161 @@ class ActivationEngine:
                 ),
             }
 
-        compact_lines: list[str] = []
-        if compact_policy_card:
-            compact_lines.append(compact_policy_card)
-        if compact_prefs_card:
-            compact_lines.append(compact_prefs_card)
-        if new_rules:
-            compact_lines.append("[命中先例规则]")
-            for r in new_rules:
-                shown = injected_rules[r.rule_id]
-                badge = "已验证" if r.status == RuleStatus.VERIFIED_ACTIVE else "待自然验证"
-                compact_lines.append(f"- ({r.rule_id} · {badge}) {r.title}")
-                if r.apply_when:
-                    compact_lines.append(f"  适用征兆: {r.apply_when[:120]}")
-                if r.why:
-                    compact_lines.append(f"  防止故障: {r.why[:120]}")
-                if shown["shown_checks"]:
-                    compact_lines.append("  必查: " + " | ".join(shown["shown_checks"]))
-                if shown["shown_forbidden_routes"]:
-                    compact_lines.append("  禁用路线: " + " | ".join(shown["shown_forbidden_routes"]))
-                for dis in (open_dissents.get(r.rule_id) or [])[:2]:
-                    scope = f"（条件: {dis['condition_scope']}）" if dis.get("condition_scope") else ""
-                    compact_lines.append(f"  ⚠️ 已知分歧/例外: {dis['counter_claim'][:120]}{scope}")
-        if suggested_skills:
-            compact_lines.append(
-                "[推荐 Skill] " + ", ".join(s["name"] for s in suggested_skills)
-            )
-        if knowledge_hits:
-            formatted_hits = [
-                f"{h['doc_path']} ⚠️[已过复核期，执行前请先核实]" if h.get("is_expired") else h["doc_path"]
-                for h in knowledge_hits
-            ]
-            compact_lines.append("[关联知识指针] " + ", ".join(formatted_hits))
+        # ---- merged policy block + layered budget (feat-lean-context-loading)
+        turn_policy_entries = _policy_block_entries(compact_policy_card, compact_prefs_card)
+
+        rule_blocks: list[dict[str, Any]] = []
+        for r in new_rules:
+            shown = injected_rules[r.rule_id]
+            badge = "已验证" if r.status == RuleStatus.VERIFIED_ACTIVE else "待自然验证"
+            lines = [f"- ({r.rule_id} · {badge}) {r.title}"]
+            if r.apply_when:
+                lines.append(f"  适用征兆: {r.apply_when[:120]}")
+            if r.why:
+                lines.append(f"  防止故障: {r.why[:120]}")
+            if shown["shown_checks"]:
+                lines.append("  必查: " + " | ".join(shown["shown_checks"]))
+            if shown["shown_forbidden_routes"]:
+                lines.append("  禁用路线: " + " | ".join(shown["shown_forbidden_routes"]))
+            for dis in (open_dissents.get(r.rule_id) or [])[:2]:
+                scope = f"（条件: {dis['condition_scope']}）" if dis.get("condition_scope") else ""
+                lines.append(f"  ⚠️ 已知分歧/例外: {dis['counter_claim'][:120]}{scope}")
+            rule_blocks.append({"rule_id": r.rule_id, "lines": lines, "injected": shown})
+
+        skill_entries = [
+            {
+                "name": str(s.get("name", "")),
+                "description": " ".join(str(s.get("description") or "").split()),
+            }
+            for s in suggested_skills
+        ]
+        knowledge_entries = [
+            {
+                "doc_path": str(h.get("doc_path", "")),
+                "text": (
+                    f"{h['doc_path']} ⚠️[已过复核期，执行前请先核实]"
+                    if h.get("is_expired")
+                    else str(h["doc_path"])
+                ),
+            }
+            for h in knowledge_hits
+        ]
+        reminder_text = ""
         if mode in {"execution", "deep"} and new_rules:
             # A closing nudge, never a gate: a rule only moves forward on an explicit
             # outcome with evidence, but the task that just used it is the right moment
             # to ask for one.
-            compact_lines.append(
+            reminder_text = (
                 "[收尾提醒] 本任务命中先例规则，完成真实验证后请调用 "
                 "flywheel_record_outcome 提交结构化回执以更新规则验证状态。"
             )
+
+        def _render_layer(layer: str) -> str:
+            if layer == "policy":
+                return _render_policy_layer(
+                    turn_policy_entries,
+                    enabled=lean_enabled,
+                    policy_card=compact_policy_card,
+                    prefs_card=compact_prefs_card,
+                )
+            if layer == "rules":
+                return _render_rules_layer(rule_blocks)
+            if layer == "skills":
+                return _render_skills_layer(skill_entries, enabled=lean_enabled)
+            if layer == "knowledge":
+                return _render_knowledge_layer(knowledge_entries)
+            return reminder_text
+
+        trimmed: list[str] = []
+        over_budget_core = False
+
+        def _trim_one(layer: str) -> bool:
+            if layer == "knowledge":
+                if knowledge_entries:
+                    removed = knowledge_entries.pop()
+                    trimmed.append(f"knowledge:{removed['doc_path']}")
+                    return True
+                return False
+            if layer == "skills":
+                if not lean_enabled:
+                    return False
+                for entry in reversed(skill_entries):
+                    if entry["description"]:
+                        entry["description"] = ""
+                        trimmed.append(f"skills:{entry['name']}:description")
+                        return True
+                return False
+            if layer == "rules":
+                if len(rule_blocks) > 1:
+                    removed = rule_blocks.pop()
+                    trimmed.append(f"rules:{removed['rule_id']}")
+                    return True
+                return False
+            if layer == "policy":
+                if not lean_enabled:
+                    return False
+                for kind in ("detail_thinking", "detail_expression", "noncore"):
+                    for index in range(len(turn_policy_entries) - 1, -1, -1):
+                        if turn_policy_entries[index][0] == kind:
+                            _kind, line = turn_policy_entries.pop(index)
+                            label = (
+                                line.split("]", 1)[0] + "]"
+                                if line.lstrip().startswith("[")
+                                else line[:16]
+                            )
+                            trimmed.append(f"policy:{label}")
+                            return True
+                return False
+            return False
+
+        budget = self.cfg.lean_context.context_budget
+        if lean_enabled:
+            layer_caps = {
+                "policy": budget.policy_chars,
+                "rules": budget.rules_chars,
+                "skills": budget.skills_chars,
+                "knowledge": budget.knowledge_chars,
+                "reminder": budget.reminder_chars,
+            }
+            for layer in ("knowledge", "skills", "rules", "policy", "reminder"):
+                while len(_render_layer(layer)) > layer_caps[layer]:
+                    if not _trim_one(layer):
+                        break
+            while (
+                len("\n".join(text for text in (_render_layer(layer) for layer in _CONTEXT_LAYERS) if text))
+                > budget.total_chars
+            ):
+                if not any(_trim_one(layer) for layer in ("knowledge", "skills", "rules", "policy")):
+                    over_budget_core = True
+                    break
+
+        # What the budget left in is what this turn actually injected: the receipt, the
+        # exposure counters and the session's "already shown" state are built from these,
+        # so a pointer or rule the budget trimmed out is not recorded as shown and can be
+        # injected again on a later turn of the same session.
+        injected_rules: dict[str, dict[str, Any]] = {
+            block["rule_id"]: block["injected"] for block in rule_blocks
+        }
+        kept_paths = {entry["doc_path"] for entry in knowledge_entries}
+        injected_knowledge_hits = [
+            hit for hit in knowledge_hits if str(hit.get("doc_path", "")) in kept_paths
+        ]
+        knowledge_scope["returned"] = len(injected_knowledge_hits)
+        injected_paths = [str(hit.get("doc_path", "")) for hit in injected_knowledge_hits]
+
+        layer_texts = {layer: _render_layer(layer) for layer in _CONTEXT_LAYERS}
+        compact_context_text = "\n".join(text for text in layer_texts.values() if text)
+        used_chars = len(compact_context_text)
+        receipt_context_budget = {
+            "total_chars": int(budget.total_chars),
+            "used_chars": used_chars,
+            "estimated_tokens": used_chars // 4,
+            "estimated": True,
+            "blocks": {layer: len(layer_texts[layer]) for layer in _CONTEXT_LAYERS},
+            "trimmed": trimmed,
+            "over_budget_core": over_budget_core,
+        }
+        elapsed_ms = round((time.perf_counter() - started_at) * 1000, 2)
 
         receipt_id = f"pf-{uuid.uuid4().hex[:12]}"
         task_fp = canonical_hash({"task": task, "project": req.project})
@@ -751,18 +1012,28 @@ class ActivationEngine:
             "task_fingerprint": task_fp,
             "anti_laziness_mode": mode,
             "user_preferences_hash": prefs_hash,
+            "policy_card_hash": policy_card_hash,
+            "policy_block_hash": policy_block_hash,
+            "skills_considered": skills_considered,
+            "rules_generic_excluded": rules_generic_excluded,
+            "context_budget": receipt_context_budget,
+            "elapsed_ms": elapsed_ms,
             "matched_rule_ids": [r.rule_id for r in matched_rules],
-            # The rules the compact context expanded in this turn, with the version and
-            # the checks each was shown at: the evidence a later review is judged against.
+            # The rules the compact context actually expanded in this turn, with the
+            # version and the checks each was shown at: the evidence a later review is
+            # judged against, and what the session's next turn calls "already shown".
             "injected_rules": injected_rules,
             "policy_deduped": is_continuation,
             "suggested_skills": [s["name"] for s in suggested_skills],
-            "knowledge_pointers": [h["doc_path"] for h in knowledge_hits],
+            # What the budget left in `compact_context`: trimmed pointers are not recorded
+            # as shown and are not counted as surfaced.
+            "knowledge_pointers": injected_paths,
             "knowledge_shadow": shadow_ranking(
-                knowledge_hits, task, req.project or "", self.db.experience_deliveries(),
+                injected_knowledge_hits, task, req.project or "", self.db.experience_deliveries(),
                 protected=bool(matched_rules or explicit_knowledge),
-            ) if knowledge_hits else [],
+            ) if injected_knowledge_hits else [],
             "knowledge_retrieval_silenced": knowledge_silenced,
+            "knowledge_scope": knowledge_scope,
             "focused_review": focused_review,
             "created_at": self.db._now_iso(),
         }
@@ -779,11 +1050,8 @@ class ActivationEngine:
             matched_rule_ids=[r.rule_id for r in matched_rules],
             payload=receipt_payload,
         )
-        # D6 (2026-11-23): every card surfaced by a persisted preflight gets surface_count +1.
-        self.db.record_knowledge_surfaces(
-            [str(hit.get("doc_path", "")) for hit in knowledge_hits],
-            receipt_payload["created_at"],
-        )
+        # D6 (2026-11-23): every card injected by a persisted preflight gets surface_count +1.
+        self.db.record_knowledge_surfaces(injected_paths, receipt_payload["created_at"])
 
         # The records as the count above left them: one hit more, stamped with the same time.
         # Read off the matched records instead of the store, so no rule is fetched again.
@@ -806,7 +1074,7 @@ class ActivationEngine:
             matched_rules=refreshed_rules,
             suggested_skills=suggested_skills,
             knowledge_hits=knowledge_hits,
-            compact_context="\n".join(compact_lines),
+            compact_context=compact_context_text,
             created_at=receipt_payload["created_at"],
         )
 

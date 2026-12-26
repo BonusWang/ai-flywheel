@@ -33,8 +33,6 @@ from pydantic import ValidationError
 from ai_flywheel.adapters.runners import (
     P02_MAX_SESSIONS,
     P02_MIDDLE_OMITTED,
-    P02_SESSION_HEAD_CHARS,
-    P02_SESSION_TAIL_CHARS,
     P02_SESSION_TEXT_LIMIT,
     REVIEW_EMPTY_FINDINGS,
     REVIEW_EMPTY_REPLY,
@@ -235,16 +233,15 @@ def test_baseline_runner_selection_prompt_inputs_and_review_limits(tmp_path: Pat
     # the prompt carries the first sessions only, each as a head+tail excerpt inside the budget
     assert len(payload["sessions"]) == P02_MAX_SESSIONS == 12
     assert P02_SESSION_TEXT_LIMIT == 16000
-    assert {len(item["text"]) for item in payload["sessions"]} == {
-        P02_SESSION_HEAD_CHARS + len(P02_MIDDLE_OMITTED) + P02_SESSION_TAIL_CHARS
-    }
+    half = (P02_SESSION_TEXT_LIMIT - len(P02_MIDDLE_OMITTED)) // 2
+    assert {len(item["text"]) for item in payload["sessions"]} == {P02_SESSION_TEXT_LIMIT}
     bodies = {
         record.session_key: f"正文{i}" * 10000
         for i, (record, _) in enumerate(_sessions(*all_keys))
     }
     for item in payload["sessions"]:
         body = bodies[item["session_key"]]
-        assert item["text"] == body[:P02_SESSION_HEAD_CHARS] + P02_MIDDLE_OMITTED + body[-P02_SESSION_TAIL_CHARS :]
+        assert item["text"] == body[:half] + P02_MIDDLE_OMITTED + body[-half:]
         assert len(item["text"]) <= P02_SESSION_TEXT_LIMIT
 
 
@@ -1009,12 +1006,13 @@ def test_a_long_session_within_the_budget_is_carried_whole():
 def test_a_session_over_the_budget_keeps_its_head_and_tail_inside_the_budget(limit):
     body = _dialogue(limit + 4000)
     excerpt = excerpt_session_text(body, limit)
-    whole = P02_SESSION_HEAD_CHARS + len(P02_MIDDLE_OMITTED) + P02_SESSION_TAIL_CHARS
+    head_chars = (limit - len(P02_MIDDLE_OMITTED)) // 2
+    tail_chars = limit - len(P02_MIDDLE_OMITTED) - head_chars
 
-    assert len(excerpt) == min(limit, whole)
+    assert len(excerpt) == limit
     head, _, tail = excerpt.partition(P02_MIDDLE_OMITTED)
-    assert head == body[: len(head)]
-    assert tail == body[len(body) - len(tail) :]
+    assert head == body[:head_chars]
+    assert tail == body[-tail_chars:]
     # A session exactly at the budget is carried whole; one character more is excerpted.
     assert excerpt_session_text("x" * limit, limit) == "x" * limit
     assert P02_MIDDLE_OMITTED in excerpt_session_text("x" * (limit + 1), limit)
@@ -1044,6 +1042,9 @@ def test_the_session_budget_is_a_configured_setting(tmp_path: Path, monkeypatch:
         session_char_limit=None,
         existing_observations=None,
         preflight_rules=None,
+        max_skills=None,
+        max_observations=None,
+        max_preflight_rules=None,
     ):
         seen.append(session_char_limit)
         return real(
@@ -1054,6 +1055,9 @@ def test_the_session_budget_is_a_configured_setting(tmp_path: Path, monkeypatch:
             session_char_limit=session_char_limit,
             existing_observations=existing_observations,
             preflight_rules=preflight_rules,
+            max_skills=max_skills,
+            max_observations=max_observations,
+            max_preflight_rules=max_preflight_rules,
         )
 
     monkeypatch.setattr(clients_mod, "_build_p02_prompt", spy)
@@ -2135,8 +2139,8 @@ def test_the_p02_prompt_carries_a_bounded_compact_list_and_the_reuse_instruction
 
     payload = json.loads(prompt.rsplit("\n\n", 1)[1])
     entries = payload["existing_observations"]
-    assert len(entries) == P02_EXISTING_OBSERVATIONS_LIMIT == 30
-    assert [entry["root_cause_key"] for entry in entries] == [f"root-cause-{index}" for index in range(30)]
+    assert len(entries) == P02_EXISTING_OBSERVATIONS_LIMIT == 10
+    assert [entry["root_cause_key"] for entry in entries] == [f"root-cause-{index}" for index in range(10)]
     assert all(
         set(entry) == {"root_cause_key", "title", "severity_grade", "occurrence_count"} for entry in entries
     )

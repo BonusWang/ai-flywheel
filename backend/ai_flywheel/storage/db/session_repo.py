@@ -90,7 +90,13 @@ class SessionPreflightState:
 
     `prior_modes` and `prior_rule_ids` come from the oldest receipts only (the history page),
     `last_prefs_hash` from the newest receipt that carries one, and `already_surfaced` is
-    every knowledge pointer the session was pushed.
+    every knowledge pointer the session was actually injected. Since a budget-trimmed
+    pointer or rule is not recorded as injected, `prior_rule_ids` is read from the receipt's
+    `injected_rules` when it carries one and falls back to the matched rule ids for older
+    receipts. `last_policy_block_hash` is the `policy_block_hash` of the session's newest
+    receipt (with `policy_block_hash_known` false when that receipt carries none, e.g. an
+    older receipt), and `policy_card_hashes` maps each mode to the `policy_card_hash` of the
+    newest receipt in that mode (empty string when that receipt carries none).
     """
 
     has_history: bool = False
@@ -98,6 +104,9 @@ class SessionPreflightState:
     prior_rule_ids: set[str] = field(default_factory=set)
     last_prefs_hash: str = ""
     already_surfaced: set[str] = field(default_factory=set)
+    last_policy_block_hash: str = ""
+    policy_block_hash_known: bool = False
+    policy_card_hashes: dict[str, str] = field(default_factory=dict)
 
 
 class SessionRepoMixin:
@@ -576,8 +585,10 @@ class SessionRepoMixin:
         every knowledge pointer it was pushed — and used to read them one by one. This walks
         the session's receipts once and answers all three by the rules of
         `list_session_preflight_history`, `get_latest_preflight_preferences` and
-        `list_session_preflight_knowledge_pointers`, which other callers keep using. A key
-        without a client part or a session id yields the empty state.
+        `list_session_preflight_knowledge_pointers`, which other callers keep using. It also
+        reads the policy block and per-mode policy card hashes of the session's newest
+        receipts, so a changed policy block is re-sent on the next turn. A key without a
+        client part or a session id yields the empty state.
         """
         client, separator, session_id = str(session_key or "").partition(":")
         if not separator or not client or not session_id:
@@ -604,24 +615,38 @@ class SessionRepoMixin:
         # `(created_at, rowid)` of the newest receipt carrying a preferences hash, and that hash.
         newest: tuple[str, int] | None = None
         last_prefs_hash = ""
+        # `(created_at, rowid)` of the newest receipt overall, and its policy block hash
+        # ("" when that receipt carries none: the hash is then unknown to this session).
+        newest_block: tuple[str, int] | None = None
+        last_policy_block_hash = ""
+        # mode -> ((created_at, rowid) of the newest receipt in that mode, its policy card hash).
+        newest_card: dict[str, tuple[tuple[str, int], str]] = {}
         for index, row in enumerate(rows):
-            if index < max_history:
-                prior_modes.add(str(row["anti_laziness_mode"] or ""))
-                try:
-                    matched = json.loads(row["matched_rule_ids_json"] or "[]")
-                except (TypeError, ValueError):
-                    matched = []
-                if isinstance(matched, list):
-                    prior_rule_ids.update(str(rid) for rid in matched if str(rid).strip())
             try:
                 payload = json.loads(row["payload_json"] or "{}")
             except (TypeError, ValueError):
-                continue
+                payload = {}
             if not isinstance(payload, dict):
-                continue
+                payload = {}
+            mode_name = str(row["anti_laziness_mode"] or "")
+            stamp = (str(row["created_at"] or ""), int(row["rowid"]))
+            if index < max_history:
+                prior_modes.add(mode_name)
+                injected = payload.get("injected_rules")
+                if isinstance(injected, dict):
+                    # Only the rules this receipt actually injected count as shown.
+                    prior_rule_ids.update(
+                        str(rid).strip() for rid in injected if str(rid or "").strip()
+                    )
+                else:
+                    try:
+                        matched = json.loads(row["matched_rule_ids_json"] or "[]")
+                    except (TypeError, ValueError):
+                        matched = []
+                    if isinstance(matched, list):
+                        prior_rule_ids.update(str(rid) for rid in matched if str(rid).strip())
             value = payload.get("user_preferences_hash")
             if value is not None and str(value) != "":
-                stamp = (str(row["created_at"] or ""), int(row["rowid"]))
                 if newest is None or stamp > newest:
                     newest, last_prefs_hash = stamp, str(value)
             pointers = payload.get("knowledge_pointers")
@@ -629,12 +654,22 @@ class SessionRepoMixin:
                 text = str(pointer or "").strip()
                 if text:
                     already_surfaced.add(text)
+            if newest_block is None or stamp >= newest_block:
+                newest_block = stamp
+                last_policy_block_hash = str(payload.get("policy_block_hash") or "")
+            card_hash = str(payload.get("policy_card_hash") or "")
+            existing = newest_card.get(mode_name)
+            if existing is None or stamp >= existing[0]:
+                newest_card[mode_name] = (stamp, card_hash)
         return SessionPreflightState(
             has_history=True,
             prior_modes=prior_modes,
             prior_rule_ids=prior_rule_ids,
             last_prefs_hash=last_prefs_hash,
             already_surfaced=already_surfaced,
+            last_policy_block_hash=last_policy_block_hash,
+            policy_block_hash_known=bool(last_policy_block_hash),
+            policy_card_hashes={name: card for name, (_stamp, card) in newest_card.items()},
         )
 
     def list_session_shown_rules(
