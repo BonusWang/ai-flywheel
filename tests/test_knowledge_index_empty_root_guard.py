@@ -122,6 +122,15 @@ def test_a_restart_with_an_empty_root_keeps_the_index_and_warns(
     assert "3 row(s)" in message
     assert SWITCH in message
 
+    # The skipped sync returned the rows it kept, and a later sync while the root is still
+    # absent is skipped again with the same warning.
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert restarted.knowledge.sync_fts_index() == 3
+    assert restarted.db.count_knowledge_fts() == 3
+    assert _snapshot(restarted) == before
+    assert len(_warnings(caplog)) == 1
+
 
 def test_the_warning_reaches_the_startup_output_without_any_logging_setup(tmp_path: Path):
     cfg = _config(tmp_path)
@@ -195,13 +204,19 @@ def test_the_switch_lets_the_rebuild_empty_the_index(tmp_path: Path, caplog: pyt
     shutil.rmtree(kb)
 
     allowed = _config(tmp_path, allow_empty_root_rebuild=True)
+    restarted = _runtime(allowed, skip_fts_sync=True)
     with caplog.at_level(logging.WARNING, logger=LOGGER):
-        restarted = _runtime(allowed)
+        # The full rebuild itself runs with the switch on and returns 0.
+        assert restarted.knowledge.sync_fts_index() == 0
 
     assert restarted.db.count_knowledge_fts() == 0
     assert _hits(restarted, "alpha-token") == []
     assert _warnings(caplog) == []
-    assert restarted.knowledge.sync_fts_index() == 0
+    # A process started with the switch on ends the same way.
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        again = _runtime(allowed)
+    assert again.db.count_knowledge_fts() == 0
+    assert _warnings(caplog) == []
 
 
 def test_first_run_with_an_empty_table_and_an_empty_root_is_unchanged(

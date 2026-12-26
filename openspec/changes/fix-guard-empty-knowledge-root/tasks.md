@@ -31,7 +31,8 @@
   - 证据：evidence.md §4（`rmtree` / `clear` → 5 行、1 命中、stderr 1 条 WARNING；开关打开 → 0 行；隔离 `serve` 的 stderr 首行即 WARNING、`/health` 200、读回 5 行 1 命中）
 - [x] 10. 运行 `python scripts/verify_repo.py` 四项全绿并记录 pytest 数量；`openspec validate --all --strict` 通过 【test】
   - 证据：evidence.md §5（guardrails 132 / hygiene 636 files / openspec 20 items / pytest 1851 passed，`OK: 4 check(s) passed.`）
-- [ ] 11. 独立 Verify：逐条需求对到代码与测试（去掉实现即失败的测试）、检查证据等级不虚标、公开仓卫生（无个人路径、昵称、凭据）【static】
+- [x] 11. 独立 Verify：逐条需求对到代码与测试（去掉实现即失败的测试）、检查证据等级不虚标、公开仓卫生（无个人路径、昵称、凭据）【static】
+  - 证据：evidence.md §6（需求→代码→测试映射、设计决策一致性、卫生与证据等级；无 CRITICAL / WARNING，1 条 SUGGESTION 为 design.md 待裁定问题）
 
 ## 阶段 4：落地（维护者）
 
