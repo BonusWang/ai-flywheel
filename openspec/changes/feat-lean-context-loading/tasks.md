@@ -30,12 +30,12 @@
 
 ## 阶段 2：集成（维护者）
 
-- [ ] 20. 在集成分支合并 Worker A / B 的任务分支，解决 `core/activation.py` / `config.py` / `flywheel.yaml.example` / 既有测试的冲突，核对无个人路径与私有名 【static】
-- [ ] 21. 运行 `python scripts/verify_repo.py`、`openspec validate --all --strict` 与两个回放脚本，记录集成后数字 【test】【real】
+- [x] 20. 在集成分支合并 Worker A / B 的任务分支，解决 `core/activation.py` / `config.py` / `flywheel.yaml.example` / 既有测试的冲突，核对无个人路径与私有名 【static】
+- [x] 21. 运行 `python scripts/verify_repo.py`、`openspec validate --all --strict` 与两个回放脚本，记录集成后数字 【test】【real】
 
 ## 阶段 3：独立审核（Codex）
 
-- [ ] 22. Codex 独立审核：范围与 specs 一致、过滤与预算真实生效、审批 / 写入 / 回执证据门槛无回归、证据等级不虚标、公仓无个人路径；被打回则整改后最多再审一轮 【static】
+- [x] 22. Codex 独立审核：范围与 specs 一致、过滤与预算真实生效、审批 / 写入 / 回执证据门槛无回归、证据等级不虚标、公仓无个人路径；被打回则整改后最多再审一轮 【static】
 
 ## 阶段 4：落地与归档（维护者）
 
