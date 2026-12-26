@@ -43,6 +43,7 @@ import { AnimatedNumber } from '../ui/AnimatedNumber'
 import { Collapse } from '../ui/Collapse'
 import { Switch } from '../ui/Switch'
 import { useToast } from '../ui/Toast'
+import type { SafetyValvesDraft, ScheduleDraftsState } from './useScheduleDrafts'
 
 interface SafetyValvesRuntime {
   workflow_enabled?: boolean
@@ -54,20 +55,6 @@ interface SafetyValvesRuntime {
 
 interface ExtendedSafetyConnectConfig extends ConnectConfigSnapshot {
   safety_valves?: ConnectConfigSnapshot['safety_valves'] & SafetyValvesRuntime
-}
-
-interface SafetyValvesDraft {
-  workflowEnabled: boolean
-  autoApproveWrites: boolean
-  modelExecutionEnabled: boolean
-  skillWriteEnabled: boolean
-}
-
-const INITIAL_VALVES: SafetyValvesDraft = {
-  workflowEnabled: true,
-  autoApproveWrites: false,
-  modelExecutionEnabled: true,
-  skillWriteEnabled: true,
 }
 
 function extractSafetyValves(cfg: ConnectConfigSnapshot | undefined): SafetyValvesDraft | null {
@@ -120,6 +107,7 @@ interface Props {
   onRestartNotice: (reasons: string[]) => void
   onStatusChange?: (status: ScheduleTabStatus) => void
   actionsRef?: React.MutableRefObject<ScheduleTabActions | null>
+  drafts: ScheduleDraftsState
 }
 
 function ScheduleSkeleton() {
@@ -162,37 +150,43 @@ export const SettingsScheduleTab: React.FC<Props> = ({
   onRestartNotice,
   onStatusChange,
   actionsRef,
+  drafts,
 }) => {
   const toast = useToast()
+  const {
+    cronDraft,
+    setCronDraft,
+    preset,
+    setPreset,
+    hour,
+    setHour,
+    minute,
+    setMinute,
+    approvalModeDraft,
+    setApprovalModeDraft,
+    smartIncidentsDraft,
+    setSmartIncidentsDraft,
+    smartProjectConfigDraft,
+    setSmartProjectConfigDraft,
+    splitRoutineDraft,
+    setSplitRoutineDraft,
+    thresholdDraft,
+    setThresholdDraft,
+    valvesState,
+    setValvesState,
+    cronDirtyRef,
+    approvalDirtyRef,
+  } = drafts
   const [data, setData] = useState<AutomationsSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   // Live visual / raw Cron editor state (hot-reloaded via PUT /api/site/automations/schedule)
-  const [cronDraft, setCronDraft] = useState('0 20 * * *')
-  const [preset, setPreset] = useState<CronPreset>('daily')
-  const [hour, setHour] = useState('20')
-  const [minute, setMinute] = useState('00')
   const [savingSchedule, setSavingSchedule] = useState(false)
   const [togglingScheduler, setTogglingScheduler] = useState(false)
   const [togglingFriday, setTogglingFriday] = useState(false)
 
-  // Smart approval stratification editor state (persisted atomically with safety valves)
-  const [approvalModeDraft, setApprovalModeDraft] = useState('smart')
-  const [smartIncidentsDraft, setSmartIncidentsDraft] = useState(false)
-  const [smartProjectConfigDraft, setSmartProjectConfigDraft] = useState(false)
-  const [splitRoutineDraft, setSplitRoutineDraft] = useState(false)
-  const [thresholdDraft, setThresholdDraft] = useState('6')
-
-  // 4 Safety Valves state (hydrated from connectConfig.safety_valves)
-  const [valvesState, setValvesState] = useState<{
-    baseline: SafetyValvesDraft | null
-    draft: SafetyValvesDraft
-  }>({
-    baseline: null,
-    draft: INITIAL_VALVES,
-  })
   const [savingGovernance, setSavingGovernance] = useState(false)
 
   // Manual run, recovery watchdog & Dream state
@@ -203,9 +197,6 @@ export const SettingsScheduleTab: React.FC<Props> = ({
   const [dreamBusy, setDreamBusy] = useState(false)
   const [fetchedAt, setFetchedAt] = useState(0)
 
-  // Refs to avoid clobbering active user drafts during SSE background refreshes
-  const cronDirtyRef = useRef(false)
-  const approvalDirtyRef = useRef(false)
   const savingMutexRef = useRef(false)
 
   const syncCronDraftFromSnapshot = useCallback((snap: AutomationsSnapshot) => {
@@ -272,7 +263,9 @@ export const SettingsScheduleTab: React.FC<Props> = ({
   const prevRefreshTokenRef = useRef(refreshToken)
 
   useEffect(() => {
-    void load(true)
+    // On mount, hydrate the editors from the server unless the lifted draft is already dirty
+    // (switching back to this tab must not clobber unsaved edits).
+    void load(false)
   }, [load])
 
   useEffect(() => {
@@ -384,8 +377,12 @@ export const SettingsScheduleTab: React.FC<Props> = ({
   const anyDirty = cronDirty || governanceDirty
   const anySaving = savingSchedule || savingGovernance || togglingScheduler || togglingFriday
 
-  cronDirtyRef.current = cronDirty
-  approvalDirtyRef.current = approvalDirty
+  // Keep the lifted dirty flags across an unmount: while the snapshot is reloading
+  // (`data` is null) the draft is still dirty from before the tab was hidden.
+  if (data) {
+    cronDirtyRef.current = cronDirty
+    approvalDirtyRef.current = approvalDirty
+  }
 
   const emitRestartNoticeIfNeeded = useCallback(
     (restartRequired: boolean, reasons: string[] | undefined, fallbackLabel: string) => {
