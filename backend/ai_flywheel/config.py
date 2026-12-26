@@ -196,6 +196,13 @@ class KnowledgeSinkConfig(BaseModel):
     # git binary or a failing commit is recorded as an audit event and never fails P04.
     auto_git_commit: bool = False
 
+    # Explicit override for the empty-root guard of `sync_fts_index` (default off). While
+    # the knowledge root holds no candidate document but the index table still has rows
+    # (the root was deleted or emptied), a full rebuild is skipped and the table is kept
+    # with a WARNING in the log. Turning this on lets that rebuild run as before and
+    # empty the table.
+    allow_empty_root_rebuild: bool = False
+
     @property
     def effective_postflight_script(self) -> str:
         """The post-write hook that actually runs.
@@ -777,6 +784,7 @@ EXPLAINED_KEYS: tuple[str, ...] = (
     "knowledge_sink.type",
     "knowledge_sink.root",
     "knowledge_sink.auto_git_commit",
+    "knowledge_sink.allow_empty_root_rebuild",
     "workflow.schedule_enabled",
     "workflow.daily_cron",
     "workflow.approval_mode",

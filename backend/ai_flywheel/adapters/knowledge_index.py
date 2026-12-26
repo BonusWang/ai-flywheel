@@ -7,6 +7,7 @@ both mixins compose into :class:`ai_flywheel.adapters.knowledge.KnowledgeSinkAda
 """
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -25,6 +26,8 @@ from ai_flywheel.plugins.wiki_schema import (
 )
 from ai_flywheel.storage.db import build_knowledge_search_text
 from ai_flywheel.storage.fs_store import file_sha256
+
+logger = logging.getLogger(__name__)
 
 # D4/Batch-2 (2026-11-23): default search surface = formal_active partitions
 # minus the derived `queries` partition, matching the audit's P-2 spec.
@@ -343,6 +346,30 @@ class KnowledgeIndexMixin:
             str(fm.get("valid_until") or "").strip(),
         )
 
+    def _kept_rows_for_an_empty_root(self, candidate_count: int) -> int | None:
+        """The rows a full rebuild would wipe although the root holds no candidate document.
+
+        A root that was deleted or emptied gives a full rebuild nothing to index, so the table
+        would be emptied while the knowledge base is simply not there. The rebuild is skipped and
+        the table keeps its rows, unless ``knowledge_sink.allow_empty_root_rebuild`` asks for a
+        rebuild from an empty root anyway. Returns the rows kept, or ``None`` when the rebuild
+        may run: candidates are present, or the table holds nothing to lose.
+        """
+        if candidate_count or self.cfg.knowledge_sink.allow_empty_root_rebuild:
+            return None
+        kept = self.db.count_knowledge_fts()
+        if not kept:
+            return None
+        logger.warning(
+            "knowledge_fts rebuild skipped: the knowledge root holds no candidate document while "
+            "the index still has %d row(s); the index is kept as it is (root: %s). Restore the "
+            "knowledge root and sync again, or set knowledge_sink.allow_empty_root_rebuild: true "
+            "to rebuild from an empty root.",
+            kept,
+            self.cfg.knowledge_root_path,
+        )
+        return kept
+
     def sync_fts_index(self) -> int:
         """Bring ``knowledge_fts`` in line with the knowledge base; returns how many documents it holds.
 
@@ -352,6 +379,10 @@ class KnowledgeIndexMixin:
         the ones added, changed or gone, and the ones whose ledger row moved, are read again, and
         only their rows are replaced. The freshness ledger is still walked in full each time,
         because a document's dates move with the calendar whether or not its file changed.
+
+        A full rebuild that finds no candidate document under the root while the table still
+        holds rows is skipped: the table is kept and the rows it holds are returned, and the next
+        sync walks the root again. ``knowledge_sink.allow_empty_root_rebuild`` lifts that guard.
         """
         with self._ensure_fts_sync_lock():
             return self._sync_fts_index()
@@ -455,6 +486,9 @@ class KnowledgeIndexMixin:
         snapshot: dict[str, Any] = {}
 
         if not incremental:
+            kept = self._kept_rows_for_an_empty_root(len(current_files))
+            if kept is not None:
+                return kept
             docs, _skipped = self._search_documents()
             fts_docs = [d for d in docs if _should_index_in_fts(d)]
             indexed_paths = {d["doc_path"] for d in fts_docs}
