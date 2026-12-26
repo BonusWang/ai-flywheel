@@ -12,9 +12,16 @@ sink and surface counter are stubbed so no receipt is persisted and
 ``record_knowledge_surfaces`` is never called. Outputs character quantiles, per-layer
 characters and the trimmed items of both modes.
 
+The output is placeholder-only: the run database is printed as ``<runtime-db>``, trimmed
+knowledge pointers and rule ids as ``knowledge#1`` / ``rules#1`` (numbered by first
+appearance; Skill names and policy section labels are kept), and the preflight project as
+``project#1`` when it was auto-selected. By default the project is the named project (not
+empty, not ``generic``) with the most documents in the index, read from the copied database;
+pass ``--project NAME`` to choose one explicitly (the given name is then printed as is).
+
 Usage::
 
-    python scripts/measure_context_budget.py [--tasks-file TASKS.txt] [--limit N]
+    python scripts/measure_context_budget.py [--tasks-file TASKS.txt] [--limit N] [--project NAME]
 
 The configuration is read through the normal ``load_config`` path (``FLYWHEEL_CONFIG``
 or ``flywheel.yaml`` in the working directory).
@@ -62,9 +69,9 @@ def _read_tasks(tasks_file: str | None, limit: int | None) -> tuple[list[str], s
     if tasks_file:
         path = Path(tasks_file)
         if not path.exists():
-            raise SystemExit(f"任务样本文件不存在: {path}")
+            raise SystemExit(f"任务样本文件不存在: {path.name}")
         tasks = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-        source = str(path)
+        source = path.name
     else:
         tasks = list(DEFAULT_TASKS)
         source = "内置脱敏样本"
@@ -88,6 +95,52 @@ def _copy_db_readonly(source_db: Path, target_db: Path) -> None:
     finally:
         source.close()
         target.close()
+
+
+def _auto_project(copied_db: Path) -> tuple[str, str]:
+    """The named project with the most documents in the copied index, and its placeholder.
+
+    Returns ``(project_for_the_request, label_for_the_report)``. A database with no named
+    project (every ``project_id`` empty or ``generic``) falls back to ``generic``; the real
+    project name is never returned in the label.
+    """
+    conn = sqlite3.connect(f"{copied_db.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        row = conn.execute(
+            """
+            SELECT TRIM(project_id) AS project, COUNT(*) AS docs
+            FROM knowledge_fts
+            WHERE TRIM(COALESCE(project_id, '')) NOT IN ('', 'generic')
+            GROUP BY TRIM(project_id)
+            ORDER BY docs DESC, project ASC
+            LIMIT 1
+            """
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None or not str(row[0] or "").strip():
+        return "generic", "generic (auto: no named project in the index)"
+    return str(row[0]), "project#1 (auto: the named project with the most documents)"
+
+
+def _placeholder_trimmed_items(items: list[str]) -> list[str]:
+    """Trimmed items as printable placeholders: ``knowledge#n`` / ``rules#n`` by first appearance.
+
+    Skill descriptions keep the Skill name (``skills:<name>:description``) and policy
+    items keep their section label (``policy:[...]``); a knowledge pointer or rule id is
+    replaced, so no document path, rule id or project name reaches the output.
+    """
+    counters: dict[str, int] = {}
+    out: list[str] = []
+    for item in items:
+        layer, _, rest = item.partition(":")
+        if layer in {"knowledge", "rules"} and rest:
+            index = counters.get(layer, 0) + 1
+            counters[layer] = index
+            out.append(f"{layer}#{index}")
+        else:
+            out.append(item)
+    return out
 
 
 def _percentile(values: list[float], q: float) -> float:
@@ -183,7 +236,7 @@ def _print_mode(label: str, enabled: bool, rows: list[dict[str, Any]]) -> None:
         f"trimmed: total={len(all_trimmed)}  "
         + " ".join(f"{category}={counts.get(category, 0)}" for category in ("knowledge", "skills", "rules", "policy"))
     )
-    unique_items = list(dict.fromkeys(all_trimmed))
+    unique_items = _placeholder_trimmed_items(list(dict.fromkeys(all_trimmed)))
     if unique_items:
         shown = unique_items[:20]
         suffix = f" ... (+{len(unique_items) - len(shown)})" if len(unique_items) > len(shown) else ""
@@ -202,24 +255,33 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tasks-file", help="任务样本文件，每行一个任务；默认使用内置脱敏样本")
     parser.add_argument("--limit", type=int, default=None, help="最多度量前 N 条任务")
     parser.add_argument("--config", default=None, help="可选配置文件路径（默认走 FLYWHEEL_CONFIG / flywheel.yaml）")
-    parser.add_argument("--project", default="generic", help="预检请求使用的项目名（默认 generic）")
+    parser.add_argument(
+        "--project",
+        default=None,
+        help="预检请求使用的项目名（默认自动选取库中文档最多的命名项目，输出只显示 project#1 占位符）",
+    )
     args = parser.parse_args(argv)
 
     tasks, source = _read_tasks(args.tasks_file, args.limit)
     cfg = load_config(args.config) if args.config else load_config()
     source_db = cfg.db_path
     if not source_db.exists():
-        print(f"本地运行库不存在: {source_db}（请设置 FLYWHEEL_CONFIG 或 --config 指向运行配置）", file=sys.stderr)
+        print(f"本地运行库不存在: {source_db.name}（请设置 FLYWHEEL_CONFIG 或 --config 指向运行配置）", file=sys.stderr)
         return 1
 
     print("任务样本为人工挑选，非历史原文。")
-    print(f"样本来源: {source}  条数: {len(tasks)}  项目: {args.project}")
-    print(f"运行库: {source_db}（只读副本，回执与 surface 计数不落库）")
+    print(f"样本来源: {source}  条数: {len(tasks)}")
+    print("运行库: <runtime-db>（只读副本，回执与 surface 计数不落库）")
 
     with tempfile.TemporaryDirectory(prefix="measure-context-budget-") as tmp:
         temp_dir = Path(tmp)
         copied_db = temp_dir / "flywheel.db"
         _copy_db_readonly(source_db, copied_db)
+        if args.project is None:
+            project, project_label = _auto_project(copied_db)
+        else:
+            project, project_label = args.project, args.project
+        print(f"项目: {project_label}")
         # Keep local data/policies overrides visible to the copied runtime data dir.
         local_policies = cfg.data_path / "policies"
         if local_policies.is_dir():
@@ -242,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
             fs_store,
             enabled=False,
             tasks=tasks,
-            project=args.project,
+            project=project,
             captured=captured,
         )
         on_rows = _measure_mode(
@@ -252,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
             fs_store,
             enabled=True,
             tasks=tasks,
-            project=args.project,
+            project=project,
             captured=captured,
         )
 

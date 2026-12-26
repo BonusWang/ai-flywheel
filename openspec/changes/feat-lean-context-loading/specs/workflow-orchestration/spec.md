@@ -6,7 +6,7 @@
 
 系统 SHALL 在单次会话的多轮 `preflight_activate` 调用间排除已曝光卡片，并对低行动价值页与高曝光零帮助卡施加更严格的门槛，同时支持 Hook 从工作目录推断项目归属。
 
-- `preflight_activate` MUST 查询当前 `session_key` 已曝光的知识卡路径并作为 `exclude_paths` 传入 FTS 检索，避免同一会话反复推送同一卡片。
+- `preflight_activate` MUST 查询当前 `session_key` 已曝光的知识卡路径并作为 `exclude_paths` 传入 FTS 检索，避免同一会话反复推送同一卡片；已曝光状态 MUST 以预算裁剪后实际注入 `compact_context` 的指针为准，被预算裁掉的指针不记为已曝光、后续轮次仍可再次注入（契约见 control-plane-console）。
 - Preflight FTS 检索 MUST 对通用技术 ASCII 词禁止触发单字阈值减半、采用词边界匹配，并对 `source` / `session-crystallization` 等低行动价值页要求至少 2 个非通用特征词元数据命中。
 - 高曝光零帮助卡（`surface_count >= 15` 且 `helped_count == 0`、`cited_count == 0`）：当 `lean_context.enabled` 为真时 MUST 被预检排除（契约见 control-plane-console）；为假时 MUST 沿用"至少 2 个非通用特征词元数据命中"的门槛。
 - Hook 入口在调用方未显式传项目或传 `generic` 时，MUST 从 `cwd`/`workspace` 末段目录推断项目名。
@@ -14,6 +14,11 @@
 #### Scenario: 同一会话第二轮 preflight 不再重复推送已曝光卡片
 - **WHEN** 同一 `session_key` 连续两轮触发相同高相关技术查询
 - **THEN** 第一轮命中的知识卡在第二轮被 `exclude_paths` 过滤，不再重复刷屏
+
+#### Scenario: 被预算裁掉的知识卡不算已曝光，下一轮仍可注入
+- **WHEN** 第一轮预检命中若干知识卡但预算把其中部分或全部从 `compact_context` 裁掉
+- **THEN** 回执 `knowledge_pointers` 与曝光计数只含保留的卡片，被裁掉的卡片不进入该会话的已曝光状态
+- **AND** 下一轮预算允许时这些卡片 MUST 再次进入检索结果并可被注入
 
 #### Scenario: 高曝光零帮助的原始素材卡不再因通用词被频繁唤醒
 - **WHEN** 一张 `type: source` 且累计曝光 20 次、帮助与引用均为 0 的卡片仅在正文中包含通用技术词
@@ -46,7 +51,8 @@
 
 - `projects` 含当前项目的规则 MUST 排在全部 generic 规则之前；
 - generic 规则 MUST 至少有 `lean_context.rule_generic_min_hits`（默认 2）个信号命中（trigger 或标题 token）才具备注入资格；
-- 每轮最多注入 5 条的既有上限不变；回执 MUST 记录被 generic 阈值排除的规则数 `rules_generic_excluded`。
+- 每轮最多注入 5 条的既有上限不变；回执 MUST 记录被 generic 阈值排除的规则数 `rules_generic_excluded`；
+- 规则被分层或总量预算从 `compact_context` 裁掉时 MUST NOT 记为已注入：回执 `injected_rules` 只含实际渲染的规则（检查项与禁用路线与实际渲染的行一致，`matched_rule_ids` 保持命中语义），该规则后续轮次仍可再次注入。
 
 当 `lean_context.enabled` 为假时 MUST 沿用变更前行为。
 
@@ -57,3 +63,8 @@
 #### Scenario: generic 规则多个信号命中时照常注入
 - **WHEN** 一条 generic 规则命中 2 个 trigger
 - **THEN** 该规则具备注入资格
+
+#### Scenario: 被预算裁掉的规则不记为已展示，下一轮可再次注入
+- **WHEN** 命中两条规则但预算把其中一条从 `compact_context` 裁掉
+- **THEN** 回执 `injected_rules` 只包含实际渲染的那条规则，`matched_rule_ids` 仍包含两条
+- **AND** 下一轮预算允许时被裁掉的规则 MUST 再次注入

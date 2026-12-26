@@ -597,6 +597,7 @@ def test_preflight_receipt_records_knowledge_scope_with_the_rules_on_and_off(tmp
         "cross_project_excluded": 1,
         "unscoped_excluded": 1,
         "zero_help_excluded": 0,
+        "retrieved": 3,
         "returned": 3,
     }
 
@@ -616,6 +617,7 @@ def test_preflight_receipt_records_knowledge_scope_with_the_rules_on_and_off(tmp
         "cross_project_excluded": 0,
         "unscoped_excluded": 0,
         "zero_help_excluded": 0,
+        "retrieved": len(paths_off),
         "returned": len(paths_off),
     }
 
@@ -634,6 +636,7 @@ def test_preflight_passes_knowledge_max_pointers_as_the_limit(tmp_path: Path) ->
         "cross_project_excluded": 1,
         "unscoped_excluded": 1,
         "zero_help_excluded": 0,
+        "retrieved": 1,
         "returned": 1,
     }
 
@@ -662,6 +665,7 @@ def test_silenced_preflight_still_records_knowledge_scope_with_zero_counts(tmp_p
         "cross_project_excluded": 0,
         "unscoped_excluded": 0,
         "zero_help_excluded": 0,
+        "retrieved": 0,
         "returned": 0,
     }
 
@@ -683,6 +687,7 @@ def test_preflight_drops_high_exposure_zero_help_card_and_counts_it(tmp_path: Pa
         "cross_project_excluded": 1,
         "unscoped_excluded": 1,
         "zero_help_excluded": 1,
+        "retrieved": 2,
         "returned": 2,
     }
 

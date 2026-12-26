@@ -688,6 +688,13 @@ class ActivationEngine:
         policy_card = self.policies.render_anti_laziness_card(mode)
         prefs_card = self.policies.render_user_preferences_card(mode=mode)
         prefs_hash = canonical_hash({"user_preferences_card": prefs_card})[:16]
+        policy_card_hash = canonical_hash({"policy_card": policy_card})[:16]
+        # The merged policy block as this turn would render it in full: its content hash is
+        # what the session's next turn compares against (feat-lean-context-loading).
+        full_policy_entries = _policy_block_entries(policy_card, prefs_card)
+        policy_block_hash = canonical_hash(
+            {"policy_block": _render_policy_layer(full_policy_entries, enabled=True)}
+        )[:16]
         session_key = f"{req.client}:{req.session_id}" if req.session_id else ""
         # What the session's earlier receipts say (the modes and rules it was already
         # injected, the preferences card it was told last, the knowledge it was pushed):
@@ -733,7 +740,8 @@ class ActivationEngine:
         )
         # What the lean knowledge scope rules kept out of this turn and what they left. It is
         # recorded with the rules off too (every count 0), so the two modes can be compared
-        # receipt by receipt.
+        # receipt by receipt. `retrieved` is what the retrieval gates returned, `returned`
+        # is what survived the context budget and was actually injected into `compact_context`.
         lean = self.cfg.lean_context
         knowledge_scope: dict[str, Any] = {
             "enabled": lean.enabled,
@@ -741,6 +749,7 @@ class ActivationEngine:
             "cross_project_excluded": 0,
             "unscoped_excluded": 0,
             "zero_help_excluded": 0,
+            "retrieved": 0,
             "returned": 0,
         }
         knowledge_hits = (
@@ -757,7 +766,7 @@ class ActivationEngine:
                 scope_stats=knowledge_scope,
             )
         )
-        knowledge_scope["returned"] = len(knowledge_hits)
+        knowledge_scope["retrieved"] = len(knowledge_hits)
         open_dissents = self.db.get_open_dissents_by_targets([r.rule_id for r in matched_rules])
         # An empty path list would read every card metric there is; with no hit there is
         # nothing to look up.
@@ -807,6 +816,19 @@ class ActivationEngine:
                 compact_policy_card = self.policies.render_anti_laziness_card("baseline")
             else:
                 compact_policy_card = ""
+            if lean_enabled:
+                # The whole-block hash the session's newest receipt recorded decides whether
+                # what the session was told has gone stale; the two sections are then each
+                # sent again only when their own content changed. A receipt from before the
+                # hash existed leaves it unknown: the full block goes out once, and the
+                # receipt written below makes the next turn known.
+                if not session_state.policy_block_hash_known:
+                    compact_policy_card = policy_card
+                    compact_prefs_card = prefs_card
+                elif policy_block_hash != session_state.last_policy_block_hash:
+                    shown_card_hash = session_state.policy_card_hashes.get(mode)
+                    if shown_card_hash is not None and shown_card_hash != policy_card_hash:
+                        compact_policy_card = policy_card
         # A reviewer may inherit an earlier, abbreviated execution card.
         new_rules = [r for r in matched_rules if focused_review or r.rule_id not in prior_rule_ids]
 
@@ -824,10 +846,6 @@ class ActivationEngine:
             }
 
         # ---- merged policy block + layered budget (feat-lean-context-loading)
-        full_policy_entries = _policy_block_entries(policy_card, prefs_card)
-        policy_block_hash = canonical_hash(
-            {"policy_block": _render_policy_layer(full_policy_entries, enabled=True)}
-        )[:16]
         turn_policy_entries = _policy_block_entries(compact_policy_card, compact_prefs_card)
 
         rule_blocks: list[dict[str, Any]] = []
@@ -846,7 +864,7 @@ class ActivationEngine:
             for dis in (open_dissents.get(r.rule_id) or [])[:2]:
                 scope = f"（条件: {dis['condition_scope']}）" if dis.get("condition_scope") else ""
                 lines.append(f"  ⚠️ 已知分歧/例外: {dis['counter_claim'][:120]}{scope}")
-            rule_blocks.append({"rule_id": r.rule_id, "lines": lines})
+            rule_blocks.append({"rule_id": r.rule_id, "lines": lines, "injected": shown})
 
         skill_entries = [
             {
@@ -955,6 +973,20 @@ class ActivationEngine:
                     over_budget_core = True
                     break
 
+        # What the budget left in is what this turn actually injected: the receipt, the
+        # exposure counters and the session's "already shown" state are built from these,
+        # so a pointer or rule the budget trimmed out is not recorded as shown and can be
+        # injected again on a later turn of the same session.
+        injected_rules: dict[str, dict[str, Any]] = {
+            block["rule_id"]: block["injected"] for block in rule_blocks
+        }
+        kept_paths = {entry["doc_path"] for entry in knowledge_entries}
+        injected_knowledge_hits = [
+            hit for hit in knowledge_hits if str(hit.get("doc_path", "")) in kept_paths
+        ]
+        knowledge_scope["returned"] = len(injected_knowledge_hits)
+        injected_paths = [str(hit.get("doc_path", "")) for hit in injected_knowledge_hits]
+
         layer_texts = {layer: _render_layer(layer) for layer in _CONTEXT_LAYERS}
         compact_context_text = "\n".join(text for text in layer_texts.values() if text)
         used_chars = len(compact_context_text)
@@ -980,22 +1012,26 @@ class ActivationEngine:
             "task_fingerprint": task_fp,
             "anti_laziness_mode": mode,
             "user_preferences_hash": prefs_hash,
+            "policy_card_hash": policy_card_hash,
             "policy_block_hash": policy_block_hash,
             "skills_considered": skills_considered,
             "rules_generic_excluded": rules_generic_excluded,
             "context_budget": receipt_context_budget,
             "elapsed_ms": elapsed_ms,
             "matched_rule_ids": [r.rule_id for r in matched_rules],
-            # The rules the compact context expanded in this turn, with the version and
-            # the checks each was shown at: the evidence a later review is judged against.
+            # The rules the compact context actually expanded in this turn, with the
+            # version and the checks each was shown at: the evidence a later review is
+            # judged against, and what the session's next turn calls "already shown".
             "injected_rules": injected_rules,
             "policy_deduped": is_continuation,
             "suggested_skills": [s["name"] for s in suggested_skills],
-            "knowledge_pointers": [h["doc_path"] for h in knowledge_hits],
+            # What the budget left in `compact_context`: trimmed pointers are not recorded
+            # as shown and are not counted as surfaced.
+            "knowledge_pointers": injected_paths,
             "knowledge_shadow": shadow_ranking(
-                knowledge_hits, task, req.project or "", self.db.experience_deliveries(),
+                injected_knowledge_hits, task, req.project or "", self.db.experience_deliveries(),
                 protected=bool(matched_rules or explicit_knowledge),
-            ) if knowledge_hits else [],
+            ) if injected_knowledge_hits else [],
             "knowledge_retrieval_silenced": knowledge_silenced,
             "knowledge_scope": knowledge_scope,
             "focused_review": focused_review,
@@ -1014,11 +1050,8 @@ class ActivationEngine:
             matched_rule_ids=[r.rule_id for r in matched_rules],
             payload=receipt_payload,
         )
-        # D6 (2026-11-23): every card surfaced by a persisted preflight gets surface_count +1.
-        self.db.record_knowledge_surfaces(
-            [str(hit.get("doc_path", "")) for hit in knowledge_hits],
-            receipt_payload["created_at"],
-        )
+        # D6 (2026-11-23): every card injected by a persisted preflight gets surface_count +1.
+        self.db.record_knowledge_surfaces(injected_paths, receipt_payload["created_at"])
 
         # The records as the count above left them: one hit more, stamped with the same time.
         # Read off the matched records instead of the store, so no rule is fetched again.
