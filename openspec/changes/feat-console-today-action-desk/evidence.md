@@ -1,6 +1,6 @@
 # Evidence — feat-console-today-action-desk
 
-Dates are 2026-12-26. Branch `task/console-today-desk` (origin `https://github.com/BonusWang/ai-flywheel.git`), based on `main` at `ffb080d`, merged with `origin/task/console-shell-quality` at `167a45a`.
+Dates are 2026-12-26. Branch `task/console-today-desk` (pushed to origin), based on `main` at `ffb080d`, merged with `origin/task/console-shell-quality` at `167a45a`.
 
 ## Pinned test infrastructure versions
 
