@@ -20,4 +20,4 @@
 
 ### 收尾
 
-- [ ] 13. 推送分支、创建面向 `main` 的 ready PR，并在 PR 正文记录改动页签清单、卸载项与验证证据【static】
+- [x] 13. 推送分支、创建面向 `main` 的 ready PR，并在 PR 正文记录改动页签清单、卸载项与验证证据【static】——2026-12-26 已推送 `task/console-shell-quality` 并创建 PR #15（ready，非 draft），正文链接 `evidence.md`；与并行 `task/console-today-desk` 分支的集成合并待其 PR 就绪后执行
