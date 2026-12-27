@@ -700,12 +700,57 @@ class KnowledgeRepoMixin:
             return list_legacy_unscoped_documents(conn)
 
     # ---------------- Knowledge card metrics (D6 + v3 freshness) ----------------
+    def _attribution_targets(
+        self, conn: sqlite3.Connection, paths: list[str]
+    ) -> tuple[dict[str, tuple[str, str]], set[str]]:
+        """What the attribution writers may touch among ``paths``: ``(rows, indexed)``.
+
+        The ledger describes the search surface. ``rows`` maps every path that already holds a
+        ledger row to ``(freshness_tier, freshness_state)``; ``indexed`` is the set of paths
+        without a row that ``knowledge_fts`` holds right now. The three attribution writers
+        (``record_knowledge_surfaces``, ``record_knowledge_usage``,
+        ``refresh_knowledge_freshness``) all decide through this one helper: an existing row is
+        always updated, a new row is created only for a document the full-text index carries.
+        Anything else — an off-surface root file, a private credential page, a path with no
+        document at all — gets no row, so attribution cannot bring one back for a document the
+        index does not hold (the next real full rebuild would delete it).
+
+        Existing rows come from a primary-key lookup; the one scan of the FTS doc paths
+        (``doc_path`` is UNINDEXED) runs only when some path has no row yet.
+        """
+        rows: dict[str, tuple[str, str]] = {}
+        for start in range(0, len(paths), _FTS_DELETE_CHUNK):
+            chunk = paths[start : start + _FTS_DELETE_CHUNK]
+            placeholders = ",".join("?" for _ in chunk)
+            for row in conn.execute(
+                f"SELECT doc_path, freshness_tier, freshness_state FROM knowledge_card_metrics WHERE doc_path IN ({placeholders})",
+                chunk,
+            ).fetchall():
+                rows[str(row["doc_path"])] = (str(row["freshness_tier"] or ""), str(row["freshness_state"] or ""))
+        missing = [path for path in paths if path not in rows]
+        indexed: set[str] = set()
+        if missing:
+            wanted = set(missing)
+            indexed = {
+                str(row[0])
+                for row in conn.execute("SELECT doc_path FROM knowledge_fts").fetchall()
+                if str(row[0]) in wanted
+            }
+        return rows, indexed
+
     def record_knowledge_surfaces(self, doc_paths: list[str], at: str) -> None:
+        """Count a surface of each document; a new row only for a document in ``knowledge_fts``.
+
+        An existing row is always updated. See ``_attribution_targets``.
+        """
         paths = _normalized_doc_paths(doc_paths)
         if not paths:
             return
         with self.connect() as conn:
+            rows, indexed = self._attribution_targets(conn, paths)
             for path in paths:
+                if path not in rows and path not in indexed:
+                    continue
                 conn.execute(
                     """
                     INSERT INTO knowledge_card_metrics (doc_path, surface_count, last_surfaced_at, created_at, updated_at)
@@ -721,12 +766,19 @@ class KnowledgeRepoMixin:
     def record_knowledge_usage(
         self, doc_paths: list[str], at: str, *, cited_paths: list[str] | None = None
     ) -> None:
+        """Count a use of each document; a new row only for a document in ``knowledge_fts``.
+
+        An existing row is always updated. See ``_attribution_targets``.
+        """
         paths = _normalized_doc_paths(doc_paths)
         if not paths:
             return
         cited = set(_normalized_doc_paths(cited_paths or []))
         with self.connect() as conn:
+            rows, indexed = self._attribution_targets(conn, paths)
             for path in paths:
+                if path not in rows and path not in indexed:
+                    continue
                 conn.execute(
                     """
                     INSERT INTO knowledge_card_metrics (doc_path, helped_count, cited_count, last_helped_at, created_at, updated_at)
@@ -795,21 +847,26 @@ class KnowledgeRepoMixin:
             )
 
     def refresh_knowledge_freshness(self, doc_paths: list[str], verified_date_ymd: str) -> list[str]:
-        """Auto-renew last_verified_at & valid_until when real verification passes."""
+        """Auto-renew last_verified_at & valid_until when real verification passes.
+
+        Only a document that already holds a ledger row or is in ``knowledge_fts`` is renewed
+        (see ``_attribution_targets``); a path with neither gets no row and is left out of the
+        returned list. Existing archived / superseded rows are still skipped.
+        """
         paths = _normalized_doc_paths(doc_paths)
         if not paths:
             return []
         now = self._now_iso()
         refreshed: list[str] = []
         with self.connect() as conn:
+            rows, indexed = self._attribution_targets(conn, paths)
             for path in paths:
-                row = conn.execute(
-                    "SELECT freshness_tier, freshness_state FROM knowledge_card_metrics WHERE doc_path = ?",
-                    (path,),
-                ).fetchone()
-                if row and row["freshness_state"] in {"archived", "superseded"}:
+                row = rows.get(path)
+                if row is not None and row[1] in {"archived", "superseded"}:
                     continue
-                tier = (row["freshness_tier"] if row and row["freshness_tier"] else "evolving")
+                if row is None and path not in indexed:
+                    continue
+                tier = (row[0] if row and row[0] else "evolving")
                 new_until = compute_valid_until(tier, verified_date_ymd)
                 conn.execute(
                     """

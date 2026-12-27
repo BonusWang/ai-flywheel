@@ -22,12 +22,12 @@
 
 #### Scenario: 把已有文档更新为私密凭据页时删除其台账行
 - **WHEN** 一篇已有台账行的文档经写入路径更新，更新后的 frontmatter 声明 `sensitivity: private_sensitive` 或 `contains_credentials: true`（分别以 `sync_fts=False` 与 `sync_fts=True` 写入）
-- **THEN** 写入成功后该路径的台账行 MUST 不存在，`knowledge_fts` 也不含该文档
+- **THEN** 写入成功后该路径的台账行 MUST 不存在；`sync_fts=True` 时 `knowledge_fts` 也不含该文档，`sync_fts=False` 时随后的同步把它移出 `knowledge_fts`
 - **AND** 同一根下其他文档的台账行不变
 
 #### Scenario: 新建私密凭据页不登记台账行
 - **WHEN** 经写入路径新建一篇 frontmatter 为私密凭据页的文档
-- **THEN** 写入成功后该路径没有台账行，也没有 `knowledge_fts` 行
+- **THEN** 写入成功后该路径没有台账行；同步（`sync_fts=True` 或随后的同步）也不把它放进 `knowledge_fts`
 
 ### Requirement: P04 合批 D2 Postflight 与全批逆序 Preimage 回滚
 

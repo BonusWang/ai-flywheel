@@ -356,7 +356,7 @@ class KnowledgeIndexMixin:
 
         True when at least one candidate file holds content, or when
         ``knowledge_sink.allow_empty_root_rebuild`` asks for a rebuild from an empty root anyway.
-        The empty-root guard and the orphan-ledger cleanup share this one reading of the stat
+        The empty-root guard and the ledger convergence share this one reading of the stat
         scan: while the root holds nothing with content and the switch is off, neither the index
         nor the freshness ledger is allowed to lose rows that the root cannot give back.
         """
@@ -401,42 +401,33 @@ class KnowledgeIndexMixin:
         )
         return kept
 
-    def _ledger_rows_for_missing_files(
+    @staticmethod
+    def _is_sensitive_candidate_file(md: Path) -> bool:
+        """Whether a candidate file's frontmatter makes it a private credential page."""
+        try:
+            text = md.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return False
+        fm = KnowledgeIndexMixin._parse_page_lenient(text).get("frontmatter") or {}
+        return is_sensitive_frontmatter(fm)
+
+    def _ledger_rows_off_the_candidate_surface(
         self,
         existing_map: dict[str, dict[str, Any]],
         current_files: dict[str, tuple[Path, int, int]],
+        sensitive_paths: set[str] | frozenset[str] = frozenset(),
     ) -> list[str]:
-        """Ledger rows whose file is confirmed gone from the knowledge root.
+        """Ledger rows a real full rebuild drops: off the candidate surface, or private pages.
 
-        A row is an orphan when its path is not among the candidate files this sync stat-scanned
-        and the file at that relative path under the root does not exist (``stat`` raises
-        ``FileNotFoundError``). A file that still exists but is outside the candidate surface
-        (root-level core files, ``raw-原始素材/`` pages, files under an excluded path segment)
-        keeps its row: it is not gone, only outside the search surface. Anything that cannot be
-        confirmed absent — another ``OSError`` such as a permission or sharing error, a path
-        that does not stay inside the root, an empty path — keeps its row as well.
+        The ledger surface is the candidate surface: a row whose ``doc_path`` is not among the
+        candidate files this sync stat-scanned goes, whether the file was deleted or still sits
+        on disk outside the surface (root-level core files, ``raw-原始素材/`` pages, files under
+        an excluded path segment). A candidate file whose frontmatter makes it a private
+        credential page (``is_sensitive_frontmatter``) loses its row as well. Rows of the other
+        candidate files are kept.
         """
-        root_resolved = self.root.resolve()
-        gone: list[str] = []
-        for doc_path in existing_map:
-            if doc_path in current_files:
-                continue
-            norm = str(doc_path or "").replace("\\", "/").lstrip("/")
-            if not norm:
-                continue
-            try:
-                target = (root_resolved / norm).resolve()
-            except (OSError, ValueError):
-                continue
-            if target == root_resolved or root_resolved not in target.parents:
-                continue
-            try:
-                target.stat()
-            except FileNotFoundError:
-                gone.append(doc_path)
-            except OSError:
-                continue
-        return gone
+        sensitive = set(sensitive_paths)
+        return [doc_path for doc_path in existing_map if doc_path not in current_files or doc_path in sensitive]
 
     def sync_fts_index(self) -> int:
         """Bring ``knowledge_fts`` in line with the knowledge base; returns how many documents it holds.
@@ -452,10 +443,13 @@ class KnowledgeIndexMixin:
         candidate files that are all 0 bytes) while the table still holds rows is skipped: the
         table is kept and the rows it holds are returned, and the next sync walks the root again.
         ``knowledge_sink.allow_empty_root_rebuild`` lifts that guard. A full rebuild that really
-        runs under a usable root (the root holds content, or the switch is on) also deletes the
-        ledger rows whose file is confirmed gone from the root; an empty root with the switch off
-        leaves the ledger as it is even when the table had no rows to keep. The incremental path
-        never deletes ledger rows.
+        runs under a usable root (the root holds content, or the switch is on) also converges the
+        ledger to the candidate surface: every row whose path is not a candidate file (deleted
+        files and files outside the surface alike) and the row of every candidate that is a
+        private credential page are deleted. An empty root with the switch off leaves the ledger as
+        it is even when the table had no rows to keep. The incremental path drops the row of a
+        changed candidate file whose frontmatter is a private credential page, and never deletes
+        rows that are off the candidate surface.
         """
         with self._ensure_fts_sync_lock():
             return self._sync_fts_index()
@@ -576,7 +570,9 @@ class KnowledgeIndexMixin:
             # A page the schema keeps from the search surface is not among the documents above.
             # The ones whose document status maps onto a ledger terminal state
             # (TERMINAL_STATUS_LEDGER) are still read leniently, so the ledger folds them into
-            # it; the rest (snapshot / process_data) are left as they are.
+            # it; the rest (snapshot / process_data) are left as they are. A candidate whose
+            # frontmatter makes it a private credential page loses its ledger row below.
+            sensitive_paths: set[str] = set()
             for rel, (md, _mtime_ns, _size) in current_files.items():
                 if rel in snapshot:
                     continue
@@ -585,20 +581,25 @@ class KnowledgeIndexMixin:
                     if fields is not None:
                         _sync_freshness_entry(rel, *fields)
                     snapshot[rel] = (False, fields)
-            # Orphan ledger rows go only when the rebuild was real: the guard above let it run
+                    if self._is_sensitive_candidate_file(md):
+                        sensitive_paths.add(rel)
+            # Off-surface rows go only when the rebuild was real: the guard above let it run
             # and the root is usable (it holds content, or the switch asks for a rebuild from an
             # empty root). With an empty root and the switch off (the table happened to be
             # empty, so the guard had nothing to keep) the ledger is left untouched as well.
             if self._root_rebuild_usable(current_files):
-                gone = self._ledger_rows_for_missing_files(existing_map, current_files)
-                if gone:
-                    self.db.delete_knowledge_card_metrics(gone)
+                off_surface = self._ledger_rows_off_the_candidate_surface(
+                    existing_map, current_files, sensitive_paths
+                )
+                if off_surface:
+                    self.db.delete_knowledge_card_metrics(off_surface)
         else:
             schema = self._load_schema()
             alias_map = (schema["content_contract"].get("legacy_type_aliases") or {}) if schema is not None else {}
             projects_root_rel = self.schema_loader.projects_root_rel(schema) if schema is not None else ""
             upserts: list[dict[str, str]] = []
             deletes: list[str] = []
+            ledger_drops: list[str] = []
             for rel, (md, mtime_ns, size) in current_files.items():
                 seen = previous.get(rel)
                 if seen is not None and seen[0] == (mtime_ns, size, _freshness_token(rel)):
@@ -628,7 +629,11 @@ class KnowledgeIndexMixin:
                     # Not readable right now (a writer may hold it): its row goes, as it would in
                     # a full rebuild, and the file is left out so that the next sync reads it again.
                     continue
-                if fields is not None:
+                if self._is_sensitive_candidate_file(md):
+                    # The candidate turned into a private credential page on disk: its ledger
+                    # row goes now instead of at the next full rebuild.
+                    ledger_drops.append(rel)
+                elif fields is not None:
                     _sync_freshness_entry(rel, *fields)
                 snapshot[rel] = (False, fields)
             for rel, seen in previous.items():
@@ -636,6 +641,8 @@ class KnowledgeIndexMixin:
                     deletes.append(rel)
             if upserts or deletes:
                 self.db.update_knowledge_fts_incremental(upserts, deletes)
+            if ledger_drops:
+                self.db.delete_knowledge_card_metrics(ledger_drops)
 
         if pending_rows:
             self.db.upsert_knowledge_freshness_many(pending_rows)

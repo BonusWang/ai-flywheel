@@ -519,6 +519,12 @@ class KnowledgeWriteMixin:
                 valid_until=valid_until,
                 freshness_state=initial_state,
             )
+        else:
+            # A private credential page holds no ledger row: a new one registers none, and an
+            # existing page just updated into one loses the row it had. The delete happens with
+            # the write, whether or not the FTS sync runs here; a later rollback restores file
+            # bytes only and does not bring the row back.
+            self.db.delete_knowledge_card_metrics([rel])
         return {
             "relative_path": rel,
             "absolute_path": str(target),

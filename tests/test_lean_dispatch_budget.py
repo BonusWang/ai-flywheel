@@ -29,6 +29,18 @@ def _receipt_payload(rt: FlywheelRuntime, receipt_id: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))["payload"]
 
 
+def _seed_index_rows(rt: FlywheelRuntime, paths: list[str]) -> None:
+    """Put the documents in ``knowledge_fts``: the retrieval hits the tests stub come from the
+    index, and exposure is recorded only for a document the full-text index holds."""
+    with rt.db.connect() as conn:
+        for doc_path in paths:
+            conn.execute(
+                "INSERT INTO knowledge_fts (doc_path, title_index, description_index, body_index, tags_index, body) "
+                "VALUES (?, '', '', '', '', '')",
+                (doc_path,),
+            )
+
+
 def _add_skill(rt: FlywheelRuntime, name: str, description: str) -> None:
     target = Path(rt.cfg.capabilities.skills_dirs[0]) / name
     target.mkdir(parents=True, exist_ok=True)
@@ -512,6 +524,7 @@ def test_fully_trimmed_knowledge_pointers_are_not_recorded_surfaced_or_deduped(
         return [dict(hit) for hit in hits if hit["doc_path"] not in excluded]
 
     monkeypatch.setattr(rt.db, "search_knowledge_fts", _search)
+    _seed_index_rows(rt, paths)
     request = PreflightRequest(
         task="排查缓存失效与连接池打满导致接口超时报错的根因并核对重试配置的验收方式",
         project="proj-a",
@@ -577,6 +590,7 @@ def test_partially_trimmed_knowledge_records_only_the_kept_pointers(
         return [dict(hit) for hit in hits if hit["doc_path"] not in excluded]
 
     monkeypatch.setattr(rt.db, "search_knowledge_fts", _search)
+    _seed_index_rows(rt, paths)
     # "[关联知识指针] " + the two shortest paths fits in 50 characters; the third does not.
     rt.cfg.lean_context.context_budget.knowledge_chars = 50
     request = PreflightRequest(

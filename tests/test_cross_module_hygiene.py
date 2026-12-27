@@ -45,6 +45,17 @@ def _runtime(tmp_path: Path) -> FlywheelRuntime:
     return FlywheelRuntime(cfg, skip_fts_sync=True, process_role="cli")
 
 
+def _seed_index_row(rt: FlywheelRuntime, doc_path: str) -> None:
+    """Put a document in ``knowledge_fts``: the attribution writers create a ledger row only for
+    a document the full-text index holds (the ledger surface is the candidate surface)."""
+    with rt.db.connect() as conn:
+        conn.execute(
+            "INSERT INTO knowledge_fts (doc_path, title_index, description_index, body_index, tags_index, body) "
+            "VALUES (?, '', '', '', '', '')",
+            (doc_path,),
+        )
+
+
 def _age_skill(rt: FlywheelRuntime, name: str, *, days: int, now: datetime) -> None:
     with rt.db.connect() as conn:
         conn.execute(
@@ -178,6 +189,7 @@ def test_normalize_knowledge_doc_path_contract() -> None:
 
 def test_knowledge_repo_methods_ignore_absolute_and_non_markdown_paths(tmp_path: Path) -> None:
     rt = _runtime(tmp_path)
+    _seed_index_row(rt, "lessons/ok.md")  # attribution creates a row only for an indexed document
     at = "2026-12-14T00:00:00+00:00"
     rt.db.record_knowledge_surfaces(["lessons/ok.md", "D:/elsewhere/bad.md", "lessons/bad.json", ""], at)
     rt.db.record_knowledge_usage(["lessons/ok.md", "D:/elsewhere/bad.md", "lessons/bad.json"], at)
@@ -198,6 +210,9 @@ def test_record_outcome_normalizes_used_knowledge_paths_against_the_root(tmp_pat
     root = rt.cfg.knowledge_root_path
     absolute = str(root / "lessons" / "absolute-card.md")
     json_path = str(root / "lessons" / "metrics.json")
+    # Attribution creates ledger rows only for documents the full-text index holds.
+    _seed_index_row(rt, "lessons/absolute-card.md")
+    _seed_index_row(rt, "lessons/relative-card.md")
     record = rt.receipts.record_outcome(
         RecordOutcomeRequest(
             session_key="codex:path-normalize",
