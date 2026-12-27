@@ -197,10 +197,11 @@ class KnowledgeSinkConfig(BaseModel):
     auto_git_commit: bool = False
 
     # Explicit override for the empty-root guard of `sync_fts_index` (default off). While
-    # the knowledge root holds no candidate document but the index table still has rows
-    # (the root was deleted or emptied), a full rebuild is skipped and the table is kept
-    # with a WARNING in the log. Turning this on lets that rebuild run as before and
-    # empty the table.
+    # the knowledge root holds nothing to index but the index table still has rows (no
+    # candidate document because the root was deleted or emptied, or candidate files that
+    # are all 0 bytes), a full rebuild is skipped and the table is kept with a WARNING in
+    # the log. Turning this on lets that rebuild run and replace the table with what the
+    # root holds.
     allow_empty_root_rebuild: bool = False
 
     @property

@@ -346,25 +346,39 @@ class KnowledgeIndexMixin:
             str(fm.get("valid_until") or "").strip(),
         )
 
-    def _kept_rows_for_an_empty_root(self, candidate_count: int) -> int | None:
-        """The rows a full rebuild would wipe although the root holds no candidate document.
+    def _kept_rows_for_an_empty_root(
+        self, current_files: dict[str, tuple[Path, int, int]]
+    ) -> int | None:
+        """The rows a full rebuild would wipe although the root holds nothing with content.
 
-        A root that was deleted or emptied gives a full rebuild nothing to index, so the table
-        would be emptied while the knowledge base is simply not there. The rebuild is skipped and
-        the table keeps its rows, unless ``knowledge_sink.allow_empty_root_rebuild`` asks for a
-        rebuild from an empty root anyway. Returns the rows kept, or ``None`` when the rebuild
-        may run: candidates are present, or the table holds nothing to lose.
+        "Empty" is read off the stat scan the sync has already made: the root holds no candidate
+        file, or every candidate file is 0 bytes. A root that was deleted or emptied gives a full
+        rebuild no page to read; a root whose files were all truncated to 0 bytes gives it pages
+        with nothing in them. Either way the table would be emptied or refilled with empty bodies
+        while the knowledge base is simply not there, so the rebuild is skipped and the table
+        keeps its rows, unless ``knowledge_sink.allow_empty_root_rebuild`` asks for the rebuild
+        anyway. Returns the rows kept, or ``None`` when the rebuild may run: a candidate file
+        holds content, or the table holds nothing to lose.
         """
-        if candidate_count or self.cfg.knowledge_sink.allow_empty_root_rebuild:
+        with_content = sum(1 for _md, _mtime_ns, size in current_files.values() if size)
+        if with_content or self.cfg.knowledge_sink.allow_empty_root_rebuild:
             return None
         kept = self.db.count_knowledge_fts()
         if not kept:
             return None
+        candidates = len(current_files)
+        if candidates:
+            state = (
+                f"every candidate document under the knowledge root is 0 bytes "
+                f"(candidate files: {candidates}, with content: 0)"
+            )
+        else:
+            state = "the knowledge root holds no candidate document (candidate files: 0)"
         logger.warning(
-            "knowledge_fts rebuild skipped: the knowledge root holds no candidate document while "
-            "the index still has %d row(s); the index is kept as it is (root: %s). Restore the "
-            "knowledge root and sync again, or set knowledge_sink.allow_empty_root_rebuild: true "
-            "to rebuild from an empty root.",
+            "knowledge_fts rebuild skipped: %s while the index still has %d row(s); the index is "
+            "kept as it is (root: %s). Restore the knowledge root and sync again, or set "
+            "knowledge_sink.allow_empty_root_rebuild: true to rebuild from an empty root.",
+            state,
             kept,
             self.cfg.knowledge_root_path,
         )
@@ -380,9 +394,10 @@ class KnowledgeIndexMixin:
         only their rows are replaced. The freshness ledger is still walked in full each time,
         because a document's dates move with the calendar whether or not its file changed.
 
-        A full rebuild that finds no candidate document under the root while the table still
-        holds rows is skipped: the table is kept and the rows it holds are returned, and the next
-        sync walks the root again. ``knowledge_sink.allow_empty_root_rebuild`` lifts that guard.
+        A full rebuild that finds nothing with content under the root (no candidate document, or
+        candidate files that are all 0 bytes) while the table still holds rows is skipped: the
+        table is kept and the rows it holds are returned, and the next sync walks the root again.
+        ``knowledge_sink.allow_empty_root_rebuild`` lifts that guard.
         """
         with self._ensure_fts_sync_lock():
             return self._sync_fts_index()
@@ -486,7 +501,7 @@ class KnowledgeIndexMixin:
         snapshot: dict[str, Any] = {}
 
         if not incremental:
-            kept = self._kept_rows_for_an_empty_root(len(current_files))
+            kept = self._kept_rows_for_an_empty_root(current_files)
             if kept is not None:
                 return kept
             docs, _skipped = self._search_documents()
