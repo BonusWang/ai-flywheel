@@ -51,6 +51,17 @@ export const RETRO_KIND_LABELS: Record<string, string> = {
   custom: '自定义信号',
 }
 
+/** Fallback labels for every workflow run status (run pulse and badges). */
+export const RUN_STATUS_LABELS: Record<string, string> = {
+  PENDING: '未开始',
+  RUNNING: '运行中',
+  AWAITING_APPROVAL: '待审批',
+  PASS: '已通过',
+  PARTIAL: '部分完成',
+  CANCELLED: '已取消',
+  FAILED: '已失败',
+}
+
 /** Fallback labels for every distill-queue status, used when no dictionary is loaded. */
 export const QUEUE_STATUS_LABELS: Record<string, string> = {
   queued: '排队中',

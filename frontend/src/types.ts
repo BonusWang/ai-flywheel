@@ -432,6 +432,10 @@ export interface WorkflowRunRecord {
 /** The single exclusive workflow lock. */
 export interface WorkflowLock {
   run_id: string
+  acquired_at?: string | null
+  expires_at?: string | null
+  /** Last heartbeat the run's executor wrote; `null`/missing means no live executor. */
+  heartbeat_at?: string | null
 }
 
 export interface AuditEventRecord {
@@ -796,8 +800,11 @@ export interface AutomationsSnapshot {
     preview_next_run_at: string | null
     last_scheduled_run_at: string | null
     last_run_at: string | null
+    last_run_id?: string | null
     last_run_status: WorkflowRunRecord['status'] | null
     last_run_trigger: string | null
+    /** Why the cron expression could not be scheduled; `null` when it is fine. */
+    cron_error?: string | null
     // When this process came up, and how a scheduled fire it was not awake for is
     // handled: how late a batch may still run, whether the recovery loop catches a
     // lost one up, and whether the latest fire is still outstanding. `scheduled_today`
