@@ -11,15 +11,21 @@
 
 ## 阶段 1：实现
 
-- [ ] 4. `backend/ai_flywheel/adapters/knowledge_index.py`：`_kept_rows_for_an_empty_root` 改为接收同步已 stat 的 `current_files`，候选文件数为 0 或候选文件全部为 0 字节时判定为「空」；命中、开关关闭且表行数大于 0 时跳过重建、保留表与台账、返回保留行数；WARNING 增加候选文件数并区分两种形态；判定只看 `stat` 【test】
-- [ ] 5. `backend/ai_flywheel/config.py` 与 `flywheel.yaml.example`：更新 `knowledge_sink.allow_empty_root_rebuild` 的注释（复用开关，不新增配置键，`EXPLAINED_KEYS` 不变）【test】
+- [x] 4. `backend/ai_flywheel/adapters/knowledge_index.py`：`_kept_rows_for_an_empty_root` 改为接收同步已 stat 的 `current_files`，候选文件数为 0 或候选文件全部为 0 字节时判定为「空」；命中、开关关闭且表行数大于 0 时跳过重建、保留表与台账、返回保留行数；WARNING 增加候选文件数并区分两种形态；判定只看 `stat` 【test】
+  - 证据：evidence.md §3.1；`_kept_rows_for_an_empty_root(current_files)` 用 `st_size` 数带内容的候选文件；`tests/test_knowledge_index_empty_root_guard.py` 24 passed；反证见 evidence.md §3.3
+- [x] 5. `backend/ai_flywheel/config.py` 与 `flywheel.yaml.example`：更新 `knowledge_sink.allow_empty_root_rebuild` 的注释（复用开关，不新增配置键，`EXPLAINED_KEYS` 不变）【test】
+  - 证据：两个文件仅注释改动（`git diff` 核对）；`test_the_switch_defaults_to_off_and_is_documented`、`test_config_explain_reports_the_switch` 通过；evidence.md §3.1
 
 ## 阶段 2：测试
 
-- [ ] 6. `tests/test_knowledge_index_empty_root_guard.py`：把钉住旧边界的用例改写为 0 字节形态的正向用例（新运行时启动同步保留表与台账且逐行不变、检索仍命中、恰好一条 WARNING 且含根路径 / `N row(s)` / 候选文件数 / 开关名；同进程再同步仍保留并再告警）；更新模块 docstring 【test】
-- [ ] 7. 同一文件补齐：内容写回后重建、开关打开后照常重建、首次运行空表不拦、混合形态不受影响、合法归档仍清空为 0、增量路径不受影响、判定不读页面、挂了 schema 的根目录同样保留、非 0 字节但没有正文的文件不触发；子进程用例参数化覆盖「目录被删」与「文件全为 0 字节」【test】
-- [ ] 8. 反证：临时去掉 0 字节判定，记下失败的用例；恢复后全部通过 【test】
-- [ ] 9. 既有 knowledge index 与配置相关套件、全量门禁全绿，记录修复前后的用例数 【test】
+- [x] 6. `tests/test_knowledge_index_empty_root_guard.py`：把钉住旧边界的用例改写为 0 字节形态的正向用例（新运行时启动同步保留表与台账且逐行不变、检索仍命中、恰好一条 WARNING 且含根路径 / `N row(s)` / 候选文件数 / 开关名；同进程再同步仍保留并再告警）；更新模块 docstring 【test】
+  - 证据：`test_a_restart_with_zero_byte_files_keeps_the_index_and_warns`；子进程用例 `[zero-byte]`；两项在反证里都失败（evidence.md §3.3）
+- [x] 7. 同一文件补齐：内容写回后重建、开关打开后照常重建、首次运行空表不拦、混合形态不受影响、合法归档仍清空为 0、增量路径不受影响、判定不读页面、挂了 schema 的根目录同样保留、非 0 字节但没有正文的文件不触发；子进程用例参数化覆盖「目录被删」与「文件全为 0 字节」【test】
+  - 证据：evidence.md §3.2 用例表（24 项）；`pytest tests/test_knowledge_index_empty_root_guard.py -q` → `24 passed`
+- [x] 8. 反证：临时去掉 0 字节判定，记下失败的用例；恢复后全部通过 【test】
+  - 证据：evidence.md §3.3（临时改回「候选数大于 0 即不拦」→ `5 failed, 19 passed`，失败项列出；恢复后 `24 passed`）
+- [x] 9. 既有 knowledge index 与配置相关套件、全量门禁全绿，记录修复前后的用例数 【test】
+  - 证据：evidence.md §3.4（相关内核套件 173 passed；`python scripts/verify_repo.py` 四项全绿，pytest 1851 → 1863 passed）
 
 ## 阶段 3：验证
 
