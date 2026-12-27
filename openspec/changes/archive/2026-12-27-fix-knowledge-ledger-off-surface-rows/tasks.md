@@ -42,7 +42,7 @@
 
 ## 阶段 4：落地（维护者）
 
-- [ ] 15. 合入 `main`，重启现役 `serve` 或等待下一次真实全量重建后核验收敛（台账减去离面行、新增私密行 0、FTS 不变） 【real】
-  - 证据：（待维护者补做）
-- [ ] 16. 归档变更并更新基线 specs 【static】
-  - 证据：（待维护者补做）
+- [x] 15. 合入 `main`（merge `cfa1426`，其树与分支头 `5f087a0` 相同），重启现役 `serve` 后核验收敛：新进程 `started_at 2026-12-27T23:53:00+08:00`，启动日志无 `knowledge_fts rebuild skipped`、无 WARNING；只读 census 台账 977 → 970、`fresh` 908 → 901（重启前一分钟旧进程的被动曝光为一张在 FTS 的无日期候选页建行 +1，全量重建删去 8 条离面行 −8），fresh 且不在 FTS 的行 8 → 0，8 条离面路径全部不在台账，FTS 1010 不变，私密行 0 【real】
+  - 证据：维护者 2026-12-27 重启后只读查询（census 脚本与 8 条路径逐条核对）
+- [x] 16. 归档变更并更新基线 specs；逐 Requirement 对账：`control-plane-console` 1 条 MODIFIED 精确应用、2 条 ADDED 进入基线，`knowledge-write-gate` 2 条 MODIFIED 精确应用，其余基线行未丢失；`openspec validate --all --strict` 通过 【static】
+  - 证据：维护者归档后用对账脚本比对归档前基线、delta 与归档后基线，结果 `ALL MODIFIED REQUIREMENTS APPLIED EXACTLY`

@@ -414,11 +414,12 @@ Web 控制台 SHALL 遵循统一的工作台交互规范（浅/深双主题一�
 
 知识根目录为空（没有候选文件，或候选文件全部为 0 字节）且放行开关 `knowledge_sink.allow_empty_root_rebuild` 关闭时，`knowledge_card_metrics` 台账 MUST 同样保持不变：即使 `knowledge_fts` 为空表（守卫因为没有可保留的行而放行），系统 MUST NOT 清理台账行，也 MUST NOT 记录上述 WARNING。
 
-只在全量重建真正执行、且知识根目录可用（候选文件里至少有一个不是 0 字节，或放行开关打开）时，系统 MUST 在全量重建分支清理孤儿台账行：
+只在全量重建真正执行、且知识根目录可用（候选文件里至少有一个不是 0 字节，或放行开关打开）时，系统 MUST 在全量重建分支把 `knowledge_card_metrics` 台账收敛到候选面（候选面与非私密的定义见「知识保鲜台账只为候选面上的非私密文档保留行」）：
 
-- 孤儿行指 `knowledge_card_metrics` 中 `doc_path` 不在本次同步的候选文件集合里、且按知识根下的相对路径解析后确认文件不存在（`stat` 报 `FileNotFoundError`）的行；系统 MUST 删除这些行；
-- 文件仍然存在的台账行 MUST 保留，即使它不在候选面内（如根目录核心文件或 `raw-原始素材/` 下的文件）；无法确认不存在（权限错误等其它 `OSError`、解析报错或路径越出知识根目录）的行 MUST 保留；
-- 孤儿行清理 MUST 只发生在全量重建分支；进程内增量同步 MUST NOT 清理台账行，孤儿行在下一次全量重建时清理。
+- 台账面即候选面：`doc_path` 不在本次同步候选文件集合里的台账行 MUST 全部删除——无论文件是否仍在磁盘上（文件已删除的、根目录核心文件、`raw-原始素材/` 等被排除路径下的文件同样删除）；
+- 候选文件中 frontmatter 为私密凭据页（`core/privacy.py` 的 `is_sensitive_frontmatter`：`sensitivity: private_sensitive`，或 `contains_credentials` 为真）的台账行 MUST 删除：私密凭据页不持有台账行；
+- 其余候选文件的台账行 MUST 保留，含终态折叠行与 `snapshot` / `process_data` 页的既有行；
+- 这次收敛 MUST 只发生在全量重建分支；进程内增量同步 MUST NOT 清理不在候选面的行（它们在下一次全量重建时清理），候选页在磁盘上变为私密页时的删行按「知识保鲜台账只为候选面上的非私密文档保留行」执行。
 
 候选文件里只要有一个不是 0 字节，或表本来为空（首次运行）时，全量重建与增量同步对 `knowledge_fts` 的行为 MUST 与没有该防护时完全一致。
 
@@ -443,7 +444,7 @@ Web 控制台 SHALL 遵循统一的工作台交互规范（浅/深双主题一�
 #### Scenario: 放行开关打开时照常重建为空
 - **WHEN** `knowledge_sink.allow_empty_root_rebuild` 为真，候选文件数为 0 且表内有 N 行
 - **THEN** 全量重建照常执行，`knowledge_fts` 变为 0 行，`sync_fts_index` 返回 0，且不记录上述 WARNING
-- **AND** 文件已不存在的台账行按孤儿规则被清理
+- **AND** 台账中不在候选文件集合里的行（含文件已不存在的行）按全量重建的收敛规则被清理
 
 #### Scenario: 首次运行空表空目录
 - **WHEN** `knowledge_fts` 为空表，知识根目录没有任何候选文件
@@ -475,11 +476,11 @@ Web 控制台 SHALL 遵循统一的工作台交互规范（浅/深双主题一�
 - **THEN** 全量重建照常执行并返回 0，不记录上述 WARNING
 - **AND** `knowledge_card_metrics` 的行数与逐行内容保持不变
 
-#### Scenario: 真实重建删除文件已不存在的孤儿行并保留文件仍在的行
-- **WHEN** 知识根目录可用（至少一个候选文件带内容），台账中既有文件已删除的孤儿行，也有文件仍存在但不在候选面内的行（如根目录核心文件或 `raw-原始素材/` 下的文件），执行全量同步
-- **THEN** 文件已不存在的孤儿行 MUST 从 `knowledge_card_metrics` 删除
-- **AND** 文件仍在的行 MUST 保留且逐行不变
-- **AND** 把已删除的文件写回后再次全量同步，该路径的台账行重新建立为 `fresh`
+#### Scenario: 真实重建把台账收敛到候选面并保留候选文件的行
+- **WHEN** 知识根目录可用（至少一个候选文件带内容），台账中既有文件已删除的行，也有文件仍存在但不在候选面内的行（如根目录核心文件或 `raw-原始素材/` 下的文件），还有一篇 frontmatter 为私密凭据页的候选文件的台账行，以及活跃候选文件的行，执行全量同步
+- **THEN** 文件已不存在的行、不在候选面内但文件仍在的行、私密凭据页的行 MUST 全部从 `knowledge_card_metrics` 删除
+- **AND** 活跃候选文件的台账行 MUST 保留且逐行不变
+- **AND** 把已删除的文件写回后再次全量同步，该路径的台账行重新建立为 `fresh`；私密凭据页改回非私密后再次全量同步，该路径的台账行按其 freshness 日期重新登记
 
 #### Scenario: 进程内增量同步不清理孤儿台账行
 - **WHEN** 同一进程内已同步，随后删掉一篇带台账行的文档并再次执行 `sync_fts_index`
@@ -637,4 +638,61 @@ Web 控制台首页 SHALL 将系统健康、工作项状态与数据加载状态
 #### Scenario: 加载失败时不存在陈旧的健康结论
 - **WHEN** 首页数据加载失败
 - **THEN** 页面只显示错误页与重试入口，不显示任何系统健康或待处理数据，也不把失败显示为健康的一天
+
+### Requirement: 知识保鲜台账只为候选面上的非私密文档保留行
+
+`knowledge_card_metrics` 的每一行 SHALL 对应候选面上的一个非私密文档。「候选面」由 `KnowledgeIndexMixin._iter_candidate_files` 定义：挂了 Wiki schema 时为 `formal_active` 范围声明的分区内的 Markdown 文件；未挂 schema 时为知识根下除 `raw` / `raw-原始素材` / `.wiki-tmp` / `.wiki-agent-memory` / `archive-*` 路径段外的全部 Markdown 文件。「非私密」指 frontmatter 不满足 `core/privacy.py` 的 `is_sensitive_frontmatter`（`sensitivity: private_sensitive`，或 `contains_credentials` 为真）。根目录核心文件（如 `README.md`、`AGENTS.md`）与 `raw-原始素材/` 下的文件不在候选面内，MUST NOT 持有台账行。
+
+- 全量重建真正执行时，按「空知识根目录不覆盖既有知识索引」的收敛规则删除不在候选面的行与候选私密页的行；空根守卫触发、或空根且放行开关关闭时，台账 MUST 保持不变；
+- 进程内增量同步遇到候选文件在磁盘上变为私密页（frontmatter 出现 `sensitivity: private_sensitive` 或 `contains_credentials` 为真）时，该路径若已有台账行 MUST 删除该行；增量同步 MUST NOT 删除不在候选面的行，也不为新建的私密页建行；
+- 私密页改回非私密后按既有建行规则重新登记：带 freshness 日期字段的候选页由同步建行，无日期的候选页在进入 `knowledge_fts` 后由归因建行；
+- 无 schema 的宽松知识根下，根级文件仍是候选：同步与归因都保留或更新它的既有行；Wiki schema 出现后根级文件退出候选面，下一次全量重建删除其行。
+
+#### Scenario: 增量同步删除刚变为私密页的候选行
+- **WHEN** 一篇带台账行的候选页经增量同步索引后，磁盘上的 frontmatter 被改为 `sensitivity: private_sensitive`（或 `contains_credentials: true`），同一进程内再次执行 `sync_fts_index`
+- **THEN** 该路径的台账行 MUST 不存在，`knowledge_fts` 也不含该文档
+- **AND** 同一根下其他候选页的台账行不变
+
+#### Scenario: 新建或手工放入的私密页没有台账行
+- **WHEN** 知识根下新增一篇 frontmatter 为私密凭据页的候选文件，执行全量或增量同步
+- **THEN** `knowledge_fts` 与 `knowledge_card_metrics` 都不含该路径
+
+#### Scenario: 私密页改回非私密后按日期重新登记
+- **WHEN** 一篇刚被删去台账行的私密页改回非私密，再次执行 `sync_fts_index`
+- **THEN** 带 freshness 日期字段的页面重新获得 `fresh` 台账行并回到 `knowledge_fts`；无日期的页面回到 `knowledge_fts` 但没有台账行，直到归属它的归因写入被调用
+
+#### Scenario: 无 schema 的宽松根下根级文件仍是候选
+- **WHEN** 知识根没有 Wiki schema，根目录下的 `README.md` 已有台账行（由带日期的同步或归因建立），执行同步
+- **THEN** 该行 MUST 保留并照常更新，根级文件与其他文件一样进入 `knowledge_fts`
+
+#### Scenario: schema 出现后根级文件的台账行在下一次全量重建被删除
+- **WHEN** 无 schema 的宽松根下根级文件持有台账行，随后知识根挂上 Wiki schema（`formal_active` 分区存在），新运行时或 schema 签名变化后执行全量重建
+- **THEN** 根级文件退出候选面：其台账行 MUST 被删除，`knowledge_fts` 也不含该文档；候选分区内页面的行不受影响
+
+### Requirement: 归因写入只为已进入全文索引的文档建立台账行
+
+知识台账的三个归因写入点——`record_knowledge_surfaces`（预检注入面计数）、`record_knowledge_usage`（调用与引用计数）、`refresh_knowledge_freshness`（自然结果后的时效续期）——SHALL 共用一个建行判定（`storage/db/knowledge_repo.py` 的 `_attribution_targets`）：写入时先查既有台账行，对没有行的路径再查 `knowledge_fts` 是否持有该文档。
+
+- 已有台账行的路径 MUST 照常更新：`record_knowledge_surfaces` / `record_knowledge_usage` 累加计数并写时间戳，`refresh_knowledge_freshness` 更新 `last_verified_at` / `valid_until` 并置为 `fresh`（`archived` / `superseded` 的既有行仍按既有规则跳过）；无论该文档当时是否在 `knowledge_fts` 里；
+- 没有台账行的路径只有在文档当前在 `knowledge_fts` 里时才 MUST 建立新行：`record_knowledge_surfaces` 建 `surface_count = 1` 的行，`record_knowledge_usage` 建 `helped_count = 1` 的行，`refresh_knowledge_freshness` 建带日期的 `fresh` 行并把该路径计入返回值；
+- 没有台账行且不在 `knowledge_fts` 里的路径 MUST NOT 建立台账行：离面路径（根目录核心文件、`raw-原始素材/` 等）、私密凭据页、磁盘上不存在的路径都被静默跳过，`refresh_knowledge_freshness` 的返回值 MUST NOT 包含它们；
+- 同步的建行规则不变：带 freshness 日期字段的候选页由同步建行，无日期的候选页进入 `knowledge_fts` 后由归因建行；
+- 控制台 `update_knowledge_freshness_action` 不在这个判定内（仍可为任意路径建行，见 design 的 Open Question）；这类行在下一次真实全量重建时被收敛规则删除。
+
+#### Scenario: 在索引且无行的无日期候选页，三个归因写入点各自建行
+- **WHEN** 一篇无 freshness 日期字段的候选页已在 `knowledge_fts` 里且没有台账行，分别调用 `record_knowledge_surfaces`、`record_knowledge_usage`、`refresh_knowledge_freshness`
+- **THEN** `record_knowledge_surfaces` 建出 `surface_count = 1` 的行，`record_knowledge_usage` 建出 `helped_count = 1` 的行（被引用的路径 `cited_count = 1`），`refresh_knowledge_freshness` 建出带 `last_verified_at` / `valid_until` 的 `fresh` 行并把该路径列入返回值
+
+#### Scenario: 不在索引且无行的路径，三个归因写入点都不建行
+- **WHEN** 对没有台账行、也不在 `knowledge_fts` 里的路径（根目录核心文件等离面路径、私密凭据页、磁盘上不存在的路径）分别调用三个归因写入点
+- **THEN** `knowledge_card_metrics` 行数不变，这些路径都没有台账行，`refresh_knowledge_freshness` 的返回值不含它们
+
+#### Scenario: 已有行的路径不论是否在索引都照常更新
+- **WHEN** 对已有台账行的路径（包括不在 `knowledge_fts` 里的离面路径）分别调用三个归因写入点
+- **THEN** `record_knowledge_surfaces` / `record_knowledge_usage` 的计数照常加一，`refresh_knowledge_freshness` 照常更新日期并置为 `fresh` 且把路径列入返回值
+- **AND** 已有终态（`archived` / `superseded`）的行仍按既有规则在 `refresh_knowledge_freshness` 中被跳过
+
+#### Scenario: 台账收敛后核心卡不再列出台账外的离面路径
+- **WHEN** 核心卡渲染前，台账里有一条属于根目录核心文件（离面）的记录，随后一次全量重建把台账收敛到候选面
+- **THEN** 渲染出的核心卡不再列出该路径，候选面上活跃卡片的列出不受影响
 
