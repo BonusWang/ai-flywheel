@@ -1,0 +1,48 @@
+# Tasks: 知识新鲜度台账收敛终态词表与孤儿行清理（fix-knowledge-freshness-ledger）
+
+## 阶段 0：提案与规范
+
+- [x] 1. 创建 OpenSpec 变更 `fix-knowledge-freshness-ledger`（proposal / specs / design / tasks），`openspec validate fix-knowledge-freshness-ledger --strict` 与 `openspec validate --all --strict` 通过 【static】
+  - 证据：见 evidence.md §3.1（`Change 'fix-knowledge-freshness-ledger' is valid`；`openspec validate --all --strict` 全部通过）
+- [x] 2. 修复前隔离回放：知识根与运行库的仓库外副本上，用临时配置与真实 `KnowledgeSinkAdapter` 重放终态折叠、孤儿行、空根守卫（空根 / 全零字节 / 开关打开）、写入初始状态与回滚清行，记录改动前的行为 【real】
+  - 证据：evidence.md §2（retired / deprecated / placeholder 台账仍为 `fresh`；写入 `status: retired` 初始状态为 `fresh`；孤儿行同步后仍在；空根守卫保住 FTS 与台账但开关打开时只重建 FTS 不清理台账；回滚删除新建文档后台账行仍为 `fresh`）
+- [x] 3. 记录改动前基线门禁的四项结果（含前端）与 pytest 数量 【test】
+  - 证据：evidence.md §1（guardrails 132 / hygiene 681 files / openspec 19 items / pytest 1863 passed；前端 vitest 14 files 92 tests passed 与 vite build 成功）
+
+## 阶段 1：实现
+
+- [ ] 4. `backend/ai_flywheel/adapters/knowledge_types.py`：新增共享映射 `TERMINAL_STATUS_LEDGER`（`archived → archived`、`superseded → superseded`、`retired / deprecated / placeholder → archived`、`snapshot / process_data → None`）；`knowledge_index.py` 从它派生 `EXCLUDED_STATUSES` 与台账终态集合，`_retired_file_fields`、`_should_index_in_fts`、`_sync_freshness_entry` 全部按映射判断，不新增台账状态 【test】
+  - 证据：待填
+- [ ] 5. `backend/ai_flywheel/adapters/knowledge_index.py`：全量重建分支在守卫放行且 `_root_rebuild_usable`（候选文件至少一个非 0 字节或开关打开）时，删除文件确认不存在（`stat` 报 `FileNotFoundError`）的孤儿台账行，文件仍在的行（含不在候选面内的根目录核心文件与 `raw-原始素材/` 行）保留；空根且开关关闭时无论 FTS 表是否为空都不清理台账；增量分支不清理 【test】
+  - 证据：待填
+- [ ] 6. `backend/ai_flywheel/adapters/knowledge_write.py`：`initial_state` 改为 `TERMINAL_STATUS_LEDGER.get(doc_status) or "fresh"`；`rollback_deferred_writes` 对 `preimage_bytes is None` 且 `deleted_new_file` 的条目删除其台账行并记录 `freshness_ledger`，清理异常不掩盖回滚结果 【test】
+  - 证据：待填
+- [ ] 7. `backend/ai_flywheel/core/dream.py`：删除 `restore_misarchived_canonical_cards` 与 `__all__` 条目；改写 `tests/test_wiki_controlplane_fixes.py` 中随函数退役的用例与模块说明 【test】
+  - 证据：待填
+
+## 阶段 2：测试
+
+- [ ] 8. 新增 `tests/test_knowledge_freshness_ledger.py`：覆盖探索报告 E.3 的 7 项回归场景——retired / deprecated / placeholder 折叠为 `archived` 且不进待复核、进已归档；删文件后新运行时全量同步删行、文件写回后重建行；空根 / 全零字节守卫下台账不删（带正向对照）与空表兜底、开关打开清理；控制台分桶；回滚清行（新建删除、已有保留、失败不删）；写入初始状态（各状态矩阵）；`snapshot` / `process_data` 不折叠；无 schema 根不索引终态页；`restore_misarchived_canonical_cards` 已删除且同步清理接替孤儿清理 【test】
+  - 证据：待填
+- [ ] 9. 反证：在未改动的实现上跑同一用例集，记录失败的用例；恢复实现后全部通过 【test】
+  - 证据：待填
+- [ ] 10. 相关套件与全量门禁 `python scripts/verify_repo.py --frontend` 全绿，记录修复前后的用例数；恢复 `frontend/tsconfig.tsbuildinfo`（如被构建改写）【test】
+  - 证据：待填
+
+## 阶段 3：验证
+
+- [ ] 11. 修复后重跑隔离回放：终态折叠（含 `deprecated` / `placeholder` / `snapshot` 对照、归档桶、未来过期计数、改回 active 后恢复检索）、孤儿清理（删除与写回、离面行保留、增量不清理）、空根守卫（空根 / 全零字节 / 开关打开 / 恢复后清理）、写入初始状态与回滚清行 【real】
+  - 证据：待填
+- [ ] 12. 提交后树上的 `python scripts/verify_repo.py --frontend` 四项 + 前端全绿、`openspec validate --all --strict` 通过，记录 pytest 与 openspec 数量 【test】
+  - 证据：待填
+- [ ] 13. Verify：逐条需求对到代码与测试（去掉实现即失败）、检查证据等级不虚标、公开仓卫生（无个人路径、无现网事故数字、无 owner handle / PR 链接）【static】
+  - 证据：待填
+- [ ] 14. 归档演练：在仓库外的临时副本里归档，确认基线只替换三条 `control-plane-console` 与两条 `knowledge-write-gate` Requirement、原有场景逐字保留（有意改写的除外）、其余基线未变 【static】
+  - 证据：待填
+
+## 阶段 4：落地（维护者）
+
+- [ ] 15. 合入 `main`，重启现役 `serve` 后核验启动日志与索引 / 台账状态 【real】
+  - 证据：由维护者补做
+- [ ] 16. 归档变更并更新基线 specs 【static】
+  - 证据：由维护者补做
