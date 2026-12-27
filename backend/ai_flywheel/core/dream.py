@@ -60,7 +60,6 @@ __all__ = [
     "find_overlapping_rule_pairs",
     "load_rules_readonly",
     "preview_dream_consolidation",
-    "restore_misarchived_canonical_cards",
     "run_dream_consolidation",
     "scan_wiki_compaction_proposals",
 ]
@@ -82,85 +81,6 @@ def _resolve_knowledge_root(knowledge_sink: Any) -> Path | None:
         return Path(knowledge_sink)
     root = getattr(knowledge_sink, "root", None)
     return Path(root) if root is not None else None
-
-
-def restore_misarchived_canonical_cards(
-    db: FlywheelDB,
-    knowledge_sink: Any,
-    *,
-    today_ymd: str | None = None,
-    resync_fts: bool = True,
-) -> dict[str, Any]:
-    """Repair split-brain rows in ``knowledge_card_metrics`` against the live disk Wiki.
-
-    1. Restores ``freshness_state='archived'`` rows whose live disk page is ``status: active``
-       and canonical non-practice (topics, entities, comparisons, synthesis, project
-       architecture/algorithm/database/config/hub/index pages) back to ``fresh``.
-    2. Deletes orphan rows whose relative path no longer exists on disk.
-    3. Deletes any ``private_sensitive`` / ``contains_credentials`` rows from
-       ``knowledge_card_metrics`` (reading frontmatter only, zero body echo).
-    """
-    root = _resolve_knowledge_root(knowledge_sink)
-    if root is None or not root.is_dir():
-        return {
-            "restored": [],
-            "orphan_removed": [],
-            "sensitive_removed": [],
-            "restored_count": 0,
-            "orphan_removed_count": 0,
-            "sensitive_removed_count": 0,
-        }
-    root_resolved = root.resolve()
-    today = today_ymd or shanghai_today_ymd()
-    freshness_map = db.get_knowledge_freshness_map()
-
-    restored: list[str] = []
-    orphan_removed: list[str] = []
-    sensitive_removed: list[str] = []
-
-    for doc_path, info in sorted(freshness_map.items()):
-        norm = str(doc_path or "").replace("\\", "/").lstrip("/")
-        if not norm:
-            orphan_removed.append(doc_path)
-            continue
-        try:
-            target = (root_resolved / norm).resolve()
-        except OSError:
-            orphan_removed.append(doc_path)
-            continue
-        if root_resolved not in target.parents or not target.is_file():
-            orphan_removed.append(doc_path)
-            continue
-
-        fm, _has_fm = read_frontmatter_only(target)
-        if is_sensitive_frontmatter(fm):
-            sensitive_removed.append(doc_path)
-            continue
-
-        if str(info.get("freshness_state") or "") == "archived":
-            disk_status = str(fm.get("status") or "").strip().lower()
-            page_type = str(fm.get("type") or "").strip().lower()
-            if disk_status == "active" and not is_episodic_practice_card(norm, page_type):
-                db.update_knowledge_freshness_action(doc_path, "restore", today_ymd=today)
-                restored.append(doc_path)
-
-    to_delete = [*orphan_removed, *sensitive_removed]
-    if to_delete:
-        db.delete_knowledge_card_metrics(to_delete)
-
-    if resync_fts and (restored or to_delete):
-        sync_fn = getattr(knowledge_sink, "sync_fts_index", None)
-        if callable(sync_fn):
-            sync_fn()
-
-    return {
-        "restored": restored,
-        "orphan_removed": orphan_removed,
-        "sensitive_removed": sensitive_removed,
-        "restored_count": len(restored),
-        "orphan_removed_count": len(orphan_removed),
-        "sensitive_removed_count": len(sensitive_removed),
-    }
 
 
 def scan_wiki_compaction_proposals(

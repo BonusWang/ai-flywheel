@@ -11,21 +11,21 @@
 
 ## 阶段 1：实现
 
-- [ ] 4. `backend/ai_flywheel/adapters/knowledge_types.py`：新增共享映射 `TERMINAL_STATUS_LEDGER`（`archived → archived`、`superseded → superseded`、`retired / deprecated / placeholder → archived`、`snapshot / process_data → None`）；`knowledge_index.py` 从它派生 `EXCLUDED_STATUSES` 与台账终态集合，`_retired_file_fields`、`_should_index_in_fts`、`_sync_freshness_entry` 全部按映射判断，不新增台账状态 【test】
-  - 证据：待填
-- [ ] 5. `backend/ai_flywheel/adapters/knowledge_index.py`：全量重建分支在守卫放行且 `_root_rebuild_usable`（候选文件至少一个非 0 字节或开关打开）时，删除文件确认不存在（`stat` 报 `FileNotFoundError`）的孤儿台账行，文件仍在的行（含不在候选面内的根目录核心文件与 `raw-原始素材/` 行）保留；空根且开关关闭时无论 FTS 表是否为空都不清理台账；增量分支不清理 【test】
-  - 证据：待填
-- [ ] 6. `backend/ai_flywheel/adapters/knowledge_write.py`：`initial_state` 改为 `TERMINAL_STATUS_LEDGER.get(doc_status) or "fresh"`；`rollback_deferred_writes` 对 `preimage_bytes is None` 且 `deleted_new_file` 的条目删除其台账行并记录 `freshness_ledger`，清理异常不掩盖回滚结果 【test】
-  - 证据：待填
-- [ ] 7. `backend/ai_flywheel/core/dream.py`：删除 `restore_misarchived_canonical_cards` 与 `__all__` 条目；改写 `tests/test_wiki_controlplane_fixes.py` 中随函数退役的用例与模块说明 【test】
-  - 证据：待填
+- [x] 4. `backend/ai_flywheel/adapters/knowledge_types.py`：新增共享映射 `TERMINAL_STATUS_LEDGER`（`archived → archived`、`superseded → superseded`、`retired / deprecated / placeholder → archived`、`snapshot / process_data → None`）；`knowledge_index.py` 从它派生 `EXCLUDED_STATUSES` 与台账终态集合，`_retired_file_fields`、`_should_index_in_fts`、`_sync_freshness_entry` 全部按映射判断，不新增台账状态 【test】
+  - 证据：evidence.md §3.1；`test_the_shared_mapping_feeds_the_index_and_ledger_vocabularies`、两个终态折叠用例、`test_a_folded_status_reactivates_only_with_a_strictly_later_last_verified`（反证中均失败）
+- [x] 5. `backend/ai_flywheel/adapters/knowledge_index.py`：全量重建分支在守卫放行且 `_root_rebuild_usable`（候选文件至少一个非 0 字节或开关打开）时，删除文件确认不存在（`stat` 报 `FileNotFoundError`）的孤儿台账行，文件仍在的行（含不在候选面内的根目录核心文件与 `raw-原始素材/` 行）保留；空根且开关关闭时无论 FTS 表是否为空都不清理台账；增量分支不清理 【test】
+  - 证据：evidence.md §3.1、§3.2（`test_a_deleted_file_loses_...`、`test_orphan_cleanup_keeps_rows_of_files_outside_the_candidate_surface`、`test_an_incremental_sync_removes_the_index_row_but_keeps_the_ledger_row`、四个守卫 / 开关用例）
+- [x] 6. `backend/ai_flywheel/adapters/knowledge_write.py`：`initial_state` 改为 `TERMINAL_STATUS_LEDGER.get(doc_status) or "fresh"`；`rollback_deferred_writes` 对 `preimage_bytes is None` 且 `deleted_new_file` 的条目删除其台账行并记录 `freshness_ledger`，清理异常不掩盖回滚结果 【test】
+  - 证据：evidence.md §3.1、§3.2（`test_write_initial_state_follows_the_shared_status_mapping` 与四个回滚用例）
+- [x] 7. `backend/ai_flywheel/core/dream.py`：删除 `restore_misarchived_canonical_cards` 与 `__all__` 条目；改写 `tests/test_wiki_controlplane_fixes.py` 中随函数退役的用例与模块说明 【test】
+  - 证据：evidence.md §3.1；`test_restore_misarchived_canonical_cards_is_gone`（反证中失败）；`tests/test_wiki_controlplane_fixes.py` 全部通过；全仓 grep 无剩余引用
 
 ## 阶段 2：测试
 
-- [ ] 8. 新增 `tests/test_knowledge_freshness_ledger.py`：覆盖探索报告 E.3 的 7 项回归场景——retired / deprecated / placeholder 折叠为 `archived` 且不进待复核、进已归档；删文件后新运行时全量同步删行、文件写回后重建行；空根 / 全零字节守卫下台账不删（带正向对照）与空表兜底、开关打开清理；控制台分桶；回滚清行（新建删除、已有保留、失败不删）；写入初始状态（各状态矩阵）；`snapshot` / `process_data` 不折叠；无 schema 根不索引终态页；`restore_misarchived_canonical_cards` 已删除且同步清理接替孤儿清理 【test】
-  - 证据：待填
-- [ ] 9. 反证：在未改动的实现上跑同一用例集，记录失败的用例；恢复实现后全部通过 【test】
-  - 证据：待填
+- [x] 8. 新增 `tests/test_knowledge_freshness_ledger.py`：覆盖探索报告 E.3 的 7 项回归场景——retired / deprecated / placeholder 折叠为 `archived` 且不进待复核、进已归档；删文件后新运行时全量同步删行、文件写回后重建行；空根 / 全零字节守卫下台账不删（带正向对照）与空表兜底、开关打开清理；控制台分桶；回滚清行（新建删除、已有保留、失败不删）；写入初始状态（各状态矩阵）；`snapshot` / `process_data` 不折叠；无 schema 根不索引终态页；`restore_misarchived_canonical_cards` 已删除且同步清理接替孤儿清理 【test】
+  - 证据：evidence.md §3.2（19 项用例表）；`pytest tests/test_knowledge_freshness_ledger.py tests/test_wiki_controlplane_fixes.py -q` → `40 passed`
+- [x] 9. 反证：在未改动的实现上跑同一用例集，记录失败的用例；恢复实现后全部通过 【test】
+  - 证据：evidence.md §3.3（改动前实现 → `16 failed, 3 passed`，3 项为两侧都应成立的对照；恢复后 `40 passed`；相关 6 个内核套件 `229 passed`）
 - [ ] 10. 相关套件与全量门禁 `python scripts/verify_repo.py --frontend` 全绿，记录修复前后的用例数；恢复 `frontend/tsconfig.tsbuildinfo`（如被构建改写）【test】
   - 证据：待填
 

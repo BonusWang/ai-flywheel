@@ -12,6 +12,22 @@ from typing import Any
 
 from ai_flywheel.plugins.wiki_schema.validator import WikiGateResult
 
+# One mapping from a document's frontmatter ``status`` to the freshness-ledger state it folds
+# into. A non-None value means the page is out of the default search surface and its ledger row
+# takes that terminal state (``archived`` or ``superseded``); ``None`` means the status is kept
+# out of the search surface without touching the ledger (``snapshot`` / ``process_data``).
+# The index surface (``EXCLUDED_STATUSES``), the ledger sync and the write path's initial state
+# all derive from this one table so the vocabulary cannot fork again.
+TERMINAL_STATUS_LEDGER: dict[str, str | None] = {
+    "archived": "archived",
+    "superseded": "superseded",
+    "retired": "archived",
+    "deprecated": "archived",
+    "placeholder": "archived",
+    "snapshot": None,
+    "process_data": None,
+}
+
 
 class KnowledgeWriteError(ValueError):
     """Raised when a knowledge write violates allowed prefixes, path traversal, or read-back checks."""

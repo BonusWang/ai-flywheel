@@ -26,6 +26,7 @@ from ai_flywheel.adapters.knowledge_fs import (
     _read_text_exact,
 )
 from ai_flywheel.adapters.knowledge_types import (
+    TERMINAL_STATUS_LEDGER,
     DeferredWriteRollback,
     KnowledgeWriteError,
     _PageChangedUnderMerge,
@@ -509,7 +510,7 @@ class KnowledgeWriteMixin:
             or compute_valid_until(tier, last_verified)
         ).strip()
         doc_status = str(fm_parsed.get("status") or "").strip().lower()
-        initial_state = doc_status if doc_status in {"archived", "superseded"} else "fresh"
+        initial_state = TERMINAL_STATUS_LEDGER.get(doc_status) or "fresh"
         if not is_sensitive_frontmatter(fm_parsed):
             self.db.upsert_knowledge_freshness(
                 rel,
@@ -537,7 +538,11 @@ class KnowledgeWriteMixin:
         *,
         sync_fts: bool = False,
     ) -> dict[str, Any]:
-        """Roll back all deferred batch writes and their index updates in reverse order."""
+        """Roll back all deferred batch writes and their index updates in reverse order.
+
+        A new file that gets deleted here also loses its freshness-ledger row; the row the write
+        had registered would otherwise describe a file that no longer exists.
+        """
         if not deferred:
             return {"entries": [], "resync": None}
         all_paths = list(dict.fromkeys(p for entry in deferred for p in entry.postflight_paths))
@@ -547,6 +552,8 @@ class KnowledgeWriteMixin:
                 "relative_path": entry.rel,
                 "document": self._rollback(entry.target, entry.preimage_bytes),
             }
+            if entry.preimage_bytes is None:
+                rec["freshness_ledger"] = self._clear_ledger_row_after_rollback(entry.rel, rec["document"])
             if entry.wiki_index_target is not None:
                 rec["wiki_index"] = self._rollback(entry.wiki_index_target, entry.wiki_index_preimage)
             if entry.index_target is not None:
@@ -712,6 +719,22 @@ class KnowledgeWriteMixin:
         except OSError as exc:
             return {"state": "rollback_failed", "error": str(exc)}
         return {"state": state}
+
+    def _clear_ledger_row_after_rollback(self, rel: str, document: dict[str, Any]) -> dict[str, Any]:
+        """Drop the ledger row a rolled-back new file was given when it was written.
+
+        Only a new file that is really gone (``deleted_new_file``) loses its row: the file the
+        row describes no longer exists. A failed unlink leaves the file in place, and a rollback
+        of an existing page restores its preimage, so both keep the row. A failure to delete the
+        row is recorded instead of raised, so it never masks the rollback result itself.
+        """
+        if document.get("state") != "deleted_new_file":
+            return {"state": "kept", "reason": document.get("state")}
+        try:
+            deleted = self.db.delete_knowledge_card_metrics([rel])
+        except Exception as exc:  # noqa: BLE001 - reported, never allowed to mask the rollback
+            return {"state": "error", "error": f"{type(exc).__name__}: {exc}"}
+        return {"state": "deleted", "rows": deleted}
 
 
 def _format_gate_failure(

@@ -5,7 +5,7 @@ Covers:
 2. Multi-table T3 `merge_domain_increment` + P03->P04 incremental round-trip.
 3. Positive-control secret leak blocking on non-sensitive T4/T3 domain pages & P02 `service_cards`.
 4. Proto C ingress dedup guard (same-session burst, multi-topic preservation, cross-session near-dup, entity slots).
-5. `dream.py` canonical-page protection, `restore_misarchived_canonical_cards`, and capped `wiki_compaction_proposals`.
+5. `dream.py` canonical-page protection and capped `wiki_compaction_proposals`.
 6. `status: superseded` exclusion from FTS5 + `private_sensitive` exclusion from `knowledge_card_metrics`.
 7. `content_contract` v2.0.0 fail-closed & schema-driven `superseded` validation.
 8. P03 prompt byte-identical backward compatibility & schema-driven `service-card` prompt injection.
@@ -39,7 +39,6 @@ from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.dream import (
     MAX_WIKI_COMPACTION_PROPOSALS,
     preview_dream_consolidation,
-    restore_misarchived_canonical_cards,
     run_dream_consolidation,
 )
 from ai_flywheel.core.markdown_utils import parse_frontmatter
@@ -746,11 +745,11 @@ def test_proto_c_practice_dedup_same_session_multi_topic_cross_session_and_entit
 
 
 # ---------------------------------------------------------------------------
-# 5. `dream.py`: canonical protection, restore helper, capped proposals
+# 5. `dream.py`: canonical protection, capped proposals
 # ---------------------------------------------------------------------------
 
 
-def test_dream_protects_canonical_pages_restores_misarchived_and_caps_compaction_proposals(tmp_path: Path):
+def test_dream_protects_canonical_pages_and_caps_compaction_proposals(tmp_path: Path):
     rt, wiki_root = _setup_demo_wiki(tmp_path)
 
     canonical_pages = {
@@ -825,35 +824,6 @@ def test_dream_protects_canonical_pages_restores_misarchived_and_caps_compaction
         newline="\n",
     )
 
-    sens_rel = f"{PROJECTS}/{DEMO_PROJECT}/项目配置/database.md"
-    (wiki_root / sens_rel).write_text(
-        textwrap.dedent(
-            """\
-            ---
-            title: Demo 数据库配置
-            description: 敏感配置页
-            type: project-config
-            project_id: demo
-            sensitivity: private_sensitive
-            contains_credentials: true
-            load_policy: explicit_or_task_required
-            default_load: false
-            created: 2026-01-01
-            updated: 2026-01-01
-            status: active
-            ---
-
-            # Demo 数据库配置
-
-            ## 用途一行
-
-            占位页。
-            """
-        ),
-        encoding="utf-8",
-        newline="\n",
-    )
-
     rt.knowledge.sync_fts_index()
 
     # Seed knowledge_card_metrics so every indexed card looks old & zero-help
@@ -884,38 +854,6 @@ def test_dream_protects_canonical_pages_restores_misarchived_and_caps_compaction
     assert metrics_after[stale_practice_rel] == "archived"
     for canonical_rel in canonical_pages:
         assert metrics_after[canonical_rel] != "archived", f"Canonical page wrongly archived: {canonical_rel}"
-
-    # Plant historical split-brain damage: misarchived canonical topic, orphan deleted row, and private_sensitive row
-    topic_rel = "wiki-知识库/topics-主题/distributed-locking.md"
-    orphan_rel = "wiki-知识库/topics-主题/deleted-ghost.md"
-    with rt.db.connect() as conn:
-        conn.execute(
-            "UPDATE knowledge_card_metrics SET freshness_state = 'archived' WHERE doc_path = ?",
-            (topic_rel,),
-        )
-        conn.execute(
-            """
-            INSERT INTO knowledge_card_metrics (doc_path, freshness_state, last_verified_at, valid_until, updated_at)
-            VALUES (?, 'archived', '2025-01-01', '2025-06-01', '2025-01-01T00:00:00Z'),
-                   (?, 'fresh', '2026-01-01', '2026-06-01', '2026-01-01T00:00:00Z')
-            """,
-            (orphan_rel, sens_rel),
-        )
-
-    repaired = restore_misarchived_canonical_cards(rt.db, rt.knowledge, today_ymd="2026-12-15")
-    assert topic_rel in repaired["restored"]
-    assert orphan_rel in repaired["orphan_removed"]
-    assert sens_rel in repaired["sensitive_removed"]
-    # Legitimately archived stale practice card stays archived
-    with rt.db.connect() as conn:
-        metrics_post = {
-            r["doc_path"]: r["freshness_state"]
-            for r in conn.execute("SELECT doc_path, freshness_state FROM knowledge_card_metrics").fetchall()
-        }
-    assert metrics_post[topic_rel] == "fresh"
-    assert metrics_post[stale_practice_rel] == "archived"
-    assert orphan_rel not in metrics_post
-    assert sens_rel not in metrics_post
 
     # Seed 7 same-session multi-card clusters on disk to verify compaction proposal cap <= 5 and read-only safety
     for idx in range(1, 8):

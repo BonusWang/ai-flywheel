@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from ai_flywheel.adapters.knowledge_types import KnowledgeWriteError
+from ai_flywheel.adapters.knowledge_types import TERMINAL_STATUS_LEDGER, KnowledgeWriteError
 from ai_flywheel.core.markdown_utils import split_frontmatter
 from ai_flywheel.core.privacy import is_sensitive_frontmatter
 from ai_flywheel.core.time_utils import compute_valid_until, shanghai_today_ymd
@@ -32,11 +32,13 @@ logger = logging.getLogger(__name__)
 # D4/Batch-2 (2026-11-23): default search surface = formal_active partitions
 # minus the derived `queries` partition, matching the audit's P-2 spec.
 FTS_PARTITION_IDS = {"entities", "topics", "sources", "comparisons", "synthesis", "projects"}
-EXCLUDED_STATUSES = {"archived", "deprecated", "retired", "snapshot", "placeholder", "process_data", "superseded"}
+# Every document status the search surface leaves out, derived from the shared mapping.
+EXCLUDED_STATUSES = frozenset(TERMINAL_STATUS_LEDGER)
 
-# A document, or a freshness-ledger row, in one of these states is out of the default search
-# surface until the document is verified again later than the row says.
-RETIRED_DOC_STATUSES = frozenset({"archived", "superseded"})
+# A freshness-ledger row in one of these states is out of the default search surface until the
+# document is verified again later than the row says. The values are the ledger states the
+# shared mapping can fold a document status into.
+RETIRED_LEDGER_STATES = frozenset(v for v in TERMINAL_STATUS_LEDGER.values() if v)
 
 
 class KnowledgeIndexMixin:
@@ -324,10 +326,12 @@ class KnowledgeIndexMixin:
     def _retired_file_fields(self, md: Path) -> tuple[bool, tuple[str, str, str, str] | None]:
         """``(readable, fields)`` for a candidate file that is not a search document.
 
-        The search surface leaves out every page the schema keeps from it. The archived and
-        superseded ones among them are still read leniently, so the ledger can retire them;
-        ``fields`` is ``None`` for a page that is neither. ``readable`` is False for a file that
-        could not be read at all, which says nothing about what is in it.
+        The search surface leaves out every page the schema keeps from it. The ones whose
+        document status maps onto a ledger terminal state (``TERMINAL_STATUS_LEDGER``) are
+        still read leniently, so the ledger can fold them into that state; ``fields`` is
+        ``None`` for a page whose status maps to nothing (``snapshot`` / ``process_data``).
+        ``readable`` is False for a file that could not be read at all, which says nothing
+        about what is in it.
         """
         try:
             text = md.read_text(encoding="utf-8", errors="ignore")
@@ -337,13 +341,27 @@ class KnowledgeIndexMixin:
         if is_sensitive_frontmatter(fm):
             return True, None
         doc_status = str(fm.get("status") or "").strip().lower()
-        if doc_status not in RETIRED_DOC_STATUSES:
+        ledger_state = TERMINAL_STATUS_LEDGER.get(doc_status)
+        if ledger_state is None:
             return True, None
         return True, (
-            doc_status,
+            ledger_state,
             str(fm.get("freshness_tier") or "").strip(),
             str(fm.get("last_verified") or "").strip(),
             str(fm.get("valid_until") or "").strip(),
+        )
+
+    def _root_rebuild_usable(self, current_files: dict[str, tuple[Path, int, int]]) -> bool:
+        """Whether the knowledge root can drive a real full rebuild right now.
+
+        True when at least one candidate file holds content, or when
+        ``knowledge_sink.allow_empty_root_rebuild`` asks for a rebuild from an empty root anyway.
+        The empty-root guard and the orphan-ledger cleanup share this one reading of the stat
+        scan: while the root holds nothing with content and the switch is off, neither the index
+        nor the freshness ledger is allowed to lose rows that the root cannot give back.
+        """
+        return any(size for _md, _mtime_ns, size in current_files.values()) or bool(
+            self.cfg.knowledge_sink.allow_empty_root_rebuild
         )
 
     def _kept_rows_for_an_empty_root(
@@ -360,8 +378,7 @@ class KnowledgeIndexMixin:
         anyway. Returns the rows kept, or ``None`` when the rebuild may run: a candidate file
         holds content, or the table holds nothing to lose.
         """
-        with_content = sum(1 for _md, _mtime_ns, size in current_files.values() if size)
-        if with_content or self.cfg.knowledge_sink.allow_empty_root_rebuild:
+        if self._root_rebuild_usable(current_files):
             return None
         kept = self.db.count_knowledge_fts()
         if not kept:
@@ -384,6 +401,43 @@ class KnowledgeIndexMixin:
         )
         return kept
 
+    def _ledger_rows_for_missing_files(
+        self,
+        existing_map: dict[str, dict[str, Any]],
+        current_files: dict[str, tuple[Path, int, int]],
+    ) -> list[str]:
+        """Ledger rows whose file is confirmed gone from the knowledge root.
+
+        A row is an orphan when its path is not among the candidate files this sync stat-scanned
+        and the file at that relative path under the root does not exist (``stat`` raises
+        ``FileNotFoundError``). A file that still exists but is outside the candidate surface
+        (root-level core files, ``raw-原始素材/`` pages, files under an excluded path segment)
+        keeps its row: it is not gone, only outside the search surface. Anything that cannot be
+        confirmed absent — another ``OSError`` such as a permission or sharing error, a path
+        that does not stay inside the root, an empty path — keeps its row as well.
+        """
+        root_resolved = self.root.resolve()
+        gone: list[str] = []
+        for doc_path in existing_map:
+            if doc_path in current_files:
+                continue
+            norm = str(doc_path or "").replace("\\", "/").lstrip("/")
+            if not norm:
+                continue
+            try:
+                target = (root_resolved / norm).resolve()
+            except (OSError, ValueError):
+                continue
+            if target == root_resolved or root_resolved not in target.parents:
+                continue
+            try:
+                target.stat()
+            except FileNotFoundError:
+                gone.append(doc_path)
+            except OSError:
+                continue
+        return gone
+
     def sync_fts_index(self) -> int:
         """Bring ``knowledge_fts`` in line with the knowledge base; returns how many documents it holds.
 
@@ -397,7 +451,11 @@ class KnowledgeIndexMixin:
         A full rebuild that finds nothing with content under the root (no candidate document, or
         candidate files that are all 0 bytes) while the table still holds rows is skipped: the
         table is kept and the rows it holds are returned, and the next sync walks the root again.
-        ``knowledge_sink.allow_empty_root_rebuild`` lifts that guard.
+        ``knowledge_sink.allow_empty_root_rebuild`` lifts that guard. A full rebuild that really
+        runs under a usable root (the root holds content, or the switch is on) also deletes the
+        ledger rows whose file is confirmed gone from the root; an empty root with the switch off
+        leaves the ledger as it is even when the table had no rows to keep. The incremental path
+        never deletes ledger rows.
         """
         with self._ensure_fts_sync_lock():
             return self._sync_fts_index()
@@ -417,10 +475,10 @@ class KnowledgeIndexMixin:
 
         def _should_index_in_fts(doc: dict[str, Any]) -> bool:
             doc_status = str(doc.get("status") or "").strip().lower()
-            if doc_status in RETIRED_DOC_STATUSES:
+            if TERMINAL_STATUS_LEDGER.get(doc_status) is not None:
                 return False
             prev = existing_map.get(doc["doc_path"])
-            if prev and prev.get("freshness_state") in RETIRED_DOC_STATUSES:
+            if prev and prev.get("freshness_state") in RETIRED_LEDGER_STATES:
                 last_v = str(doc.get("last_verified") or "").strip()
                 if not (last_v and last_v > str(prev.get("last_verified_at") or "")):
                     return False
@@ -432,11 +490,14 @@ class KnowledgeIndexMixin:
         def _sync_freshness_entry(
             rel: str, doc_status: str, tier: str, last_v: str, valid_u: str
         ) -> None:
+            # ``doc_status`` is a page's frontmatter status or an already folded ledger state
+            # (the shared mapping is idempotent on its own values).
             prev = existing_map.get(rel)
-            if doc_status in RETIRED_DOC_STATUSES:
+            ledger_state = TERMINAL_STATUS_LEDGER.get(doc_status)
+            if ledger_state is not None:
                 if not (tier or last_v or valid_u or prev):
                     return
-                if not prev or prev.get("freshness_state") != doc_status:
+                if not prev or prev.get("freshness_state") != ledger_state:
                     effective_tier = tier or (prev.get("freshness_tier") if prev else "") or "evolving"
                     if effective_tier not in {"volatile", "evolving", "evergreen"}:
                         effective_tier = "evolving"
@@ -446,20 +507,20 @@ class KnowledgeIndexMixin:
                         or (prev.get("valid_until") if prev else "")
                         or compute_valid_until(effective_tier, effective_v)
                     )
-                    pending_rows.append((rel, effective_tier, effective_v, effective_u, doc_status))
+                    pending_rows.append((rel, effective_tier, effective_v, effective_u, ledger_state))
                     existing_map[rel] = {
                         **(prev or {}),
                         "freshness_tier": effective_tier,
                         "last_verified_at": effective_v,
                         "valid_until": effective_u,
-                        "freshness_state": doc_status,
+                        "freshness_state": ledger_state,
                     }
                 return
 
             if not (tier or last_v or valid_u):
                 return
 
-            if prev and prev.get("freshness_state") in RETIRED_DOC_STATUSES:
+            if prev and prev.get("freshness_state") in RETIRED_LEDGER_STATES:
                 if not (last_v and last_v > str(prev.get("last_verified_at") or "")):
                     return
 
@@ -513,8 +574,9 @@ class KnowledgeIndexMixin:
                 _sync_freshness_entry(doc["doc_path"], *fields)
                 snapshot[doc["doc_path"]] = (doc["doc_path"] in indexed_paths, fields)
             # A page the schema keeps from the search surface is not among the documents above.
-            # The archived and superseded ones are still read leniently, so the ledger retires
-            # them; the rest are left as they are.
+            # The ones whose document status maps onto a ledger terminal state
+            # (TERMINAL_STATUS_LEDGER) are still read leniently, so the ledger folds them into
+            # it; the rest (snapshot / process_data) are left as they are.
             for rel, (md, _mtime_ns, _size) in current_files.items():
                 if rel in snapshot:
                     continue
@@ -523,6 +585,14 @@ class KnowledgeIndexMixin:
                     if fields is not None:
                         _sync_freshness_entry(rel, *fields)
                     snapshot[rel] = (False, fields)
+            # Orphan ledger rows go only when the rebuild was real: the guard above let it run
+            # and the root is usable (it holds content, or the switch asks for a rebuild from an
+            # empty root). With an empty root and the switch off (the table happened to be
+            # empty, so the guard had nothing to keep) the ledger is left untouched as well.
+            if self._root_rebuild_usable(current_files):
+                gone = self._ledger_rows_for_missing_files(existing_map, current_files)
+                if gone:
+                    self.db.delete_knowledge_card_metrics(gone)
         else:
             schema = self._load_schema()
             alias_map = (schema["content_contract"].get("legacy_type_aliases") or {}) if schema is not None else {}
