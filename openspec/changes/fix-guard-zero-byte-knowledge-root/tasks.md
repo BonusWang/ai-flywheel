@@ -29,10 +29,14 @@
 
 ## 阶段 3：验证
 
-- [ ] 10. 修复后重跑隔离回放：0 字节形态下新进程启动后表保留、stderr 出现 WARNING；开关打开后重建；内容写回后重建；隔离的 `flywheel serve` 进程（临时配置、独立端口）启动输出里可见该 WARNING 【real】
-- [ ] 11. 运行 `python scripts/verify_repo.py` 四项全绿并记录 pytest 数量；`openspec validate --all --strict` 通过 【test】
-- [ ] 12. Verify：逐条需求对到代码与测试（去掉实现即失败的测试）、检查证据等级不虚标、公开仓卫生 【static】
-- [ ] 13. 归档演练：在仓库外的临时副本里归档，确认基线只替换这一条 Requirement、原有场景全部保留 【static】
+- [x] 10. 修复后重跑隔离回放：0 字节形态下新进程启动后表保留、stderr 出现 WARNING；开关打开后重建；内容写回后重建；隔离的 `flywheel serve` 进程（临时配置、独立端口）启动输出里可见该 WARNING 【real】
+  - 证据：evidence.md §4.1（7 个场景 `failed_steps=0`：`zero` / `zero-schema` 保留 5 行且 stderr 一条 WARNING；`zero-then-restore` 恢复后重建且无告警；`zero-switch-on` 照常重建；`rmtree` / `clear` 保留并告警；`zero-serve` 真实 serve 进程 `/health` 200 且启动 stderr 有 1 条 WARNING；沙箱已删）
+- [x] 11. 运行 `python scripts/verify_repo.py` 四项全绿并记录 pytest 数量；`openspec validate --all --strict` 通过 【test】
+  - 证据：evidence.md §4.5（guardrails 132 / hygiene 681 files clean / openspec 22 scanned, 0 hits / pytest 1863 passed；`openspec validate --all --strict` 22 passed）
+- [x] 12. Verify：逐条需求对到代码与测试（去掉实现即失败的测试）、检查证据等级不虚标、公开仓卫生 【static】
+  - 证据：evidence.md §4.2（需求与 10 个场景逐条对照到代码行与用例）、§4.3（三维度：无 CRITICAL / WARNING）；§3.3 反证；改动文件 `--identity` 自检 0 命中
+- [x] 13. 归档演练：在仓库外的临时副本里归档，确认基线只替换这一条 Requirement、原有场景全部保留 【static】
+  - 证据：evidence.md §4.4（`~ 1 modified`、`+ 0, ~ 1, - 0`；只有该 Requirement 变化，场景 7 → 10，原 6 个逐字保留；开关 Requirement 与其他 4 个活跃变更目录未变；副本 `openspec validate --all --strict` 21 passed）
 
 ## 阶段 4：落地（维护者）
 
