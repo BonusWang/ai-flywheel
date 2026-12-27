@@ -4,7 +4,7 @@ import { dictLabel, useDicts } from '../../lib/DictsContext'
 import { CLIENT_LABELS, RETRO_KIND_LABELS, formatDateYMD, labelOf } from '../../lib/labels'
 import type { RetroItem } from '../../types'
 import { ListToolbar, PaginationBar, usePagination } from '../ListControls'
-import { SegmentedControl } from '../PageLayout'
+import { SegmentedFilterGroup } from '../PageLayout'
 import { StatusBadge } from '../StatusBadge'
 import { ActionMenu } from '../ui/ActionMenu'
 import { ConfirmButton } from '../ui/ConfirmButton'
@@ -116,7 +116,7 @@ export const CluesRetrosSubView: React.FC<Props> = ({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <SegmentedControl
+        <SegmentedFilterGroup
           size="sm"
           ariaLabel="线索状态筛选"
           items={[

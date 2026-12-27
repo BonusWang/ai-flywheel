@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { GitBranch, Inbox } from 'lucide-react'
 import type { RouteIntent } from '../App'
 import { api } from '../api'
-import { PageShell, UnderlineTabs } from '../components/PageLayout'
+import { PageShell, UnderlineTabs, tabId, tabPanelId } from '../components/PageLayout'
 import { Collapse } from '../components/ui/Collapse'
 import { BatchApprovalDrawer } from '../components/workflows/BatchApprovalDrawer'
 import { ManualSessionForm } from '../components/workflows/ManualSessionForm'
@@ -21,6 +21,8 @@ interface Props {
   onGlobalRefresh: () => void
   intent?: RouteIntent
 }
+
+const RUNS_TABS_ID = 'runs-tabs'
 
 function normalizeQueueStatus(raw?: string): string {
   if (raw === undefined) return 'queued'
@@ -265,6 +267,7 @@ export const RunsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, inten
 
       <UnderlineTabs
         ariaLabel="沉淀工作区视图"
+        idBase={RUNS_TABS_ID}
         active={effectiveTab}
         onChange={(key) => setActiveTab(key === 'pipeline' ? 'pipeline' : 'queue')}
         rightSlot={
@@ -295,14 +298,20 @@ export const RunsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, inten
         ]}
       />
 
-      {!loadedOnce ? (
-        <div className="wb-list p-5 space-y-3" aria-busy="true">
-          {[0, 1, 2, 3].map((i) => (
-            <div key={i} className="skeleton-block h-14 w-full" />
-          ))}
-        </div>
-      ) : showQueueTab ? (
-        <div key="queue-panel" className="animate-tab-enter">
+      <div
+        key={effectiveTab}
+        role="tabpanel"
+        id={tabPanelId(RUNS_TABS_ID, effectiveTab)}
+        aria-labelledby={tabId(RUNS_TABS_ID, effectiveTab)}
+        className="animate-tab-enter"
+      >
+        {!loadedOnce ? (
+          <div className="wb-list p-5 space-y-3" aria-busy="true">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="skeleton-block h-14 w-full" />
+            ))}
+          </div>
+        ) : showQueueTab ? (
           <QueueInventoryPanel
             items={queueItems}
             total={queueTotal}
@@ -316,9 +325,7 @@ export const RunsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, inten
             onTriggerQueueIds={triggerQueueIds}
             onJumpToRun={jumpToRun}
           />
-        </div>
-      ) : (
-        <div key="pipeline-panel" className="animate-tab-enter">
+        ) : (
           <RunsPipelinePanel
             runs={runs}
             sessions={sessions}
@@ -338,8 +345,8 @@ export const RunsPage: React.FC<Props> = ({ refreshToken, onGlobalRefresh, inten
             onApprove={handleApprove}
             onReject={handleReject}
           />
-        </div>
-      )}
+        )}
+      </div>
 
       <BatchApprovalDrawer
         run={approvalRun}

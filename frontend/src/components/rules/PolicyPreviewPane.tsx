@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import type { PolicyId, PolicyPreviewResponse } from '../../types'
-import { SegmentedControl } from '../PageLayout'
+import { SegmentedControl, tabId, tabPanelId } from '../PageLayout'
 import { useToast } from '../ui/Toast'
 
 export type AntiLazinessMode = 'execution' | 'baseline' | 'fast' | 'deep'
@@ -14,6 +14,8 @@ const MODE_LABELS: Record<AntiLazinessMode, string> = {
 }
 
 const MODE_ORDER: readonly AntiLazinessMode[] = ['execution', 'baseline', 'fast', 'deep']
+
+const PREVIEW_MODE_TABS_ID = 'policy-preview-mode-tabs'
 
 interface PolicyCopy {
   title: string
@@ -155,6 +157,15 @@ export const PolicyPreviewPane: React.FC<{
     [displayText]
   )
 
+  const modePanelProps =
+    policyId === 'anti_laziness'
+      ? {
+          role: 'tabpanel' as const,
+          id: tabPanelId(PREVIEW_MODE_TABS_ID, activeMode),
+          'aria-labelledby': tabId(PREVIEW_MODE_TABS_ID, activeMode),
+        }
+      : {}
+
   const copy = async () => {
     if (!displayText) return
     try {
@@ -182,6 +193,7 @@ export const PolicyPreviewPane: React.FC<{
           <SegmentedControl
             size="sm"
             ariaLabel="反偷懒注入模式"
+            idBase={PREVIEW_MODE_TABS_ID}
             className="ml-auto shrink-0"
             items={availableModes.map((m) => ({ key: m, label: MODE_LABELS[m] }))}
             active={activeMode}
@@ -203,7 +215,10 @@ export const PolicyPreviewPane: React.FC<{
         </button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto p-3.5">
+      <div
+        {...modePanelProps}
+        className="min-h-0 flex-1 overflow-auto p-3.5"
+      >
         {error ? (
           <div className="rounded-[var(--radius-control)] border border-hot/30 bg-hot-soft px-3 py-2.5 text-[12.5px] leading-relaxed text-hot">
             预览请求失败：{error}

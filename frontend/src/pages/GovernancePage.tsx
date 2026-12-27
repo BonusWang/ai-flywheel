@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Layers, Plus } from 'lucide-react'
 import type { RouteIntent } from '../App'
-import { PageHeader, PageShell, UnderlineTabs } from '../components/PageLayout'
+import { PageHeader, PageShell, UnderlineTabs, tabId, tabPanelId } from '../components/PageLayout'
 import { AssetsFreshnessTab, countAssetAlerts } from '../components/rules/AssetsFreshnessTab'
 import { CluesObservationsTab, countActionableClues } from '../components/rules/CluesObservationsTab'
 import { CoreCardModal } from '../components/rules/CoreCardModal'
 import { PolicyYamlTab } from '../components/rules/PolicyYamlTab'
-import { RulesListTab } from '../components/rules/RulesListTab'
+import {
+  EMPTY_CREATE_RULE_DRAFT,
+  RulesListTab,
+  type CreateRuleDraft,
+} from '../components/rules/RulesListTab'
 import { RulesSlotBar } from '../components/rules/RulesSlotBar'
 import { useGovernanceData, type GovernanceTabKey } from '../components/rules/useGovernanceData'
 import type { OverviewResponse, RuleAuditItem } from '../types'
@@ -17,6 +21,8 @@ interface Props {
   onGlobalRefresh: () => void
   intent?: RouteIntent
 }
+
+const GOV_TABS_ID = 'governance-tabs'
 
 const TabSkeleton: React.FC = () => (
   <div className="wb-list p-4 space-y-2.5" aria-busy="true">
@@ -46,6 +52,8 @@ export const GovernancePage: React.FC<Props> = ({
     ruleId: string
     nonce: number
   } | null>(null)
+  // Kept at page level so a half-filled new-rule form survives a tab switch.
+  const [ruleDraft, setRuleDraft] = useState<CreateRuleDraft>(EMPTY_CREATE_RULE_DRAFT)
 
   useEffect(() => {
     if (!intent?.nonce) return
@@ -147,6 +155,7 @@ export const GovernancePage: React.FC<Props> = ({
 
       <UnderlineTabs
         ariaLabel="规则与规矩视图切换"
+        idBase={GOV_TABS_ID}
         items={[
           { key: 'rules', label: '避坑规则', count: rulesTabCount },
           {
@@ -183,47 +192,70 @@ export const GovernancePage: React.FC<Props> = ({
         onChange={(k) => setTab(k as GovernanceTabKey)}
       />
 
-      {/* Keep Rules and Policy YAML drafts alive across tab switches */}
-      <div className={tab === 'rules' ? 'animate-tab-enter space-y-4' : 'hidden'}>
-        <RulesSlotBar
-          audit={gov.audit}
-          auditError={gov.auditError}
-          activeRules={activeRules}
-          onSelectRuleId={(ruleId) =>
-            setFocusRuleRequest((prev) => ({ ruleId, nonce: (prev?.nonce ?? 0) + 1 }))
-          }
-        />
-
-        {!gov.loadedTabs.rules && gov.rules.length === 0 ? (
-          <TabSkeleton />
-        ) : (
-          <RulesListTab
-            rules={gov.rules}
-            dissentsByRule={gov.dissentsByRule}
-            auditById={auditById}
-            isActive={tab === 'rules'}
-            showCreate={showCreate}
-            onCloseCreate={() => setShowCreate(false)}
-            onChanged={gov.reloadActive}
-            focusRuleRequest={focusRuleRequest}
+      {tab === 'rules' && (
+        <div
+          key="rules-tab"
+          role="tabpanel"
+          id={tabPanelId(GOV_TABS_ID, 'rules')}
+          aria-labelledby={tabId(GOV_TABS_ID, 'rules')}
+          className="animate-tab-enter space-y-4"
+        >
+          <RulesSlotBar
+            audit={gov.audit}
+            auditError={gov.auditError}
+            activeRules={activeRules}
+            onSelectRuleId={(ruleId) =>
+              setFocusRuleRequest((prev) => ({ ruleId, nonce: (prev?.nonce ?? 0) + 1 }))
+            }
           />
-        )}
-      </div>
 
-      <div className={tab === 'guidelines' ? 'animate-tab-enter' : 'hidden'}>
-        <div className="card p-3.5 md:h-[calc(100dvh-188px)] md:min-h-[540px]">
-          <PolicyYamlTab
-            policies={gov.policies}
-            error={gov.policiesError}
-            overrideCount={overridden}
-            onRetry={gov.retryPolicies}
-            onPolicySaved={gov.updatePolicyInCache}
-          />
+          {!gov.loadedTabs.rules && gov.rules.length === 0 ? (
+            <TabSkeleton />
+          ) : (
+            <RulesListTab
+              rules={gov.rules}
+              dissentsByRule={gov.dissentsByRule}
+              auditById={auditById}
+              isActive
+              showCreate={showCreate}
+              onCloseCreate={() => setShowCreate(false)}
+              createDraft={ruleDraft}
+              onCreateDraftChange={setRuleDraft}
+              onChanged={gov.reloadActive}
+              focusRuleRequest={focusRuleRequest}
+            />
+          )}
         </div>
-      </div>
+      )}
+
+      {tab === 'guidelines' && (
+        <div
+          key="guidelines-tab"
+          role="tabpanel"
+          id={tabPanelId(GOV_TABS_ID, 'guidelines')}
+          aria-labelledby={tabId(GOV_TABS_ID, 'guidelines')}
+          className="animate-tab-enter"
+        >
+          <div className="card p-3.5 md:h-[calc(100dvh-188px)] md:min-h-[540px]">
+            <PolicyYamlTab
+              policies={gov.policies}
+              error={gov.policiesError}
+              overrideCount={overridden}
+              onRetry={gov.retryPolicies}
+              onPolicySaved={gov.updatePolicyInCache}
+            />
+          </div>
+        </div>
+      )}
 
       {tab === 'action' && (
-        <div key="action-tab" className="animate-tab-enter">
+        <div
+          key="action-tab"
+          role="tabpanel"
+          id={tabPanelId(GOV_TABS_ID, 'action')}
+          aria-labelledby={tabId(GOV_TABS_ID, 'action')}
+          className="animate-tab-enter"
+        >
           {!gov.loadedTabs.action ? (
             <TabSkeleton />
           ) : (
@@ -240,7 +272,13 @@ export const GovernancePage: React.FC<Props> = ({
       )}
 
       {tab === 'assets' && (
-        <div key="assets-tab" className="animate-tab-enter">
+        <div
+          key="assets-tab"
+          role="tabpanel"
+          id={tabPanelId(GOV_TABS_ID, 'assets')}
+          aria-labelledby={tabId(GOV_TABS_ID, 'assets')}
+          className="animate-tab-enter"
+        >
           {!gov.loadedTabs.assets ? (
             <TabSkeleton />
           ) : (

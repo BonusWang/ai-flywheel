@@ -1,11 +1,13 @@
 import React, { useState } from 'react'
 import { CodeBlock, CopyButton } from '../CodeBlock'
-import { SegmentedControl } from '../PageLayout'
+import { SegmentedControl, tabId, tabPanelId } from '../PageLayout'
 import type { ConnectPayload } from '../../types'
 
 interface Props {
   connectData: ConnectPayload | null
 }
+
+const CONNECT_CLIENT_TABS_ID = 'connect-client-tabs'
 
 /** Tab 3 of SettingsPage: AI client connection snippets and MCP capability list. */
 export const ConnectClientsTab: React.FC<Props> = ({ connectData }) => {
@@ -62,6 +64,7 @@ export const ConnectClientsTab: React.FC<Props> = ({ connectData }) => {
               <h2 className="text-[14.5px] font-semibold text-ink">按客户端接入</h2>
               <SegmentedControl
                 ariaLabel="选择 AI 客户端"
+                idBase={CONNECT_CLIENT_TABS_ID}
                 items={connectData.guides.clients.map((c) => ({ key: c.id, label: c.name }))}
                 active={clientObj?.id || selectedClient}
                 onChange={setSelectedClient}
@@ -69,7 +72,13 @@ export const ConnectClientsTab: React.FC<Props> = ({ connectData }) => {
             </div>
 
             {clientObj && (
-              <div key={clientObj.id} className="animate-tab-enter space-y-3">
+              <div
+                key={clientObj.id}
+                role="tabpanel"
+                id={tabPanelId(CONNECT_CLIENT_TABS_ID, clientObj.id)}
+                aria-labelledby={tabId(CONNECT_CLIENT_TABS_ID, clientObj.id)}
+                className="animate-tab-enter space-y-3"
+              >
                 <div className="flex flex-wrap items-baseline justify-between gap-2 pt-1">
                   <h3 className="text-[14px] font-semibold text-ink">{clientObj.name} 配置方法</h3>
                   <span className="wb-meta text-accent-ink font-medium">

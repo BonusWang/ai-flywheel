@@ -11,7 +11,7 @@ import {
 } from '../../lib/labels'
 import type { AuditEventRecord, SessionRecord, WorkflowRunRecord } from '../../types'
 import { MarkdownView } from '../MarkdownView'
-import { SegmentedControl } from '../PageLayout'
+import { SegmentedControl, tabId, tabPanelId } from '../PageLayout'
 import { StatusBadge } from '../StatusBadge'
 import { Collapse } from '../ui/Collapse'
 import { ApprovalDrawer } from './ApprovalDrawer'
@@ -19,6 +19,8 @@ import { NodeDetailPanel } from './NodeDetailPanel'
 import { NoiseFunnelStrip } from './NoiseFunnelStrip'
 
 type DiagnosticsTab = 'stages' | 'events'
+
+const DIAG_TABS_ID = 'run-detail-diag-tabs'
 
 function defaultNodeIdForRun(run: WorkflowRunRecord): string {
   const failed = run.nodes.find((n) => n.status === 'FAILED')
@@ -291,6 +293,7 @@ export const RunDetailPanel: React.FC<{
             <div className="flex flex-wrap items-center justify-between gap-2">
               <SegmentedControl
                 ariaLabel="技术诊断视图"
+                idBase={DIAG_TABS_ID}
                 size="sm"
                 items={[
                   { key: 'stages', label: '阶段详情与模型用量', count: run.nodes.length },
@@ -302,7 +305,13 @@ export const RunDetailPanel: React.FC<{
               <span className="mono text-[11px] text-ink-4">{run.run_id}</span>
             </div>
 
-            <div key={diagTab} className="animate-tab-enter">
+            <div
+              key={diagTab}
+              role="tabpanel"
+              id={tabPanelId(DIAG_TABS_ID, diagTab)}
+              aria-labelledby={tabId(DIAG_TABS_ID, diagTab)}
+              className="animate-tab-enter"
+            >
               {diagTab === 'stages' ? (
                 <NodeDetailPanel
                   nodes={run.nodes}

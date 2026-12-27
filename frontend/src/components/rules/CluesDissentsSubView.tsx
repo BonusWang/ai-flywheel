@@ -4,7 +4,7 @@ import { dictLabel, useDicts } from '../../lib/DictsContext'
 import { RULE_STATUS_LABELS, formatDateYMD } from '../../lib/labels'
 import type { DissentRecord } from '../../types'
 import { ListToolbar, PaginationBar, usePagination } from '../ListControls'
-import { SegmentedControl } from '../PageLayout'
+import { SegmentedFilterGroup } from '../PageLayout'
 import { StatusBadge } from '../StatusBadge'
 import { ActionMenu } from '../ui/ActionMenu'
 import { ClueDetailDrawer, getDissentTargetStatus } from './ClueDetailDrawer'
@@ -107,7 +107,7 @@ export const CluesDissentsSubView: React.FC<Props> = ({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <SegmentedControl
+        <SegmentedFilterGroup
           size="sm"
           ariaLabel="分歧状态筛选"
           items={[

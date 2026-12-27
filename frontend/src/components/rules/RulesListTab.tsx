@@ -14,7 +14,7 @@ import { errorMessage } from '../../lib/errors'
 import { DOMAIN_LABELS, RULE_STATUS_LABELS } from '../../lib/labels'
 import type { DissentRecord, RuleAuditItem, RuleRecord } from '../../types'
 import { ListToolbar, PaginationBar, usePagination } from '../ListControls'
-import { SegmentedControl } from '../PageLayout'
+import { SegmentedFilterGroup } from '../PageLayout'
 import { StatusBadge } from '../StatusBadge'
 import { ActionMenu, type ActionMenuItem } from '../ui/ActionMenu'
 import { Collapse } from '../ui/Collapse'
@@ -60,6 +60,21 @@ const AUDIT_INLINE_CLASS: Record<RuleAuditItem['action'], string> = {
   graduate_to_code: 'text-accent-ink border-accent/30 bg-accent-softer',
 }
 
+/** Unsaved fields of the new-rule form; owned by GovernancePage so a tab switch keeps them. */
+export interface CreateRuleDraft {
+  title: string
+  triggers: string
+  checklist: string
+  forbidden: string
+}
+
+export const EMPTY_CREATE_RULE_DRAFT: CreateRuleDraft = {
+  title: '',
+  triggers: '',
+  checklist: '',
+  forbidden: '',
+}
+
 export const RulesListTab: React.FC<{
   rules: RuleRecord[]
   dissentsByRule: Record<string, DissentRecord[]>
@@ -68,6 +83,8 @@ export const RulesListTab: React.FC<{
   isActive?: boolean
   showCreate: boolean
   onCloseCreate: () => void
+  createDraft: CreateRuleDraft
+  onCreateDraftChange: (next: CreateRuleDraft) => void
   onChanged: () => Promise<void>
   focusRuleRequest?: { ruleId: string; nonce: number } | null
 }> = ({
@@ -77,6 +94,8 @@ export const RulesListTab: React.FC<{
   isActive = true,
   showCreate,
   onCloseCreate,
+  createDraft,
+  onCreateDraftChange,
   onChanged,
   focusRuleRequest,
 }) => {
@@ -87,10 +106,10 @@ export const RulesListTab: React.FC<{
   const [ruleQuery, setRuleQuery] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
 
-  const [title, setTitle] = useState('')
-  const [triggers, setTriggers] = useState('')
-  const [checklist, setChecklist] = useState('')
-  const [forbidden, setForbidden] = useState('')
+  const { title, triggers, checklist, forbidden } = createDraft
+  const setCreateField = (key: keyof CreateRuleDraft, value: string) => {
+    onCreateDraftChange({ ...createDraft, [key]: value })
+  }
   const [creating, setCreating] = useState(false)
 
   const [selectedRuleId, setSelectedRuleId] = useState<string | null>(null)
@@ -316,10 +335,7 @@ export const RulesListTab: React.FC<{
           .map((s) => s.trim())
           .filter(Boolean),
       })
-      setTitle('')
-      setTriggers('')
-      setChecklist('')
-      setForbidden('')
+      onCreateDraftChange(EMPTY_CREATE_RULE_DRAFT)
       onCloseCreate()
       await onChanged()
       toast.push('已新增一条试运行避坑规则')
@@ -414,27 +430,27 @@ export const RulesListTab: React.FC<{
             ref={createTitleRef}
             required
             value={title}
-            onChange={(e) => setTitle(e.target.value)}
+            onChange={(e) => setCreateField('title', e.target.value)}
             placeholder="一句话规则（例如：发布前先核对环境配置）"
             className="field-input px-3 py-2"
           />
           <input
             value={triggers}
-            onChange={(e) => setTriggers(e.target.value)}
+            onChange={(e) => setCreateField('triggers', e.target.value)}
             placeholder="遇到哪些词时提醒（逗号分隔，例如：发布, 构建, 部署）"
             className="field-input px-3 py-2"
           />
           <textarea
             rows={2}
             value={checklist}
-            onChange={(e) => setChecklist(e.target.value)}
+            onChange={(e) => setCreateField('checklist', e.target.value)}
             placeholder="要做什么（每行一条）"
             className="field-input px-3 py-2"
           />
           <textarea
             rows={2}
             value={forbidden}
-            onChange={(e) => setForbidden(e.target.value)}
+            onChange={(e) => setCreateField('forbidden', e.target.value)}
             placeholder="不要做什么（每行一条，选填）"
             className="field-input px-3 py-2"
           />
@@ -459,7 +475,7 @@ export const RulesListTab: React.FC<{
         <div className="space-y-2.5">
           {rules.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <SegmentedControl
+              <SegmentedFilterGroup
                 size="sm"
                 ariaLabel="按规则状态筛选"
                 items={visibleStatusItems}

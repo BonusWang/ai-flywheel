@@ -9,7 +9,7 @@ import {
 } from '../../lib/labels'
 import type { KnowledgeDocSummary, SkillAssetRecord, SkillHealthState } from '../../types'
 import { ListToolbar, PaginationBar, usePagination } from '../ListControls'
-import { SegmentedControl } from '../PageLayout'
+import { SegmentedFilterGroup } from '../PageLayout'
 import { DocumentReaderModal } from '../ui/DocumentReaderModal'
 import { SlideOverDrawer } from '../ui/SlideOverDrawer'
 
@@ -361,7 +361,7 @@ export const AssetsFreshnessTab: React.FC<{
 
           {skills.length > 0 && (
             <div className="space-y-2">
-              <SegmentedControl
+              <SegmentedFilterGroup
                 size="sm"
                 ariaLabel="Skill 状态筛选"
                 items={skillSegmentItems}
@@ -512,7 +512,7 @@ export const AssetsFreshnessTab: React.FC<{
 
           {knowledgeDocs.length > 0 && (
             <div className="space-y-2">
-              <SegmentedControl
+              <SegmentedFilterGroup
                 size="sm"
                 ariaLabel="笔记保鲜状态筛选"
                 items={docSegmentItems}

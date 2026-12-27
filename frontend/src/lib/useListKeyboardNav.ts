@@ -1,5 +1,58 @@
 import { useEffect } from 'react'
 
+/** The subset of a keyboard event the horizontal tab-list handler reads. */
+export interface TabListKeyEvent {
+  key: string
+  metaKey: boolean
+  ctrlKey: boolean
+  altKey: boolean
+  isComposing?: boolean
+  keyCode?: number
+  target: EventTarget | null
+  preventDefault: () => void
+}
+
+/**
+ * WAI-ARIA Tabs keyboard navigation for a horizontal tab list:
+ * ArrowRight / ArrowLeft move to the next / previous tab (wrapping), Home / End jump
+ * to the first / last tab. The caller receives the target index and moves focus.
+ */
+export function handleTabListKeyDown(
+  event: TabListKeyEvent,
+  options: {
+    count: number
+    activeIndex: number
+    onSelectIndex: (nextIndex: number) => void
+  }
+): void {
+  const { count, activeIndex, onSelectIndex } = options
+  if (count <= 0) return
+  if (event.metaKey || event.ctrlKey || event.altKey) return
+  if (event.isComposing || event.keyCode === 229) return
+  if (isTextEditableTarget(event.target)) return
+
+  let next = -1
+  switch (event.key) {
+    case 'ArrowRight':
+      next = activeIndex < 0 ? 0 : (activeIndex + 1) % count
+      break
+    case 'ArrowLeft':
+      next = activeIndex < 0 ? count - 1 : (activeIndex - 1 + count) % count
+      break
+    case 'Home':
+      next = 0
+      break
+    case 'End':
+      next = count - 1
+      break
+    default:
+      return
+  }
+
+  event.preventDefault()
+  onSelectIndex(next)
+}
+
 const NON_TEXT_INPUT_TYPES = new Set([
   'checkbox',
   'radio',

@@ -12,7 +12,7 @@ import {
 } from '../../lib/labels'
 import type { DissentRecord, MistakeObservation, RetroItem } from '../../types'
 import { ListToolbar, PaginationBar, usePagination } from '../ListControls'
-import { SegmentedControl } from '../PageLayout'
+import { SegmentedControl, tabId, tabPanelId } from '../PageLayout'
 import { StatusBadge } from '../StatusBadge'
 import { ActionMenu } from '../ui/ActionMenu'
 import { useToast } from '../ui/Toast'
@@ -32,6 +32,8 @@ import {
 type UnifiedActionItem =
   | ActionItem
   | { kind: 'retro'; id: string; createdAt: string; group: RetroGroup }
+
+const CLUES_SUB_TABS_ID = 'clues-sub-tabs'
 
 /** Two-track mistake promotion gate: `red_silent` or >=3 recurrences (`事不过三`). */
 export function isHighPriorityObservation(obs: MistakeObservation): boolean {
@@ -309,6 +311,7 @@ export const CluesObservationsTab: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <SegmentedControl
           ariaLabel="待拍板与线索子视图"
+          idBase={CLUES_SUB_TABS_ID}
           items={[
             { key: 'action', label: '待拍板', count: totalActionCount },
             { key: 'observations', label: '错题观察池', count: observingCount },
@@ -322,7 +325,13 @@ export const CluesObservationsTab: React.FC<{
 
       {/* ==================== 1. 待拍板 ==================== */}
       {subView === 'action' && (
-        <section key="sub-action" className="animate-tab-enter space-y-3">
+        <section
+          key="sub-action"
+          role="tabpanel"
+          id={tabPanelId(CLUES_SUB_TABS_ID, 'action')}
+          aria-labelledby={tabId(CLUES_SUB_TABS_ID, 'action')}
+          className="animate-tab-enter space-y-3"
+        >
           <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-3 px-0.5">
             <ShieldAlert className="w-3.5 h-3.5 text-accent shrink-0" />
             <span>
@@ -723,32 +732,53 @@ export const CluesObservationsTab: React.FC<{
       )}
 
       {subView === 'observations' && (
-        <CluesObservationsSubView
-          observations={observations}
-          busy={busy}
-          onPromote={handlePromoteObservation}
-          onArchive={handleArchiveObservation}
-          onBulkArchive={handleBulkArchiveObs}
-        />
+        <div
+          role="tabpanel"
+          id={tabPanelId(CLUES_SUB_TABS_ID, 'observations')}
+          aria-labelledby={tabId(CLUES_SUB_TABS_ID, 'observations')}
+          className="animate-tab-enter"
+        >
+          <CluesObservationsSubView
+            observations={observations}
+            busy={busy}
+            onPromote={handlePromoteObservation}
+            onArchive={handleArchiveObservation}
+            onBulkArchive={handleBulkArchiveObs}
+          />
+        </div>
       )}
 
       {subView === 'dissents' && (
-        <CluesDissentsSubView
-          dissents={dissents}
-          busy={busy}
-          onDissentStatus={handleDissentStatus}
-          onBulkDissents={handleBulkDissents}
-        />
+        <div
+          role="tabpanel"
+          id={tabPanelId(CLUES_SUB_TABS_ID, 'dissents')}
+          aria-labelledby={tabId(CLUES_SUB_TABS_ID, 'dissents')}
+          className="animate-tab-enter"
+        >
+          <CluesDissentsSubView
+            dissents={dissents}
+            busy={busy}
+            onDissentStatus={handleDissentStatus}
+            onBulkDissents={handleBulkDissents}
+          />
+        </div>
       )}
 
       {subView === 'retros' && (
-        <CluesRetrosSubView
-          retros={retros}
-          busy={busy}
-          onPromoteGroup={handlePromoteRetroGroup}
-          onBulkPromoteGroups={handleBulkPromoteRetroGroups}
-          onGroupStatus={handleRetroGroupStatus}
-        />
+        <div
+          role="tabpanel"
+          id={tabPanelId(CLUES_SUB_TABS_ID, 'retros')}
+          aria-labelledby={tabId(CLUES_SUB_TABS_ID, 'retros')}
+          className="animate-tab-enter"
+        >
+          <CluesRetrosSubView
+            retros={retros}
+            busy={busy}
+            onPromoteGroup={handlePromoteRetroGroup}
+            onBulkPromoteGroups={handleBulkPromoteRetroGroups}
+            onGroupStatus={handleRetroGroupStatus}
+          />
+        </div>
       )}
     </div>
   )
