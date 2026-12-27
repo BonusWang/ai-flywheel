@@ -40,5 +40,7 @@
 
 ## 阶段 4：落地（维护者）
 
-- [ ] 14. 合入 `main`，重启现役 `serve` 后核验启动日志与索引状态 【real】
-- [ ] 15. 归档变更并更新基线 specs 【static】
+- [x] 14. 合入 `main`，重启现役 `serve` 后核验启动日志与索引状态 【real】
+  - 证据：合并提交 `2a67ebb`（`--no-ff`，父提交 `65c7345` + `6b300fd`），合并后 `python scripts/verify_repo.py` 四项通过（guardrails 132 / hygiene 681 files clean / openspec 20 scanned, 0 hits / pytest 1863 passed）；Codex `gpt-6.3-astra` high 独立审核第 1 轮 PASS；现役 `serve` 重启后 `/health` ok，`knowledge_fts` 行数与各项目分布同重启前、空正文 0 行，启动日志无 `rebuild skipped`；用 `main` 代码在临时库与临时根上跑 9 个场景（带 schema 与不带 schema 的零字节重启保留并告警、同进程再同步、恢复后重建、开关放行、首次运行、合法归档、混合形态）全部通过
+- [x] 15. 归档变更并更新基线 specs 【static】
+  - 证据：变更目录移至 `openspec/changes/archive/2026-12-27-fix-guard-zero-byte-knowledge-root/`；基线 `control-plane-console` 只替换「空知识根目录不覆盖既有知识索引」一条 Requirement（场景 7 → 10：原 7 个场景中 6 个逐字保留、1 个旧边界场景被替换、新增 4 个），其余 Requirement 未变；`openspec validate --all --strict` 通过
