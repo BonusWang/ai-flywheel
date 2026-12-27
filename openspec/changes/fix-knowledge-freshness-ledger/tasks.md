@@ -26,19 +26,19 @@
   - 证据：evidence.md §3.2（19 项用例表）；`pytest tests/test_knowledge_freshness_ledger.py tests/test_wiki_controlplane_fixes.py -q` → `40 passed`
 - [x] 9. 反证：在未改动的实现上跑同一用例集，记录失败的用例；恢复实现后全部通过 【test】
   - 证据：evidence.md §3.3（改动前实现 → `16 failed, 3 passed`，3 项为两侧都应成立的对照；恢复后 `40 passed`；相关 6 个内核套件 `229 passed`）
-- [ ] 10. 相关套件与全量门禁 `python scripts/verify_repo.py --frontend` 全绿，记录修复前后的用例数；恢复 `frontend/tsconfig.tsbuildinfo`（如被构建改写）【test】
-  - 证据：待填
+- [x] 10. 相关套件与全量门禁 `python scripts/verify_repo.py --frontend` 全绿，记录修复前后的用例数；恢复 `frontend/tsconfig.tsbuildinfo`（如被构建改写）【test】
+  - 证据：evidence.md §3.4（apply 树 `7161c42`：guardrails 132 / hygiene 689 files / openspec 20 items / pytest 1882 passed in 416.69s / frontend built；基线 1863 → 1882；`tsconfig.tsbuildinfo` 无需恢复）
 
 ## 阶段 3：验证
 
-- [ ] 11. 修复后重跑隔离回放：终态折叠（含 `deprecated` / `placeholder` / `snapshot` 对照、归档桶、未来过期计数、改回 active 后恢复检索）、孤儿清理（删除与写回、离面行保留、增量不清理）、空根守卫（空根 / 全零字节 / 开关打开 / 恢复后清理）、写入初始状态与回滚清行 【real】
-  - 证据：待填
-- [ ] 12. 提交后树上的 `python scripts/verify_repo.py --frontend` 四项 + 前端全绿、`openspec validate --all --strict` 通过，记录 pytest 与 openspec 数量 【test】
-  - 证据：待填
-- [ ] 13. Verify：逐条需求对到代码与测试（去掉实现即失败）、检查证据等级不虚标、公开仓卫生（无个人路径、无现网事故数字、无 owner handle / PR 链接）【static】
-  - 证据：待填
-- [ ] 14. 归档演练：在仓库外的临时副本里归档，确认基线只替换三条 `control-plane-console` 与两条 `knowledge-write-gate` Requirement、原有场景逐字保留（有意改写的除外）、其余基线未变 【static】
-  - 证据：待填
+- [x] 11. 修复后重跑隔离回放：终态折叠（含 `deprecated` / `placeholder` / `snapshot` 对照、归档桶、未来过期计数、改回 active 后恢复检索）、孤儿清理（删除与写回、离面行保留、增量不清理）、空根守卫（空根 / 全零字节 / 开关打开 / 恢复后清理）、写入初始状态与回滚清行 【real】
+  - 证据：evidence.md §4.1（四个场景全部按预期：台账中全部 `retired` 页行折为 `archived` 且 `in_fts=0`；三个折叠状态页归档、`snapshot` 保持 `fresh`；已归档桶含全部 `retired` 页行、待复核桶不含；三个未来日期的过期计数下降；改回 `active` 后 `archived → fresh` 并回到 FTS；孤儿行剩余 0 条、8 条离面行不变；删文件后行不存在、写回重建为 `fresh`、增量不清理；空根与全零字节台账不变并告警、根恢复后清理孤儿行；开关打开后 FTS 0 行且台账 0 行；写入初始状态按映射、回滚删除新建文件后台账行不存在且条目 `freshness_ledger={"state":"deleted","rows":1}`）
+- [x] 12. 提交后树上的 `python scripts/verify_repo.py --frontend` 四项 + 前端全绿、`openspec validate --all --strict` 通过，记录 pytest 与 openspec 数量 【test】
+  - 证据：evidence.md §4.5（verify 树：guardrails 132 / hygiene 689 files / openspec 20 items / pytest 1882 passed in 369.18s / frontend built；`openspec validate --all --strict` 20 passed）
+- [x] 13. Verify：逐条需求对到代码与测试（去掉实现即失败）、检查证据等级不虚标、公开仓卫生（无个人路径、无现网事故数字、无 owner handle / PR 链接）【static】
+  - 证据：evidence.md §4.2（5 条 Requirement ↔ 代码 ↔ 用例对照，含原有场景与新增场景）、§4.3（完整性 / 正确性 / 一致性 / 卫生 / 未改动边界；回放写形状不抄行数，变更目录无个人绝对路径、owner handle 或现网事故数字）
+- [x] 14. 归档演练：在仓库外的临时副本里归档，确认基线只替换三条 `control-plane-console` 与两条 `knowledge-write-gate` Requirement、原有场景逐字保留（有意改写的除外）、其余基线未变 【static】
+  - 证据：evidence.md §4.4（仓库外副本归档：`~ 3 modified` + `~ 2 modified`、`+0 ~5 -0`；只有两个 spec 文件变；场景数 2→4、1→2、10→14、1→2、2→3，无场景丢失；归档副本 `openspec validate --all --strict` 19 passed）
 
 ## 阶段 4：落地（维护者）
 
