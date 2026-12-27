@@ -42,7 +42,7 @@
 
 ## 阶段 4：落地（维护者）
 
-- [ ] 15. 合入 `main`，重启现役 `serve` 后核验启动日志与索引 / 台账状态 【real】
-  - 证据：由维护者补做
-- [ ] 16. 归档变更并更新基线 specs 【static】
-  - 证据：由维护者补做
+- [x] 15. 合入 `main`，重启现役 `serve` 后核验启动日志与索引 / 台账状态 【real】
+  - 证据：合并提交 `01993c1` 已推到 `origin/main`（`024630b..01993c1`）；合并后树上 `verify_repo.py --frontend` 5/5（guardrails 132 / hygiene 689 / openspec 20 / pytest 1882 passed in 393.01s / frontend built）。重启前 `doctor` PASS 7 / WARN 0 / FAIL 0（`knowledge_sink` PASS），`/health` 的 `lock` 为 null；重启后 `started_at 2026-12-27T14:03:36+08:00`，启动日志无 `knowledge_fts rebuild skipped`。重启前后只读 census（同一脚本、同一实库）：台账 981 → 971 行（fresh 937 → 902、archived 19 → 44、superseded 25 → 25），`knowledge_fts` 1005 → 1005，文件已不存在的台账行 10 → 0，文件 `status: retired` 仍记 fresh 的行 25 → 0（25 行全部落在 `(retired, archived)`）。
+- [x] 16. 归档变更并更新基线 specs 【static】
+  - 证据：在 `01993c1` 上执行 `openspec archive -y fix-knowledge-freshness-ledger`，归档为 `archive/2026-12-27-fix-knowledge-freshness-ledger`，`+0 ~5 -0`，只有 `control-plane-console` 与 `knowledge-write-gate` 两个基线 spec 变化。归档后用 `reconcile_archive.py` 以 `01993c1` 的基线为 before、归档目录内的 delta、工作区基线为 after 逐 Requirement 对账：`control-plane-console` 35 → 35 条 Requirement、顺序不变，3 条 MODIFIED 的正文与 delta 逐行一致，场景 2→4、1→2、10→14，被替换的旧行只有 6 行有意改写的措辞（终态词表、孤儿行判定、守卫放行条件）；`knowledge-write-gate` 21 → 21 条、顺序不变，2 条 MODIFIED 逐行一致，场景 1→2、2→3，旧行 0 丢失。与 §4.4 的归档演练结果一致。

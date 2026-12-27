@@ -99,9 +99,11 @@ Web 控制台 SHALL 将核心页面拆分为职责单一的展示组件，页面
 - **THEN** 该错题状态变为 `archived` 并写入审计事件，而 `red_silent` 错题 MUST 保持 `observing` 不被自动归档。
 
 ### Requirement: 知识保鲜台账同步 Wiki 归档状态并尊重人工/自动归档边界
-系统 SHALL 在 `sync_fts_index` 扫描挂载知识库时同步文档 frontmatter 中的 `status` 与 `last_verified` 到 `knowledge_card_metrics` 台账：
-- 当源文档 frontmatter 的 `status` 为 `archived` 或 `superseded` 时，系统 MUST 将对应台账记录的 `freshness_state` 同步为相同终态，使其自动退出「待复核」清单；
-- 当某篇文档在飞轮台账中已处于 `archived` 或 `superseded` 时，常规 FTS 同步 MUST 保持其归档状态不变，仅当源文档 frontmatter 出现严格更新的 `last_verified` 日期（且 `status` 非归档态）时才自动重新激活为 `fresh`。
+系统 SHALL 在 `sync_fts_index` 扫描挂载知识库时同步文档 frontmatter 中的 `status` 与 `last_verified` 到 `knowledge_card_metrics` 台账。文档状态到台账状态的映射 MUST 来自同一份共享常量（`adapters/knowledge_types.py` 的 `TERMINAL_STATUS_LEDGER`），同步的索引排除、台账同步与写入路径的初始状态 MUST 共用它：
+- 终态文档状态折叠为台账终态：`archived` 记为 `archived`，`superseded` 记为 `superseded`，`retired`、`deprecated` 与 `placeholder` 均记为 `archived`；台账状态词表不变（仍为 `fresh` / `needs_recheck` / `superseded` / `archived`），MUST NOT 为它们新增台账状态，既有以 `archived` / `superseded` 判定的消费点（过期判定、控制台分桶、核心卡、Dream、回执）MUST 继续按这两个台账终态工作；
+- `snapshot` 与 `process_data` MUST NOT 折叠为台账终态：它们不写入台账终态，台账中已有的行 MUST 保持同步前的状态；
+- 当源文档 frontmatter 的 `status` 属于上述终态文档状态时，系统 MUST 将对应台账记录的 `freshness_state` 同步为映射后的台账终态，使其自动退出「待复核」清单并计入已归档；
+- 当某篇文档在飞轮台账中已处于 `archived` 或 `superseded` 时，常规 FTS 同步 MUST 保持其归档状态不变，仅当源文档 frontmatter 出现严格更新的 `last_verified` 日期（且 `status` 映射出的台账终态为空，即不是终态文档状态）时才自动重新激活为 `fresh`。
 
 #### Scenario: Wiki 源文件标记 status archived 后同步退出待复核
 - **WHEN** 某篇过期笔记的 Markdown frontmatter 被更新为 `status: archived` 并触发 `sync_fts_index()`
@@ -112,6 +114,16 @@ Web 控制台 SHALL 将核心页面拆分为职责单一的展示组件，页面
 - **WHEN** 某篇笔记在飞轮台账被标为 `archived`，其源文件 `last_verified` 未变化时执行 `sync_fts_index()`
 - **THEN** 该笔记在台账中必须保持 `archived` 不被覆盖回 `fresh`
 - **AND** 当源文件 `last_verified` 更新为更晚日期后再次同步，该笔记必须重新激活为 `fresh` 并重算 `valid_until`
+
+#### Scenario: retired / deprecated / placeholder 页同步后折叠为 archived 并进入已归档
+- **WHEN** 某篇台账为 `fresh` 或无台账行的文档 frontmatter 为 `status: retired`（或 `deprecated`、`placeholder`）并触发 `sync_fts_index()`
+- **THEN** `knowledge_card_metrics` 中该文档的 `freshness_state` 必须为 `archived`，`is_expired` 为 `false`
+- **AND** 它 MUST NOT 进入 `GET /api/site/knowledge` 的待复核桶，而 MUST 出现在已归档桶中
+- **AND** 当源文档随后改为 `status: active` 且 `last_verified` 严格晚于台账记录时，再次同步后该行 MUST 变为 `fresh`
+
+#### Scenario: snapshot 与 process_data 不折叠为台账终态
+- **WHEN** 文档 frontmatter 为 `status: snapshot` 或 `status: process_data`，台账中该文档的行同步前为 `fresh`，执行 `sync_fts_index()`
+- **THEN** 该文档的台账 `freshness_state` 保持 `fresh` 不变，不被改写为 `archived` 或 `superseded`
 
 ### Requirement: 周五蒸馏 Tier 1 自动退场超期零助益知识笔记（仅改台账）
 `core/dream.py` 的周五蒸馏 Tier 1 SHALL 自动将超过 `valid_until` 满 `stale_card_grace_days`（默认 30 天）且 `helped_count == 0` 的知识卡片在飞轮台账 `knowledge_card_metrics` 中标记为 `archived` 并写入审计事件，同时绝不修改或删除知识库磁盘文件；只读预览 `preview_dream_consolidation` MUST 透出 `auto_archived_cards` 候选清单且零写入。
@@ -229,15 +241,20 @@ Web 控制台 SHALL 将核心页面拆分为职责单一的展示组件，页面
 - **THEN** 系统复用既有 `dissent_id` 而不新增重复行；若原分歧已关闭，则允许新建
 
 ### Requirement: 台账归档或替代的知识卡片退出全文检索召回
-系统 SHALL 确保在 `knowledge_card_metrics` 台账中处于 `archived` 或 `superseded` 状态的知识卡片立即退出全文检索与预检召回：
+系统 SHALL 确保在 `knowledge_card_metrics` 台账中处于 `archived` 或 `superseded` 状态的知识卡片，以及 frontmatter `status` 为终态文档状态（`archived` / `superseded` / `retired` / `deprecated` / `placeholder`，即 `TERMINAL_STATUS_LEDGER` 映射到台账终态的文档状态）的知识卡片，立即退出全文检索与预检召回：
 - `search_knowledge_fts` 与 `_search_knowledge_like` MUST 过滤掉 `knowledge_card_metrics.freshness_state IN ('archived', 'superseded')` 的文档，使周五蒸馏自动归档与控制台手动归档在下次全量重建索引前即刻生效；
-- `sync_fts_index` MUST 在构建 `knowledge_fts` 前读取既有台账状态，排除仍保持 `archived` / `superseded`（且源文档 `last_verified` 未严格晚于台账记录）的卡片；
+- `sync_fts_index` MUST 在构建 `knowledge_fts` 前读取既有台账状态，排除仍保持 `archived` / `superseded`（且源文档 `last_verified` 未严格晚于台账记录）的卡片，以及 frontmatter `status` 映射为台账终态的文档（无论知识根是否挂了 Wiki schema）；
 - 当卡片通过控制台 `restore` 或源文档 `last_verified` 严格更新恢复为 `fresh` 时，系统 MUST 恢复其全文检索召回。
 
 #### Scenario: 周五蒸馏或控制台归档后立即退出检索，恢复后立即可召回
 - **WHEN** 一篇活跃知识卡片被台账归档（手动 `archive` 或周五蒸馏 `auto_archive_stale_zero_help_cards`）
 - **THEN** 即使尚未执行 `sync_fts_index`，`search_knowledge_fts` 与 `preflight_activate` MUST 不再返回该卡片
 - **AND** 执行 `sync_fts_index` 后 `knowledge_fts` 中不再保留该卡片记录；若随后在台账 `restore` 或磁盘 `last_verified` 严格更新并重同步，该卡片 MUST 恢复可检索
+
+#### Scenario: frontmatter 为 retired / deprecated / placeholder 的文档不进入全文检索
+- **WHEN** 一篇 `status: retired`（或 `deprecated`、`placeholder`）的文档触发 `sync_fts_index()`
+- **THEN** `knowledge_fts` 中 MUST NOT 出现该文档，无论知识根是否挂了 Wiki schema
+- **AND** 当源文档改为 `status: active` 且 `last_verified` 严格晚于台账记录后再次同步，该文档恢复可检索
 
 ### Requirement: 同轮重试线索按归一化摘要去重且豁免良性编排工具
 `core/receipts.py` 的 `report_signal` SHALL 在计算 `dedupe_key` 时使用 `normalize_retro_summary(summary)` 消除动态尝试次数差异，使同一会话同一轮同一工具的连续重试告警折叠为单条 `retro_queue` 记录（客户端 Hook 每次仍正常返回提示）。`core/retro_advisory.py` 的 `BENIGN_TOOL_PATTERNS` SHALL 涵盖目标跟踪、子代理等待与工具检索类良性工具（`update_goal`、`wait_agent`、`listagents`、`toolsearch`）。
@@ -395,7 +412,15 @@ Web 控制台 SHALL 遵循统一的工作台交互规范（浅/深双主题一�
 - 系统 MUST 记录一条 WARNING 级日志，内容 MUST 同时包含知识根路径、保留的行数、候选文件数和放行办法（恢复根目录后再次同步，或打开 `knowledge_sink.allow_empty_root_rebuild`）；其中候选文件数 MUST 能让读者分清「根目录下没有候选文件」与「候选文件都在但全部为 0 字节」；
 - 跳过 MUST NOT 留下「已同步」的快照：根目录恢复后，下一次 `sync_fts_index` MUST 照常按磁盘内容重建。
 
-候选文件里只要有一个不是 0 字节，或表本来为空（首次运行）时，全量重建与增量同步的行为 MUST 与没有该防护时完全一致。
+知识根目录为空（没有候选文件，或候选文件全部为 0 字节）且放行开关 `knowledge_sink.allow_empty_root_rebuild` 关闭时，`knowledge_card_metrics` 台账 MUST 同样保持不变：即使 `knowledge_fts` 为空表（守卫因为没有可保留的行而放行），系统 MUST NOT 清理台账行，也 MUST NOT 记录上述 WARNING。
+
+只在全量重建真正执行、且知识根目录可用（候选文件里至少有一个不是 0 字节，或放行开关打开）时，系统 MUST 在全量重建分支清理孤儿台账行：
+
+- 孤儿行指 `knowledge_card_metrics` 中 `doc_path` 不在本次同步的候选文件集合里、且按知识根下的相对路径解析后确认文件不存在（`stat` 报 `FileNotFoundError`）的行；系统 MUST 删除这些行；
+- 文件仍然存在的台账行 MUST 保留，即使它不在候选面内（如根目录核心文件或 `raw-原始素材/` 下的文件）；无法确认不存在（权限错误等其它 `OSError`、解析报错或路径越出知识根目录）的行 MUST 保留；
+- 孤儿行清理 MUST 只发生在全量重建分支；进程内增量同步 MUST NOT 清理台账行，孤儿行在下一次全量重建时清理。
+
+候选文件里只要有一个不是 0 字节，或表本来为空（首次运行）时，全量重建与增量同步对 `knowledge_fts` 的行为 MUST 与没有该防护时完全一致。
 
 #### Scenario: 知识根工作树被删后重启保留索引并告警
 - **WHEN** 知识索引已有 N 篇文档，知识根目录被整个删除或被清空，随后进程重启并执行启动同步
@@ -418,6 +443,7 @@ Web 控制台 SHALL 遵循统一的工作台交互规范（浅/深双主题一�
 #### Scenario: 放行开关打开时照常重建为空
 - **WHEN** `knowledge_sink.allow_empty_root_rebuild` 为真，候选文件数为 0 且表内有 N 行
 - **THEN** 全量重建照常执行，`knowledge_fts` 变为 0 行，`sync_fts_index` 返回 0，且不记录上述 WARNING
+- **AND** 文件已不存在的台账行按孤儿规则被清理
 
 #### Scenario: 首次运行空表空目录
 - **WHEN** `knowledge_fts` 为空表，知识根目录没有任何候选文件
@@ -438,6 +464,26 @@ Web 控制台 SHALL 遵循统一的工作台交互规范（浅/深双主题一�
 #### Scenario: 进程内增量同步不受影响
 - **WHEN** 同一进程内已同步 N 篇，随后没有 schema 的知识库下文档被全部删除（Wiki schema 签名未变），再次执行 `sync_fts_index`
 - **THEN** 仍按增量同步移除对应行，行为与变更前一致，不记录上述 WARNING
+
+#### Scenario: 空根守卫触发时台账不被清理
+- **WHEN** 台账中有文件已不存在的孤儿行，知识根目录被整个删除或清空（或候选文件全部为 0 字节），新运行时执行全量同步命中守卫
+- **THEN** `knowledge_card_metrics` 的行数与逐行内容保持不变，孤儿行不被删除
+- **AND** 正向对照：根目录恢复后下一次全量同步真正执行，文件已不存在的孤儿行被删除
+
+#### Scenario: 空表遇到空根时重建照常但不清理台账
+- **WHEN** `knowledge_fts` 为空表、知识根目录没有任何带内容的候选文件、放行开关关闭，而台账中仍有行
+- **THEN** 全量重建照常执行并返回 0，不记录上述 WARNING
+- **AND** `knowledge_card_metrics` 的行数与逐行内容保持不变
+
+#### Scenario: 真实重建删除文件已不存在的孤儿行并保留文件仍在的行
+- **WHEN** 知识根目录可用（至少一个候选文件带内容），台账中既有文件已删除的孤儿行，也有文件仍存在但不在候选面内的行（如根目录核心文件或 `raw-原始素材/` 下的文件），执行全量同步
+- **THEN** 文件已不存在的孤儿行 MUST 从 `knowledge_card_metrics` 删除
+- **AND** 文件仍在的行 MUST 保留且逐行不变
+- **AND** 把已删除的文件写回后再次全量同步，该路径的台账行重新建立为 `fresh`
+
+#### Scenario: 进程内增量同步不清理孤儿台账行
+- **WHEN** 同一进程内已同步，随后删掉一篇带台账行的文档并再次执行 `sync_fts_index`
+- **THEN** 全文索引按增量同步移除该文档的行，该路径的台账行保持原样到下一次全量重建
 
 ### Requirement: 空根目录重建放行开关
 
