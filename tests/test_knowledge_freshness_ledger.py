@@ -4,10 +4,13 @@ The ledger ``knowledge_card_metrics`` speaks four states (``fresh``, ``needs_rec
 ``superseded``, ``archived``). One shared mapping, ``TERMINAL_STATUS_LEDGER``, folds the
 document statuses the search surface excludes into those terminal states (``retired``,
 ``deprecated`` and ``placeholder`` fold into ``archived``; ``snapshot`` and ``process_data``
-do not fold). A full rebuild that really runs under a usable root also deletes the ledger
-rows of files that are confirmed gone, while the empty-root guard and an empty table on an
-empty root leave the ledger untouched; the incremental sync never deletes ledger rows. A
-P04 batch rollback that deletes a new file drops the row the write had registered.
+do not fold). A full rebuild that really runs under a usable root also converges the ledger
+to the candidate surface (rows whose file is gone or sits outside the surface, such as
+root-level core files and ``raw-原始素材/`` pages, are dropped), while the empty-root guard
+and an empty table on an empty root leave the ledger untouched; the incremental sync never
+deletes ledger rows off the surface. A P04 batch rollback that deletes a new file drops the
+row the write had registered. (The ledger surface and the private-page rules are pinned in
+``test_knowledge_ledger_surface.py``.)
 """
 from __future__ import annotations
 
@@ -361,7 +364,7 @@ def test_a_deleted_file_loses_its_ledger_row_on_the_next_full_sync_and_rebuilds_
     assert _hits(again, "gone-token") == ["lessons/gone.md"]
 
 
-def test_orphan_cleanup_keeps_rows_of_files_outside_the_candidate_surface(tmp_path: Path):
+def test_full_rebuild_drops_rows_off_the_candidate_surface(tmp_path: Path):
     cfg = _config(tmp_path, schema=WIKI_SCHEMA)
     kb = tmp_path / "kb"
     _changed(kb / "notes" / "live.md", _entity_doc("Live Entity", "live-token"))
@@ -382,10 +385,9 @@ def test_orphan_cleanup_keeps_rows_of_files_outside_the_candidate_surface(tmp_pa
     rows = rt.db.get_knowledge_freshness_map()
     assert "notes/ghost.md" not in rows  # the file is gone
     assert rows["notes/live.md"]["freshness_state"] == "fresh"
-    # Files still on disk outside the candidate surface keep their rows untouched.
-    assert rows["README.md"]["freshness_state"] == "fresh"
-    assert rows["README.md"]["helped_count"] == 1 and rows["README.md"]["surface_count"] == 3
-    assert rows["raw-原始素材/raw.md"]["freshness_state"] == "fresh"
+    # The ledger surface is the candidate surface: files still on disk outside it lose their rows.
+    assert "README.md" not in rows
+    assert "raw-原始素材/raw.md" not in rows
 
 
 def test_an_incremental_sync_removes_the_index_row_but_keeps_the_ledger_row(tmp_path: Path):

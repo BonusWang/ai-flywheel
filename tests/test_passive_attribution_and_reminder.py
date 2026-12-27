@@ -178,6 +178,17 @@ def _card_metrics(rt: FlywheelRuntime, path: str) -> dict:
     return metrics[path]
 
 
+def _seed_index_row(rt: FlywheelRuntime, path: str) -> None:
+    """Put the card in ``knowledge_fts``: the attribution writers create a ledger row only for a
+    document the full-text index holds."""
+    with rt.db.connect() as conn:
+        conn.execute(
+            "INSERT INTO knowledge_fts (doc_path, title_index, description_index, body_index, tags_index, body) "
+            "VALUES (?, '', '', '', '', '')",
+            (path,),
+        )
+
+
 def _passive_audit_count(rt: FlywheelRuntime) -> int:
     return sum(
         1
@@ -242,6 +253,7 @@ def test_p05_passively_attributes_cited_cards_once(
 ) -> None:
     rt = make_runtime(runner_mode="api")
     _register_and_enqueue(rt)
+    _seed_index_row(rt, CARD)  # the cited card is an indexed document
     _save_preflight(rt, [CARD], "pf-passive")
     monkeypatch.setattr(OpenAICompatibleRunner, "_call_chat_completion", _FakeModel(SESSION_KEY))
 
@@ -279,6 +291,7 @@ def test_p05_does_not_double_count_explicit_outcome_paths(
 ) -> None:
     rt = make_runtime(runner_mode="api")
     _register_and_enqueue(rt)
+    _seed_index_row(rt, CARD)  # the cited card is an indexed document
     receipt_id = _save_preflight(rt, [CARD], "pf-explicit")
     rt.receipts.record_outcome(
         RecordOutcomeRequest(
