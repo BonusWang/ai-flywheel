@@ -26,14 +26,14 @@
   - 证据：evidence.md §3.2
 - [x] 9. 反证：在未改动的实现（`git archive` 导出的基线后端）上跑新用例与改写用例，记录失败数；实现后全部通过 【test】
   - 证据：evidence.md §3.3
-- [ ] 10. 相关套件与全量门禁 `python scripts/verify_repo.py --frontend` 全绿，记录修复前后用例数 【test】
+- [x] 10. 相关套件与全量门禁 `python scripts/verify_repo.py --frontend` 全绿，记录修复前后用例数 【test】
   - 证据：evidence.md §3.4
 
 ## 阶段 3：验证
 
 - [x] 11. 修复后重跑隔离回放：副本完整重建（台账行数、逐行差异、FTS、核心卡）、归因对副本的离面路径与私密页调用后台账行数不变且对在 FTS 的无日期候选页调用后建行、以及全部合成场景 【real】
   - 证据：evidence.md §4.1
-- [ ] 12. 提交后树上的 `python scripts/verify_repo.py --frontend` 5/5 与 `openspec validate --all --strict` 通过，记录 pytest 与 openspec 数量 【test】
+- [x] 12. 提交后树上的 `python scripts/verify_repo.py --frontend` 5/5 与 `openspec validate --all --strict` 通过，记录 pytest 与 openspec 数量 【test】
   - 证据：evidence.md §4.5
 - [x] 13. Verify：逐条需求对到代码与测试、检查证据等级不虚标、公开仓卫生（无个人路径、无现网事故数字、无 owner handle / PR 链接） 【static】
   - 证据：evidence.md §4.2、§4.3

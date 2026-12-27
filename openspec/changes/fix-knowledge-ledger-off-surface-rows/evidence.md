@@ -191,4 +191,17 @@ Change 'fix-knowledge-ledger-off-surface-rows' archived as '2026-12-27-fix-knowl
 
 ### 4.5 最终树上的门禁（test）
 
-（待最终门禁运行后补入）
+在提交 `b0dd51b` 的干净工作树上运行 `python scripts/verify_repo.py --frontend`（`PYTHONPATH=<worktree>/backend;<worktree>/tests`，`PYTHONDONTWRITEBYTECODE=1`；运行前核对 `ai_flywheel.__file__` 指到 worktree，`frontend/node_modules` 由 `npm ci` 安装、不入库）：
+
+```
+[PASS] guardrails: 132 positive control(s) / root guard(s) held
+[PASS] hygiene: 697 file(s) clean
+[PASS] openspec: - Validating... (scanned: 20 | hits: 0)
+[PASS] pytest: 1896 passed in 350.48s (0:05:50)
+[PASS] frontend: the frontend built (scanned: 1661 | hits: 0)
+OK: 5 check(s) passed.
+```
+
+- `openspec validate --all --strict`：`Totals: 20 passed, 0 failed (20 items)`（基线 19 + 本变更 1）。
+- 用例数：基线 1882 → 1896（+14 个新用例；改写的 1 个用例原地改名，适配的 7 个既有用例只加预置步骤，不增数量）。
+- 记录本节的文档提交（只改 `evidence.md` 与 `tasks.md` 两个文件）之后在同一最终树上重跑门禁，结果一致。
