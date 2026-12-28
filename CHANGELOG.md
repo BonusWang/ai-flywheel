@@ -5,6 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-28
+
+### Changed
+- **Skill usage monitoring removed** (`core/receipts.py`, `core/dream.py`, `core/core_card.py`, `routes/governance.py`, `storage/db/asset_repo.py`, `frontend/src/components/rules/KnowledgeFreshnessTab.tsx`, `pages/GovernancePage.tsx`): the "资产保鲜" tab on `/rules` is renamed "知识保鲜" and keeps only the knowledge-note freshness panel; its count and alert dot track recheck-due notes only. The "Skill 使用效果" column, idle / consecutive-failure flags, the Friday distill's "Skill 提醒" and the "活跃 Skill" section of the core index card are gone. `GET /api/site/skills` is retired (404; `GET /api/site/skills/{name}/preview` stays), `growth-metrics` and its snapshots no longer emit `stale_skill_count`, and `record_outcome` keeps `used_skills` in the receipt but no longer updates `skill_assets` counters or health. `skill_assets` keeps registration, versioning and retirement; existing counters and the `flywheel_metrics_snapshots.stale_skill_count` column are frozen in place. The `governance.stale_skill_days` key is removed and ignored if still present in `flywheel.yaml`.
+- **Rules page copy shortened** (`frontend/src/pages/GovernancePage.tsx`, `components/rules/PolicyPreviewPane.tsx`, `components/rules/PolicyYamlTab.tsx`, `profile/policies/anti_laziness.yaml`): the visible helper text on the rules and policy pages is cut (655 → 346 characters in the frontend strings, 1057 → 689 on the default rules page including the default `anti_laziness` policy) with the same labels, fields, toasts, trigger keywords and routing. The preview toggle keeps "预览" in its accessible name ("收起预览" / "显示预览"), and the knowledge-freshness alert dot is titled "待复核笔记".
+
+### Fixed
+- **Freshness ledger converges to the candidate surface** (`adapters/knowledge_index.py`, `adapters/knowledge_write.py`, `storage/db/knowledge_repo.py`): a full rebuild under a usable root now drops ledger rows whose path is not in the candidate set (root-level core files, excluded path segments, deleted files) and rows of candidate pages marked private; the empty-root and all-zero-byte guards still leave the ledger untouched. Incremental sync and the write path delete the ledger row of a page that turns private. The three attribution writers (`record_knowledge_surfaces`, `record_knowledge_usage`, `refresh_knowledge_freshness`) only insert a row for a document that is currently in `knowledge_fts`; existing rows keep updating as before.
+
 ## [1.2.0] - 2026-12-27
 
 ### Added
