@@ -34,7 +34,7 @@
     {
       "id": "tab.assets",
       "file": "frontend/src/pages/GovernancePage.tsx",
-      "text": "资产保鲜",
+      "text": "知识保鲜",
       "chars": 4
     },
     {
@@ -46,8 +46,8 @@
     {
       "id": "badge.assets",
       "file": "frontend/src/pages/GovernancePage.tsx",
-      "text": "待检修/复核",
-      "chars": 6
+      "text": "待复核笔记",
+      "chars": 5
     },
     {
       "id": "policy.anti_laziness",

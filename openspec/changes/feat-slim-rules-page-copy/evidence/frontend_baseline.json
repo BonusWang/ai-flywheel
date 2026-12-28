@@ -10,7 +10,7 @@
     {
       "id": "GovernancePage.subtitle",
       "file": "frontend/src/pages/GovernancePage.tsx",
-      "text": "管理避坑规则、执行规矩、待拍板异常与资产保鲜，保持规则少而精、始终有效。",
+      "text": "管理避坑规则、执行规矩、待拍板异常与知识保鲜，保持规则少而精、始终有效。",
       "chars": 36
     },
     {
@@ -34,7 +34,7 @@
     {
       "id": "tab.assets",
       "file": "frontend/src/pages/GovernancePage.tsx",
-      "text": "资产保鲜",
+      "text": "知识保鲜",
       "chars": 4
     },
     {
@@ -46,8 +46,8 @@
     {
       "id": "badge.assets",
       "file": "frontend/src/pages/GovernancePage.tsx",
-      "text": "存在待检修 Skill 或待复核笔记",
-      "chars": 18
+      "text": "存在待复核知识笔记",
+      "chars": 9
     },
     {
       "id": "policy.anti_laziness",

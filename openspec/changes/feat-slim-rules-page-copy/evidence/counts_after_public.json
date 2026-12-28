@@ -24,7 +24,7 @@
   "frontend": {
     "path": "openspec\\changes\\feat-slim-rules-page-copy\\evidence\\frontend_after.json",
     "count": 68,
-    "total": 330,
+    "total": 329,
     "items": [
       {
         "id": "GovernancePage.title",
@@ -59,7 +59,7 @@
       {
         "id": "tab.assets",
         "file": "frontend/src/pages/GovernancePage.tsx",
-        "text": "资产保鲜",
+        "text": "知识保鲜",
         "chars": 4
       },
       {
@@ -71,8 +71,8 @@
       {
         "id": "badge.assets",
         "file": "frontend/src/pages/GovernancePage.tsx",
-        "text": "待检修/复核",
-        "chars": 6
+        "text": "待复核笔记",
+        "chars": 5
       },
       {
         "id": "policy.anti_laziness",
@@ -436,5 +436,5 @@
       }
     ]
   },
-  "combined_total": 673
+  "combined_total": 672
 }
