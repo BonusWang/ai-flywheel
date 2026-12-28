@@ -248,13 +248,14 @@ def test_flywheel_yaml_example_covers_all_config_keys_and_drops_dead_keys() -> N
     FlywheelConfig.model_validate(example_raw)
     assert "agents_dirs" not in example_raw["capabilities"]
     assert "weekly_exception_cron" not in example_raw["workflow"]
+    assert "stale_skill_days" not in example_raw["governance"]
     assert _leaf_paths(example_raw) == _leaf_paths(FlywheelConfig().model_dump())
 
 
-# ---------------------------------------------------------------- 5. growth metrics superseded & stale_skill_days
+# ---------------------------------------------------------------- 5. growth metrics superseded & retired Skill counters
 
 
-def test_compute_live_growth_metrics_excludes_superseded_and_accepts_stale_skill_days(
+def test_compute_live_growth_metrics_excludes_superseded_and_drops_stale_skill_count(
     make_runtime,
 ) -> None:
     now = datetime(2026, 12, 15, 12, 0, 0, tzinfo=timezone.utc)
@@ -292,7 +293,8 @@ def test_compute_live_growth_metrics_excludes_superseded_and_accepts_stale_skill
         freshness_state="superseded",
     )
 
-    # A 15-day-old unused flywheel Skill: stale at 10 days, not stale at 21 days.
+    # A 15-day-old unused flywheel Skill counted as stale before; now the live ledger
+    # has no Skill counter at all.
     rt.db.upsert_skill_asset(
         skill_name="fw-15d",
         source_dir="skills/fw-15d",
@@ -305,13 +307,9 @@ def test_compute_live_growth_metrics_excludes_superseded_and_accepts_stale_skill
             ((now - timedelta(days=15)).isoformat(), "fw-15d"),
         )
 
-    metrics_default = rt.db.compute_live_growth_metrics(today_ymd="2026-12-15")
-    assert metrics_default["expired_card_count"] == 2
-    assert metrics_default["stale_skill_count"] == 0
-
-    metrics_short = rt.db.compute_live_growth_metrics(today_ymd="2026-12-15", stale_skill_days=10)
-    assert metrics_short["expired_card_count"] == 2
-    assert metrics_short["stale_skill_count"] == 1
+    metrics = rt.db.compute_live_growth_metrics(today_ymd="2026-12-15")
+    assert metrics["expired_card_count"] == 2
+    assert "stale_skill_count" not in metrics
 
 
 # ---------------------------------------------------------------- 6. clock consistency

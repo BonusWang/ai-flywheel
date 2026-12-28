@@ -1,4 +1,4 @@
-"""Governance domain service: observation lifecycle, retro promotion, knowledge freshness, and skills ledger.
+"""Governance domain service: observation lifecycle, retro promotion and knowledge freshness.
 
 Encapsulates the domain orchestration behind the governance portal routes so HTTP
 handlers remain thin transport adapters and every governance operation is directly
@@ -47,7 +47,7 @@ _FRESHNESS_TIERS = frozenset({"volatile", "evolving", "evergreen"})
 
 
 class GovernanceService:
-    """Cohesive domain engine for mistake observations, retro clues, knowledge freshness, and skills."""
+    """Cohesive domain engine for mistake observations, retro clues and knowledge freshness."""
 
     def __init__(
         self,
@@ -472,57 +472,4 @@ class GovernanceService:
         return {
             "card": card,
             "expired_total": expired_total,
-        }
-
-    # ---------------- Skills Ledger ----------------
-
-    def list_merged_skills(self) -> dict[str, Any]:
-        db_skills = self.db.list_skill_assets()
-        probed = self.activation.probe_local_skills()
-        probed_by_name = {str(p.get("name") or ""): p for p in probed if p.get("name")}
-        merged_by_name: dict[str, dict[str, Any]] = {}
-
-        for row in db_skills:
-            name = str(row.get("skill_name") or "")
-            if not name:
-                continue
-            pinfo = probed_by_name.get(name) or {}
-            merged_by_name[name] = {
-                **row,
-                "description": str(row.get("description") or pinfo.get("description") or "").strip(),
-                "path": str(row.get("path") or pinfo.get("path") or ""),
-                "probed": name in probed_by_name,
-            }
-
-        for name, pinfo in probed_by_name.items():
-            if name in merged_by_name:
-                continue
-            merged_by_name[name] = {
-                "skill_name": name,
-                "path": str(pinfo.get("path") or ""),
-                "description": str(pinfo.get("description") or "").strip(),
-                "origin": "local_probed",
-                "invoke_count": 0,
-                "verified_pass_count": 0,
-                "fail_count": 0,
-                "health_state": "untested",
-                "version": 1,
-                "last_used_at": None,
-                "created_at": "",
-                "updated_at": "",
-                "probed": True,
-            }
-
-        merged = sorted(
-            merged_by_name.values(),
-            key=lambda s: (
-                0 if (int(s.get("fail_count") or 0) >= 3 or s.get("health_state") == "failing") else 1,
-                -int(s.get("invoke_count") or 0),
-                str(s.get("skill_name") or "").lower(),
-            ),
-        )
-        return {
-            "skills": merged,
-            "probed_count": len(probed),
-            "tracked_count": len(db_skills),
         }

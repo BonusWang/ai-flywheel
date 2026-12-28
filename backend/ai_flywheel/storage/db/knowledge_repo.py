@@ -216,6 +216,19 @@ def list_legacy_unscoped_documents(conn: sqlite3.Connection) -> list[dict[str, A
     return documents
 
 
+#: ``flywheel_metrics_snapshots`` columns that only Skill usage monitoring read. The DDL keeps
+#: ``stale_skill_count`` (NOT NULL DEFAULT 0, no migration), so a stored row still has it while
+#: nothing is computed to fill it; every reader of a snapshot row drops it here.
+_RETIRED_SNAPSHOT_COLUMNS = frozenset({"stale_skill_count"})
+
+
+def _metrics_snapshot_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    """One stored metrics snapshot as a dict, without the retired Skill usage column."""
+    if row is None:
+        return None
+    return {key: row[key] for key in row.keys() if key not in _RETIRED_SNAPSHOT_COLUMNS}
+
+
 class KnowledgeRepoMixin:
     """Full-text search, knowledge-card metrics & freshness, and the growth ledger."""
 
@@ -1189,7 +1202,7 @@ class KnowledgeRepoMixin:
                     int(snapshot.get("dormant_rule_count", 0)),
                     int(snapshot.get("open_dissent_count", 0)),
                     int(snapshot.get("expired_card_count", 0)),
-                    int(snapshot.get("stale_skill_count", 0)),
+                    0,  # stale_skill_count: frozen at 0, Skill usage monitoring is retired
                     1 if snapshot.get("sample_sufficient") else 0,
                     now,
                     now,
@@ -1199,14 +1212,14 @@ class KnowledgeRepoMixin:
                 "SELECT * FROM flywheel_metrics_snapshots WHERE period_key = ?",
                 (period_key,),
             ).fetchone()
-            return dict(row) if row else {}
+            return _metrics_snapshot_row(row) or {}
 
     def get_latest_metrics_snapshot(self) -> dict[str, Any] | None:
         with self.connect() as conn:
             row = conn.execute(
                 "SELECT * FROM flywheel_metrics_snapshots ORDER BY period_key DESC LIMIT 1"
             ).fetchone()
-            return dict(row) if row else None
+            return _metrics_snapshot_row(row)
 
     def list_metrics_snapshots(self, limit: int = 12) -> list[dict[str, Any]]:
         with self.connect() as conn:
@@ -1214,13 +1227,10 @@ class KnowledgeRepoMixin:
                 "SELECT * FROM flywheel_metrics_snapshots ORDER BY period_key DESC LIMIT ?",
                 (limit,),
             ).fetchall()
-            return [dict(r) for r in rows]
+            return [_metrics_snapshot_row(r) or {} for r in rows]
 
-    def compute_live_growth_metrics(
-        self, today_ymd: str | None = None, *, stale_skill_days: int = 21
-    ) -> dict[str, Any]:
+    def compute_live_growth_metrics(self, today_ymd: str | None = None) -> dict[str, Any]:
         today = today_ymd or shanghai_today_ymd()
-        stale_cutoff = (self.now_datetime() - timedelta(days=stale_skill_days)).isoformat()
         with self.connect() as conn:
             obs_rows = conn.execute(
                 "SELECT severity_grade, occurrence_count, caught_by, status FROM mistake_observations WHERE status != 'archived'"
@@ -1257,17 +1267,6 @@ class KnowledgeRepoMixin:
                     (today,),
                 ).fetchone()["c"]
             )
-            stale_skill_count = int(
-                conn.execute(
-                    """
-                    SELECT COUNT(1) AS c FROM skill_assets
-                    WHERE (origin LIKE 'flywheel%' AND invoke_count = 0 AND created_at < ?)
-                       OR health_state = 'stale'
-                       OR fail_count >= 3
-                    """,
-                    (stale_cutoff,),
-                ).fetchone()["c"]
-            )
             observing_pool_count = sum(1 for r in obs_rows if r["status"] == "observing")
 
         return {
@@ -1282,7 +1281,6 @@ class KnowledgeRepoMixin:
             "dormant_rule_count": dormant_rule_count,
             "open_dissent_count": open_dissent_count,
             "expired_card_count": expired_card_count,
-            "stale_skill_count": stale_skill_count,
             "sample_sufficient": total_obs >= 5,
         }
 

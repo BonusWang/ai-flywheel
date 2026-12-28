@@ -12,7 +12,6 @@ import type {
   RetroItem,
   RuleAuditReport,
   RuleRecord,
-  SkillAssetRecord,
 } from '../../types'
 
 export type GovernanceTabKey = 'rules' | 'guidelines' | 'action' | 'assets'
@@ -61,7 +60,6 @@ export function useGovernanceData({
   const [dissents, setDissents] = useState<DissentRecord[]>([])
   const [retros, setRetros] = useState<RetroItem[]>([])
 
-  const [skills, setSkills] = useState<SkillAssetRecord[]>([])
   const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDocSummary[]>([])
 
   const [policies, setPolicies] = useState<PolicySet | null>(null)
@@ -192,12 +190,10 @@ export function useGovernanceData({
         setDissents(dRes.dissents || [])
         setRetros(qRes.items)
       } else if (tabKey === 'assets') {
-        const [sRes, kRes] = await Promise.all([
-          api.listSkills().catch(() => ({ skills: [], probed_count: 0 })),
-          api.listKnowledge().catch(() => ({ sink_type: '', root: '', documents: [] })),
-        ])
+        const kRes = await api
+          .listKnowledge()
+          .catch(() => ({ sink_type: '', root: '', documents: [] }))
         if (seq !== seqRef.current.assets) return
-        setSkills(sRes.skills)
         setKnowledgeDocs(kRes.documents)
       }
       loadedEpochRef.current[tabKey] = targetEpoch
@@ -296,7 +292,6 @@ export function useGovernanceData({
     observations,
     dissents,
     retros,
-    skills,
     knowledgeDocs,
     policies,
     policiesError,

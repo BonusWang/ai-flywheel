@@ -80,7 +80,6 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/api/site/knowledge"),
     ("GET", "/api/site/knowledge/doc"),
     ("POST", "/api/site/knowledge/freshness"),
-    ("GET", "/api/site/skills"),
     ("GET", "/api/site/skills/{skill_name}/preview"),
     ("GET", "/api/site/sessions"),
     ("POST", "/api/site/sessions"),
@@ -216,7 +215,8 @@ def test_every_application_route_survives_the_split(make_runtime):
     app = create_app(runtime=make_runtime(skills_dir=None, skip_fts_sync=True), process_role="cli")
     registered = _registered_routes(app)
     assert registered == set(EXPECTED_ROUTES)
-    assert len(EXPECTED_ROUTES) == 72
+    # 71 after `GET /api/site/skills` was retired with Skill usage monitoring.
+    assert len(EXPECTED_ROUTES) == 71
 
 
 def test_mcp_stays_mounted_and_the_spa_catch_all_stays_last(make_runtime):

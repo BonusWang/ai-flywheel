@@ -100,7 +100,6 @@ export interface GrowthMetricsLive {
   dormant_rule_count: number
   open_dissent_count: number
   expired_card_count: number
-  stale_skill_count: number
   sample_sufficient: boolean
 }
 
@@ -548,33 +547,6 @@ export interface KnowledgeFreshnessUpdateResponse {
   expired_total: number
 }
 
-/** Where a Skill row came from: a manual registration, a live probe, flywheel writes, or real outcomes. */
-export type SkillOrigin = 'manual' | 'local_probed' | 'flywheel' | 'flywheel_created' | 'flywheel_updated' | 'observed'
-
-/**
- * The Skill ledger's derived states, plus `untested` for a locally probed Skill
- * that has no ledger row yet (the merged console view only).
- */
-export type SkillHealthState = 'active' | 'failing' | 'stale' | 'external' | 'retired' | 'untested'
-
-export interface SkillAssetRecord {
-  skill_name: string
-  source_dir: string
-  description: string
-  origin: SkillOrigin
-  sha256: string
-  version: number
-  invoke_count: number
-  verified_pass_count: number
-  fail_count: number
-  last_used_at?: string | null
-  health_state: SkillHealthState
-  /** Present on a live probed Skill (merged view): where its SKILL.md lives. */
-  path?: string
-  created_at: string
-  updated_at: string
-}
-
 export interface OutcomeCheckItem {
   knowledge_paths?: string[]
   evidence?: string[]
@@ -676,11 +648,6 @@ export interface DreamResult {
     status: string
     suggested_mechanism: string
     reason: string
-  }>
-  skill_alerts: Array<{
-    skill_name: string
-    reason: string
-    kind: string
   }>
   open_dissents_count: number
   proposals: string[]

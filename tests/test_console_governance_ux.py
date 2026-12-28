@@ -1,4 +1,4 @@
-"""Tests for console governance UX, bulk actions, skills/freshness alignment, and dream auto-archive."""
+"""Tests for console governance UX, bulk actions, knowledge freshness and dream auto-archive."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -49,7 +49,7 @@ def _make_runtime(tmp_path: Path) -> FlywheelRuntime:
     return FlywheelRuntime(cfg)
 
 
-def test_skills_api_merges_locally_probed_skills(tmp_path: Path) -> None:
+def test_skills_list_endpoint_retired_while_local_probe_still_works(tmp_path: Path) -> None:
     rt = _make_runtime(tmp_path)
     # Add a third skill after runtime init (not yet in skill_assets table)
     gamma_dir = tmp_path / "local-skills" / "gamma-skill"
@@ -62,14 +62,14 @@ def test_skills_api_merges_locally_probed_skills(tmp_path: Path) -> None:
     client = TestClient(app)
 
     res = client.get("/api/site/skills")
-    assert res.status_code == 200
-    body = res.json()
-    assert body["probed_count"] == 3
-    names = [s["skill_name"] for s in body["skills"]]
-    assert names == ["alpha-skill", "beta-skill", "gamma-skill"]
-    gamma = next(s for s in body["skills"] if s["skill_name"] == "gamma-skill")
-    assert gamma["origin"] == "local_probed"
-    assert gamma["description"] == "Gamma live probed skill"
+    assert res.status_code == 404
+
+    # Local probing and the Skill body preview belong to the Skill itself and still work.
+    probed = {s["name"] for s in rt.activation.probe_local_skills()}
+    assert probed == {"alpha-skill", "beta-skill", "gamma-skill"}
+    preview = client.get("/api/site/skills/gamma-skill/preview")
+    assert preview.status_code == 200
+    assert preview.json()["exists"] is True
 
 
 def test_knowledge_api_includes_expired_cards_beyond_limit(tmp_path: Path) -> None:

@@ -7,22 +7,34 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from ai_flywheel.app import create_app
-from ai_flywheel.models import CreateRuleRequest, RuleStatus
+from ai_flywheel.models import (
+    CreateRuleRequest,
+    OutcomeStatus,
+    RecordOutcomeRequest,
+    RuleStatus,
+)
 
 
-def test_site_skills_and_knowledge_freshness_enrichment(tmp_path: Path, make_runtime):
+def test_site_skills_endpoint_retired_and_knowledge_freshness_enrichment(tmp_path: Path, make_runtime):
     rt = make_runtime(copy_profile=False, skills_dir=False, runner_mode="dry_run", skip_fts_sync=True)
 
-    # Seed one skill asset and record usage (1 pass + 3 fails -> failing health_state)
+    # Seed one registered skill asset; receipts keep `used_skills` but never touch the ledger.
     rt.db.upsert_skill_asset(
         skill_name="demo-audit-skill",
         source_dir=str(tmp_path / "skills"),
         description="Demo skill for audit ledger",
         origin="flywheel_created",
     )
-    rt.db.record_skill_usage(["demo-audit-skill"], passed=True)
-    for _ in range(3):
-        rt.db.record_skill_usage(["demo-audit-skill"], passed=False)
+    outcome = rt.receipts.record_outcome(
+        RecordOutcomeRequest(
+            session_key="codex:used-skills",
+            client="codex",
+            status=OutcomeStatus.SUCCESS,
+            summary="使用了已登记与未登记 Skill",
+            used_skills=["demo-audit-skill", "unregistered-skill"],
+        )
+    )
+    assert outcome.used_skills == ["demo-audit-skill", "unregistered-skill"]
 
     # Write one knowledge doc and mark it expired in knowledge_card_metrics
     doc_path = "lessons/expired-demo-card.md"
@@ -42,16 +54,21 @@ def test_site_skills_and_knowledge_freshness_enrichment(tmp_path: Path, make_run
 
     app = create_app(runtime=rt, process_role="cli")
     with TestClient(app) as client:
+        # Skill usage monitoring is retired: the list endpoint is gone.
         sk_res = client.get("/api/site/skills")
-        assert sk_res.status_code == 200
-        sk_data = sk_res.json()
-        assert sk_data["probed_count"] == 0
-        matched = [s for s in sk_data["skills"] if s["skill_name"] == "demo-audit-skill"]
-        assert len(matched) == 1
-        assert matched[0]["invoke_count"] == 4
-        assert matched[0]["verified_pass_count"] == 1
-        assert matched[0]["fail_count"] == 3
-        assert matched[0]["health_state"] == "failing"
+        assert sk_res.status_code == 404
+
+        rows = {s["skill_name"]: s for s in rt.db.list_skill_assets()}
+        assert rows["demo-audit-skill"]["invoke_count"] == 0
+        assert rows["demo-audit-skill"]["verified_pass_count"] == 0
+        assert rows["demo-audit-skill"]["fail_count"] == 0
+        assert rows["demo-audit-skill"]["last_used_at"] is None
+        assert rows["demo-audit-skill"]["health_state"] == "active"
+        assert "unregistered-skill" not in rows
+
+        gm_res = client.get("/api/site/growth-metrics")
+        assert gm_res.status_code == 200
+        assert "stale_skill_count" not in gm_res.json()["live"]
 
         kb_res = client.get("/api/site/knowledge")
         assert kb_res.status_code == 200

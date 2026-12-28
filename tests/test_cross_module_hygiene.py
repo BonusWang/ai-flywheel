@@ -2,12 +2,13 @@
 
 Covers the pieces that must agree across layers:
 
-- Skill health states (`active` / `failing` / `stale` / `external`) in config, the
-  ledger, the weekly dream and the core card;
+- governance config thresholds, and the retirement of the Skill usage monitor
+  (`stale_skill_days` removed, legacy `skill_assets` rows frozen);
+- the core card: no Skill usage ledger section, knowledge-card filtering and cap;
 - knowledge path normalization (relative POSIX `.md` keys) at the receipt and
   repository boundaries;
-- the live growth ledger's `stale_skill_count`;
-- the weekly dream's 14-day observation sweep, Skill-state write-back and the
+- the live growth ledger without `stale_skill_count`;
+- the weekly dream's 14-day observation sweep, untouched `skill_assets` and the
   retired-rule dissent closure;
 - the read-only rule audit's `missing_fields` / `incomplete_active_count`.
 """
@@ -16,7 +17,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from ai_flywheel.config import FlywheelConfig
+import pytest
+
+from ai_flywheel.config import FlywheelConfig, GovernanceConfig
 from ai_flywheel.core.core_card import render_core_card
 from ai_flywheel.core.dream import (
     audit_rules_report,
@@ -67,54 +70,51 @@ def _age_skill(rt: FlywheelRuntime, name: str, *, days: int, now: datetime) -> N
 # ---------------------------------------------------------------- A1: config defaults
 
 
-def test_governance_stale_thresholds_default_to_14_and_21(tmp_path: Path) -> None:
+def test_governance_stale_observation_days_default_and_no_skill_monitor_key(tmp_path: Path) -> None:
     cfg = FlywheelConfig(base_dir=tmp_path)
     assert cfg.governance.stale_observation_days == 14
-    assert cfg.governance.stale_skill_days == 21
+    assert "stale_skill_days" not in GovernanceConfig.model_fields
+    # A legacy flywheel.yaml still carrying the retired key loads cleanly (unknown keys ignored).
+    legacy = FlywheelConfig.model_validate(
+        {"base_dir": str(tmp_path), "governance": {"stale_skill_days": 21}}
+    )
+    assert legacy.governance.stale_observation_days == 14
 
 
 # ---------------------------------------------------------------- A2: core card signal
 
 
-def test_core_card_skills_only_invoked_with_a_local_source_sorted_and_capped(
-    tmp_path: Path,
-) -> None:
+def test_core_card_has_no_skill_usage_ledger_section(tmp_path: Path) -> None:
     rt = _runtime(tmp_path)
-    for name in ("alpha-skill", "beta-skill", "idle-skill", "fail-skill"):
-        rt.db.upsert_skill_asset(
-            skill_name=name, source_dir=f"skills/{name}", description=f"{name} desc", origin="manual"
-        )
     rt.db.upsert_skill_asset(
-        skill_name="delta-skill", source_dir="skills/delta-skill", description="飞轮创建", origin="flywheel_created"
+        skill_name="alpha-skill", source_dir="skills/alpha-skill", description="alpha desc", origin="manual"
     )
-    rt.db.record_skill_usage(["alpha-skill"], status="success")
-    rt.db.record_skill_usage(["alpha-skill"], status="success")
-    for _ in range(3):
-        rt.db.record_skill_usage(["beta-skill"], status="success")
-    for _ in range(3):
-        rt.db.record_skill_usage(["fail-skill"], status="failed")
-    # Observed only: no local source directory -> `external`, not part of the card.
-    rt.db.record_skill_usage(["observed-skill"], status="success")
+    rt.db.upsert_skill_asset(
+        skill_name="fail-skill",
+        source_dir="skills/fail-skill",
+        description="fail desc",
+        origin="flywheel_created",
+    )
+    # Legacy frozen usage counters and health state must never resurface on the card.
+    with rt.db.connect() as conn:
+        conn.execute(
+            "UPDATE skill_assets SET invoke_count = 7, verified_pass_count = 4, fail_count = 3, "
+            "health_state = 'failing' WHERE skill_name = 'fail-skill'"
+        )
 
     card = render_core_card(rt.db)
-    skill_section = card.split("## 3. 活跃 Skill 与实效账本", 1)[1].split("## 4.", 1)[0]
-
-    assert "`beta-skill`" in skill_section
-    assert "`alpha-skill`" in skill_section
-    assert "`fail-skill`" in skill_section
-    assert "需检修" in skill_section
-    for absent in ("`idle-skill`", "`delta-skill`", "`observed-skill`"):
-        assert absent not in skill_section
-    # -invoke_count ordering: beta (3) before alpha (2).
-    assert skill_section.index("`beta-skill`") < skill_section.index("`alpha-skill`")
-
-    # A ledger with no invoked local Skill says so instead of listing inventory.
-    empty = _runtime(tmp_path / "empty")
-    empty.db.upsert_skill_asset(
-        skill_name="never-used", source_dir="skills/never-used", description="", origin="manual"
-    )
-    empty_card = render_core_card(empty.db)
-    assert "- 暂无已实测调用的 Skill。" in empty_card
+    assert "活跃 Skill 与实效账本" not in card
+    assert "成功回执" not in card
+    assert "需检修" not in card
+    assert "调用 7" not in card
+    # The registration count stays in the header; sections renumber 1..3.
+    assert "已登记 Skill：2 个" in card
+    headings = [line for line in card.splitlines() if line.startswith("## ")]
+    assert headings == [
+        "## 1. 生效避坑规则（按验证级别与命中排序）",
+        "## 2. 错题观察池（事不过三聚类 / 高危直通）",
+        "## 3. 关键经验卡与时效提醒",
+    ]
 
 
 def test_core_card_knowledge_section_drops_archived_absolute_and_non_markdown(
@@ -144,7 +144,7 @@ def test_core_card_knowledge_section_drops_archived_absolute_and_non_markdown(
     rt.db.get_knowledge_card_metrics = lambda limit=60: [dict(row) for row in rows]  # type: ignore[method-assign]
 
     card = render_core_card(rt.db)
-    knowledge_section = card.split("## 4. 关键经验卡与时效提醒", 1)[1]
+    knowledge_section = card.split("## 3. 关键经验卡与时效提醒", 1)[1]
     assert "lessons/good.md" in knowledge_section
     assert knowledge_section.count("`lessons/good.md`") == 1
     for absent in (
@@ -165,7 +165,7 @@ def test_core_card_knowledge_section_caps_at_18(tmp_path: Path) -> None:
     ]
     rt.db.get_knowledge_card_metrics = lambda limit=60: [dict(row) for row in rows]  # type: ignore[method-assign]
     card = render_core_card(rt.db)
-    knowledge_section = card.split("## 4. 关键经验卡与时效提醒", 1)[1]
+    knowledge_section = card.split("## 3. 关键经验卡与时效提醒", 1)[1]
     assert knowledge_section.count("- `lessons/card-") == 18
 
 
@@ -234,39 +234,29 @@ def test_record_outcome_normalizes_used_knowledge_paths_against_the_root(tmp_pat
     assert all("\\" not in path and not path.lower().endswith(".json") for path in paths)
 
 
-def test_live_growth_stale_skill_count_covers_flywheel_variants_and_health(tmp_path: Path) -> None:
+def test_live_growth_metrics_drop_stale_skill_count(tmp_path: Path) -> None:
     rt = _runtime(tmp_path)
     now = datetime.now(timezone.utc)
     rt.db.upsert_skill_asset(
         skill_name="fw-old", source_dir="skills/fw-old", description="", origin="flywheel_created"
     )
     rt.db.upsert_skill_asset(
-        skill_name="fw-updated-old", source_dir="skills/fw-updated-old", description="", origin="flywheel_updated"
+        skill_name="flaky-skill", source_dir="skills/flaky-skill", description="", origin="manual"
     )
-    rt.db.upsert_skill_asset(
-        skill_name="fw-fresh", source_dir="skills/fw-fresh", description="", origin="flywheel_created"
-    )
-    rt.db.record_skill_usage(["observed-old"], status="success")
     with rt.db.connect() as conn:
         conn.execute(
-            "UPDATE skill_assets SET created_at = ?, invoke_count = 0 WHERE skill_name IN (?, ?, ?)",
-            (
-                (now - timedelta(days=30)).isoformat(),
-                "fw-old",
-                "fw-updated-old",
-                "observed-old",
-            ),
+            "UPDATE skill_assets SET created_at = ?, health_state = 'stale', invoke_count = 0 WHERE skill_name = 'fw-old'",
+            ((now - timedelta(days=30)).isoformat(),),
         )
         conn.execute(
-            "UPDATE skill_assets SET health_state = 'stale', invoke_count = 5 WHERE skill_name = 'observed-old'"
+            "UPDATE skill_assets SET fail_count = 3, health_state = 'failing' WHERE skill_name = 'flaky-skill'"
         )
-    for _ in range(3):
-        rt.db.record_skill_usage(["flaky-skill"], status="failed")
 
     live = rt.db.compute_live_growth_metrics()
-    # fw-old + fw-updated-old + flaky-skill + the explicitly stale row.
-    # `observed-old` is counted through `health_state='stale'`, not through `origin`.
-    assert live["stale_skill_count"] == 4
+    assert "stale_skill_count" not in live
+    assert live["expired_card_count"] == 0
+    with pytest.raises(TypeError):
+        rt.db.compute_live_growth_metrics(stale_skill_days=10)
 
 
 # ---------------------------------------------------------------- A4: dream consolidation
@@ -293,19 +283,24 @@ def test_dream_default_14_day_observation_sweep_and_read_only_preview(tmp_path: 
     assert rt.db.get_mistake_observation(obs["obs_id"])["status"] == "archived"
 
 
-def test_dream_syncs_skill_health_and_closes_retired_rule_dissents(tmp_path: Path) -> None:
+def test_dream_leaves_skill_assets_untouched_and_closes_retired_rule_dissents(tmp_path: Path) -> None:
     rt = _runtime(tmp_path)
     now = datetime.now(timezone.utc)
 
-    # A flywheel Skill never invoked for 30 days, and an observed Skill whose stored
-    # state predates the four-state contract.
+    # A flywheel Skill never invoked for 30 days and a legacy failing row: both freeze.
     rt.db.upsert_skill_asset(
         skill_name="fw-stale", source_dir="skills/fw-stale", description="", origin="flywheel_created"
     )
     _age_skill(rt, "fw-stale", days=30, now=now)
-    rt.db.record_skill_usage(["observed-skill"], status="success")
+    rt.db.upsert_skill_asset(
+        skill_name="failing-skill", source_dir="skills/failing-skill", description="", origin="manual"
+    )
     with rt.db.connect() as conn:
-        conn.execute("UPDATE skill_assets SET health_state = 'active' WHERE skill_name = 'observed-skill'")
+        conn.execute(
+            "UPDATE skill_assets SET invoke_count = 3, fail_count = 3, health_state = 'failing' "
+            "WHERE skill_name = 'failing-skill'"
+        )
+    skills_before = {s["skill_name"]: s for s in rt.db.list_skill_assets()}
 
     # One retired rule with an open dissent, one active rule with its own.
     retired = rt.activation.register_rule(
@@ -323,27 +318,44 @@ def test_dream_syncs_skill_health_and_closes_retired_rule_dissents(tmp_path: Pat
     )
 
     preview = preview_dream_consolidation(rt.cfg, rt.db, now_utc=now)
-    assert preview["skill_health_sync"]["marked_stale"] == ["fw-stale"]
-    assert preview["skill_health_sync"]["marked_external"] == ["observed-skill"]
+    assert "skill_alerts" not in preview
+    assert "skill_health_sync" not in preview
+    assert not any(str(p).startswith("Skill 清理/检修建议") for p in preview["proposals"])
     assert [d["dissent_id"] for d in preview["closed_dissents"]] == [retired_dissent["dissent_id"]]
     # The preview writes nothing.
-    states = {s["skill_name"]: s["health_state"] for s in rt.db.list_skill_assets()}
-    assert states["fw-stale"] == "active" and states["observed-skill"] == "active"
     assert rt.db.list_dissent_records(status="open", limit=10)
 
     result = run_dream_consolidation(rt.cfg, rt.db, now_utc=now)
-    assert result["skill_health_sync"]["marked_stale"] == ["fw-stale"]
-    assert result["skill_health_sync"]["marked_external"] == ["observed-skill"]
+    assert "skill_alerts" not in result
+    assert "skill_health_sync" not in result
+    assert not any(str(p).startswith("Skill 清理/检修建议") for p in result["proposals"])
     assert [d["dissent_id"] for d in result["closed_dissents"]] == [retired_dissent["dissent_id"]]
 
-    states = {s["skill_name"]: s["health_state"] for s in rt.db.list_skill_assets()}
-    assert states["fw-stale"] == "stale"
-    assert states["observed-skill"] == "external"
+    # Skill usage monitoring is retired: dream never rewrites skill_assets.
+    assert {s["skill_name"]: s for s in rt.db.list_skill_assets()} == skills_before
     statuses = {d["dissent_id"]: d["status"] for d in rt.db.list_dissent_records(limit=10)}
     assert statuses[retired_dissent["dissent_id"]] == "dismissed"
     assert statuses[active_dissent["dissent_id"]] == "open"
     events = rt.db.list_audit_events(entity_type="dissent_record", limit=10)
     assert any(e["event_type"] == "dissent_auto_dismissed_rule_retired" for e in events)
+    completed = rt.db.list_audit_events(entity_type="dream_consolidation", limit=10)
+    done = next(e for e in completed if e["event_type"] == "dream_completed")
+    assert "skill_health_sync" not in (done.get("payload") or {})
+    assert "skill_alerts" not in (done.get("payload") or {})
+    assert "Skill" not in done["summary"]
+
+    # The weekly snapshot keeps its legacy column (no migration) and stores 0, but the
+    # dream result and every snapshot reader stop exposing it.
+    assert result["snapshot"]["period_key"] == result["period_key"]
+    assert "stale_skill_count" not in result["snapshot"]
+    assert "stale_skill_count" not in rt.db.get_latest_metrics_snapshot()
+    assert all("stale_skill_count" not in row for row in rt.db.list_metrics_snapshots())
+    with rt.db.connect() as conn:
+        stored = [
+            row[0]
+            for row in conn.execute("SELECT stale_skill_count FROM flywheel_metrics_snapshots").fetchall()
+        ]
+    assert stored == [0]
 
 
 def test_retiring_a_rule_closes_its_open_dissents_immediately(tmp_path: Path) -> None:

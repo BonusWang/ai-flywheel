@@ -430,9 +430,6 @@ class GovernanceConfig(BaseModel):
     # Weekly dream: a low-severity single-occurrence observation gone this long
     # without recurrence is archived automatically.
     stale_observation_days: int = Field(default=14, ge=1, le=365)
-    # Weekly dream: a flywheel-created/updated Skill with zero invocations older
-    # than this is marked `stale` in the usage ledger.
-    stale_skill_days: int = Field(default=21, ge=1, le=365)
 
 
 class ContextBudgetConfig(BaseModel):

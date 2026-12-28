@@ -39,7 +39,7 @@ export const AutomationsDreamCard: React.FC<Props> = ({
             )}
           </div>
           <p className="mt-1 text-[12.5px] text-ink-3 leading-relaxed">
-            自动休眠 14 天零命中的试运行规则、停放长期未命中的已生效规则并盲测退场、扫描过保鲜期的笔记，并找出重复规则与长期未用的 Skill。
+            自动休眠 14 天零命中的试运行规则、停放长期未命中的已生效规则并盲测退场、扫描过保鲜期的笔记，并找出重复规则。
           </p>
         </div>
 
@@ -89,7 +89,6 @@ export const AutomationsDreamCard: React.FC<Props> = ({
           )}
           <span className="wb-dot-sep">待复核笔记 {activeDream.expired_cards.length} 篇</span>
           <span className="wb-dot-sep">重复规则候选 {activeDream.merge_candidates.length} 对</span>
-          <span className="wb-dot-sep">Skill 提醒 {activeDream.skill_alerts.length} 个</span>
           <span className="wb-dot-sep">待处理分歧 {activeDream.open_dissents_count} 条</span>
         </div>
       )}

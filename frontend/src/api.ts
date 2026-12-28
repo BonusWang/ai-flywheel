@@ -32,7 +32,6 @@ import type {
   RuleAuditReport,
   RuleRecord,
   SessionRecord,
-  SkillAssetRecord,
   SkillPreview,
   WorkflowLock,
   WorkflowRunRecord,
@@ -319,10 +318,6 @@ export const api = {
   /** The newest `limit` outcome receipts (the server caps it at 500). */
   listOutcomes: (limit = 200) =>
     req<{ outcomes: OutcomeRecord[]; total?: number }>(`/api/site/outcomes?limit=${limit}`),
-  listSkills: () =>
-    req<{ skills: SkillAssetRecord[]; probed_count: number; tracked_count?: number }>(
-      '/api/site/skills'
-    ),
   listDissents: (status?: string) =>
     req<{ dissents: DissentRecord[]; total?: number }>(
       status ? `/api/site/dissents?status=${encodeURIComponent(status)}` : '/api/site/dissents'

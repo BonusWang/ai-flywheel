@@ -245,7 +245,7 @@ def test_dissent_preservation_preflight_surface_and_portal_api(rt: FlywheelRunti
         assert cc["lines"] <= MAX_LINES
 
 
-def test_friday_dream_freshness_expiry_renewal_and_skill_theater(rt: FlywheelRuntime):
+def test_friday_dream_freshness_expiry_renewal_and_no_skill_attribution(rt: FlywheelRuntime):
     # 1. Seed a stale unverified_active rule older than 14 days with hit_count == 0
     old_ts = (datetime.now(timezone.utc) - timedelta(days=20)).isoformat()
     stale_rule = RuleRecord(
@@ -268,7 +268,7 @@ def test_friday_dream_freshness_expiry_renewal_and_skill_theater(rt: FlywheelRun
         f"---\ntitle: 旧版网关超时排查指南\nproject_id: generic\nfreshness_tier: volatile\nlast_verified: {recent_v}\nvalid_until: {recent_until}\n---\n\n# 旧版网关超时排查指南\n网关超时需要检查代理配置。\n",
     )
 
-    # 3. Seed a stale unused flywheel skill (>21d, 0 invocations) and a failing skill
+    # 3. Seed a 30-day-old flywheel skill and a legacy failing row: both must stay frozen.
     rt.db.upsert_skill_asset(
         skill_name="unused-flywheel-skill",
         source_dir="skills",
@@ -280,16 +280,28 @@ def test_friday_dream_freshness_expiry_renewal_and_skill_theater(rt: FlywheelRun
             "UPDATE skill_assets SET created_at = ? WHERE skill_name = 'unused-flywheel-skill'",
             ((datetime.now(timezone.utc) - timedelta(days=30)).isoformat(),),
         )
-    for _ in range(3):
-        rt.db.record_skill_usage(["flaky-skill"], passed=False)
+    rt.db.upsert_skill_asset(
+        skill_name="flaky-skill",
+        source_dir="skills",
+        description="历史失败计数",
+        origin="manual",
+    )
+    with rt.db.connect() as conn:
+        conn.execute(
+            "UPDATE skill_assets SET invoke_count = 3, fail_count = 3, health_state = 'failing' "
+            "WHERE skill_name = 'flaky-skill'"
+        )
+    skills_before = {s["skill_name"]: s for s in rt.db.list_skill_assets()}
 
     # 4. Run Friday Dream consolidation
     dream = run_dream_consolidation(rt.cfg, rt.db, run_id="run-friday-test")
     assert any(r["rule_id"] == "rule-stale-01" for r in dream["auto_dormant_rules"])
     assert rt.db.get_rule("rule-stale-01").status == RuleStatus.DORMANT
     assert any(c["doc_path"] == "lessons/2026-01-01-old-api.md" for c in dream["expired_cards"])
-    alert_names = {a["skill_name"] for a in dream["skill_alerts"]}
-    assert {"unused-flywheel-skill", "flaky-skill"}.issubset(alert_names)
+    assert "skill_alerts" not in dream
+    assert "skill_health_sync" not in dream
+    assert not any(str(p).startswith("Skill 清理/检修建议") for p in dream["proposals"])
+    assert {s["skill_name"]: s for s in rt.db.list_skill_assets()} == skills_before
     assert dream["snapshot"]["sample_sufficient"] == 0
 
     # 5. Preflight warns about expired card
@@ -299,8 +311,9 @@ def test_friday_dream_freshness_expiry_renewal_and_skill_theater(rt: FlywheelRun
     assert any(h["doc_path"] == "lessons/2026-01-01-old-api.md" and h.get("is_expired") for h in pf.knowledge_hits)
     assert "已过复核期" in pf.compact_context
 
-    # 6. Real PASS outcome with used_knowledge_paths auto-renews card & tracks used_skills
-    rt.receipts.record_outcome(
+    # 6. Real PASS outcome with used_knowledge_paths auto-renews the card; used_skills stays
+    #    on the outcome only and never touches skill_assets.
+    outcome = rt.receipts.record_outcome(
         RecordOutcomeRequest(
             session_key="codex:s-exp",
             client="codex",
@@ -320,12 +333,13 @@ def test_friday_dream_freshness_expiry_renewal_and_skill_theater(rt: FlywheelRun
             used_skills=["good-skill"],
         )
     )
+    assert outcome.used_skills == ["good-skill"]
     fmap = rt.db.get_knowledge_freshness_map(["lessons/2026-01-01-old-api.md"])
     assert fmap["lessons/2026-01-01-old-api.md"]["freshness_state"] == "fresh"
     assert fmap["lessons/2026-01-01-old-api.md"]["is_expired"] is False
     skills_by_name = {s["skill_name"]: s for s in rt.db.list_skill_assets()}
-    assert skills_by_name["good-skill"]["invoke_count"] == 1
-    assert skills_by_name["good-skill"]["verified_pass_count"] == 1
+    assert "good-skill" not in skills_by_name
+    assert skills_by_name == skills_before
 
 
 @pytest.mark.asyncio
@@ -589,70 +603,73 @@ content_contract:
     assert "分歧与反例" not in norm_md
 
 
-def test_skill_usage_only_counts_explicit_failed_not_partial_or_unverified(rt: FlywheelRuntime):
-    # 1 success + 3 partial + 1 unverified -> invoke=5, pass=1, fail=0; the Skill is
-    # observed only (no local source directory), so its health state is `external`.
-    rt.receipts.record_outcome(
-        RecordOutcomeRequest(
-            session_key="codex:s-ok",
-            client="codex",
-            status=OutcomeStatus.SUCCESS,
-            summary="完整通过交付",
-            used_skills=["confirm-intent-skill"],
-        )
+def test_outcome_used_skills_are_recorded_but_never_attributed_to_skill_assets(rt: FlywheelRuntime):
+    rt.db.upsert_skill_asset(
+        skill_name="registered-skill",
+        source_dir="skills/registered-skill",
+        description="已登记 Skill",
+        origin="manual",
     )
-    for i in range(3):
+    with rt.db.connect() as conn:
+        conn.execute(
+            "UPDATE skill_assets SET invoke_count = 2, verified_pass_count = 1, fail_count = 1, "
+            "last_used_at = '2026-11-01T00:00:00+00:00', health_state = 'active' "
+            "WHERE skill_name = 'registered-skill'"
+        )
+    before = {s["skill_name"]: s for s in rt.db.list_skill_assets()}
+
+    outcomes = [
         rt.receipts.record_outcome(
             RecordOutcomeRequest(
-                session_key=f"codex:s-partial-{i}",
+                session_key="codex:s-ok",
                 client="codex",
-                status=OutcomeStatus.PARTIAL,
-                summary=f"阶段性收口 {i}",
-                used_skills=["confirm-intent-skill"],
+                status=OutcomeStatus.SUCCESS,
+                summary="完整通过交付",
+                used_skills=["registered-skill", "unregistered-skill"],
             )
         )
-    rt.receipts.record_outcome(
-        RecordOutcomeRequest(
-            session_key="codex:s-unverified",
-            client="codex",
-            status=OutcomeStatus.UNVERIFIED,
-            summary="待人工复核",
-            used_skills=["confirm-intent-skill"],
-        )
-    )
-
-    # 3 explicit failed outcomes -> invoke=3, pass=0, fail=3, failing
+    ]
     for i in range(3):
-        rt.receipts.record_outcome(
-            RecordOutcomeRequest(
-                session_key=f"codex:s-fail-{i}",
-                client="codex",
-                status=OutcomeStatus.FAILED,
-                summary=f"执行失败 {i}",
-                used_skills=["broken-skill"],
+        outcomes.append(
+            rt.receipts.record_outcome(
+                RecordOutcomeRequest(
+                    session_key=f"codex:s-fail-{i}",
+                    client="codex",
+                    status=OutcomeStatus.FAILED,
+                    summary=f"执行失败 {i}",
+                    used_skills=["registered-skill"],
+                )
+            )
+        )
+    for status, session in (
+        (OutcomeStatus.PARTIAL, "codex:s-partial"),
+        (OutcomeStatus.UNVERIFIED, "codex:s-unverified"),
+    ):
+        outcomes.append(
+            rt.receipts.record_outcome(
+                RecordOutcomeRequest(
+                    session_key=session,
+                    client="codex",
+                    status=status,
+                    summary="非显式失败验收",
+                    used_skills=["registered-skill"],
+                )
             )
         )
 
-    skills_by_name = {s["skill_name"]: s for s in rt.db.list_skill_assets()}
-    confirm = skills_by_name["confirm-intent-skill"]
-    assert confirm["invoke_count"] == 5
-    assert confirm["verified_pass_count"] == 1
-    assert confirm["fail_count"] == 0
-    assert confirm["health_state"] == "external"
+    # used_skills stays on the outcome record / receipt for traceability.
+    assert outcomes[0].used_skills == ["registered-skill", "unregistered-skill"]
+    assert all("registered-skill" in o.used_skills for o in outcomes)
 
-    broken = skills_by_name["broken-skill"]
-    assert broken["invoke_count"] == 3
-    assert broken["verified_pass_count"] == 0
-    assert broken["fail_count"] == 3
-    assert broken["health_state"] == "failing"
+    after = {s["skill_name"]: s for s in rt.db.list_skill_assets()}
+    assert after == before
+    assert "unregistered-skill" not in after
 
-    dream = run_dream_consolidation(rt.cfg, rt.db, run_id="run-partial-check")
-    alert_names = {a["skill_name"] for a in dream["skill_alerts"]}
-    assert "confirm-intent-skill" not in alert_names
-    assert "broken-skill" in alert_names
-
-    with pytest.raises(ValueError, match="Either 'status' or 'passed'"):
-        rt.db.record_skill_usage(["confirm-intent-skill"])
+    dream = run_dream_consolidation(rt.cfg, rt.db, run_id="run-no-attribution")
+    assert "skill_alerts" not in dream
+    assert not any(str(p).startswith("Skill 清理/检修建议") for p in dream["proposals"])
+    assert {s["skill_name"]: s for s in rt.db.list_skill_assets()} == before
+    assert not hasattr(rt.db, "record_skill_usage")
 
 
 def test_startup_migration_repairs_legacy_partial_inflated_skill_failures_idempotently(rt: FlywheelRuntime):
@@ -697,19 +714,31 @@ def test_startup_migration_repairs_legacy_partial_inflated_skill_failures_idempo
             )
         )
 
-    # Simulate legacy pre-fix inflated fail_count rows in a pre-v5 database
+    # Receipts no longer create ledger rows, so seed the legacy pre-v5 rows directly:
+    # observed (no local source_dir) with the old-rule inflated fail_count.
+    rt.db.upsert_skill_asset(
+        skill_name="legacy-partial-skill", source_dir="", description="", origin="observed"
+    )
+    rt.db.upsert_skill_asset(
+        skill_name="truly-failing-skill", source_dir="", description="", origin="observed"
+    )
+    rt.db.upsert_skill_asset(
+        skill_name="manual-fixture-skill", source_dir="skills/manual", description="", origin="manual"
+    )
     with rt.db.connect() as conn:
         conn.execute(
-            "UPDATE skill_assets SET fail_count = 3, health_state = 'failing' WHERE skill_name = 'legacy-partial-skill'"
+            "UPDATE skill_assets SET invoke_count = 4, verified_pass_count = 1, fail_count = 3, "
+            "health_state = 'failing' WHERE skill_name = 'legacy-partial-skill'"
         )
         conn.execute(
-            "UPDATE skill_assets SET fail_count = 4, health_state = 'failing' WHERE skill_name = 'truly-failing-skill'"
+            "UPDATE skill_assets SET invoke_count = 4, verified_pass_count = 0, fail_count = 4, "
+            "health_state = 'failing' WHERE skill_name = 'truly-failing-skill'"
+        )
+        conn.execute(
+            "UPDATE skill_assets SET invoke_count = 3, verified_pass_count = 0, fail_count = 3, "
+            "health_state = 'failing' WHERE skill_name = 'manual-fixture-skill'"
         )
         conn.execute("DELETE FROM schema_migrations WHERE version = 5")
-
-    # Direct usage without backing outcomes must stay untouched by startup migration
-    for _ in range(3):
-        rt.db.record_skill_usage(["manual-fixture-skill"], passed=False)
 
     # Re-open DB to trigger startup migration
     db2 = FlywheelDB(rt.db.db_path)
@@ -726,6 +755,7 @@ def test_startup_migration_repairs_legacy_partial_inflated_skill_failures_idempo
     assert by_name["truly-failing-skill"]["fail_count"] == 3
     assert by_name["truly-failing-skill"]["health_state"] == "failing"
 
+    # Direct fixtures without backing outcomes must stay untouched by startup migration.
     assert by_name["manual-fixture-skill"]["invoke_count"] == 3
     assert by_name["manual-fixture-skill"]["fail_count"] == 3
     assert by_name["manual-fixture-skill"]["health_state"] == "failing"
@@ -735,19 +765,7 @@ def test_startup_migration_repairs_legacy_partial_inflated_skill_failures_idempo
     db3 = FlywheelDB(rt.db.db_path)
     after = {s["skill_name"]: s for s in db3.list_skill_assets()}["legacy-partial-skill"]
     assert after["updated_at"] == prev_updated
-
-    # Explicit reconcile method repairs arbitrary drift and is idempotent
-    with db3.connect() as conn:
-        conn.execute(
-            "UPDATE skill_assets SET invoke_count = 99, fail_count = 9, health_state = 'failing' "
-            "WHERE skill_name = 'legacy-partial-skill'"
-        )
-    res1 = db3.reconcile_skill_usage_from_outcomes()
-    assert "legacy-partial-skill" in res1["updated_skills"]
-    repaired = {s["skill_name"]: s for s in db3.list_skill_assets()}["legacy-partial-skill"]
-    assert repaired["invoke_count"] == 4
-    assert repaired["verified_pass_count"] == 1
-    assert repaired["fail_count"] == 0
-    assert repaired["health_state"] == "external"
-    res2 = db3.reconcile_skill_usage_from_outcomes()
-    assert res2["updated_skills"] == []
+    # The usage-monitoring writers and the drift reconcile are retired.
+    assert not hasattr(db3, "record_skill_usage")
+    assert not hasattr(db3, "sync_skill_health_states")
+    assert not hasattr(db3, "reconcile_skill_usage_from_outcomes")

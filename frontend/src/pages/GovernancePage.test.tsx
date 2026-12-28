@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { GovernancePage } from './GovernancePage'
+import { api } from '../api'
 import { driveTabListKeyboard, expectTabListContract } from '../test/tabAssertions'
 
 vi.mock('../api', () => ({
@@ -15,7 +16,6 @@ vi.mock('../api', () => ({
         dormant_rule_count: 0,
         open_dissent_count: 0,
         expired_card_count: 0,
-        stale_skill_count: 0,
         sample_sufficient: false,
       },
     }),
@@ -89,7 +89,6 @@ vi.mock('../api', () => ({
     listObservations: vi.fn().mockResolvedValue({ observations: [] }),
     listDissents: vi.fn().mockResolvedValue({ dissents: [] }),
     listRetro: vi.fn().mockResolvedValue({ items: [] }),
-    listSkills: vi.fn().mockResolvedValue({ skills: [], probed_count: 0 }),
     listKnowledge: vi.fn().mockResolvedValue({ sink_type: '', root: '', documents: [] }),
   },
 }))
@@ -143,6 +142,52 @@ describe('GovernancePage tab list', () => {
     const group = await screen.findByRole('group', { name: '按规则状态筛选' })
     expect(within(group).queryAllByRole('tab')).toHaveLength(0)
     expect(within(group).getAllByRole('button')[0]).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('names the fourth tab 知识保鲜 and renders only the knowledge freshness column', async () => {
+    const user = userEvent.setup()
+    render(renderPage())
+    const tablist = screen.getByRole('tablist', { name: '规则与规矩视图切换' })
+    expect(within(tablist).queryByRole('tab', { name: /资产保鲜/ })).not.toBeInTheDocument()
+
+    await user.click(within(tablist).getByRole('tab', { name: /知识保鲜/ }))
+    expect(await screen.findByRole('heading', { name: '知识笔记保鲜期' })).toBeInTheDocument()
+    expect(screen.queryByText(/Skill 使用效果/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Skill 状态筛选' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/资产保鲜/)).not.toBeInTheDocument()
+  })
+
+  it('counts only pending knowledge notes on the 知识保鲜 tab', async () => {
+    const user = userEvent.setup()
+    vi.mocked(api.listKnowledge).mockResolvedValueOnce({
+      sink_type: '',
+      root: '',
+      documents: [
+        { doc_path: 'notes/pending-a.md', title: '待复核甲', size_bytes: 1, is_expired: true },
+        { doc_path: 'notes/pending-b.md', title: '待复核乙', size_bytes: 1, is_expired: true },
+        { doc_path: 'notes/fresh.md', title: '有效笔记', size_bytes: 1, is_expired: false },
+        {
+          doc_path: 'notes/gone.md',
+          title: '已过期但已归档',
+          size_bytes: 1,
+          is_expired: true,
+          freshness_state: 'archived',
+        },
+      ],
+    })
+    render(renderPage())
+    const tablist = screen.getByRole('tablist', { name: '规则与规矩视图切换' })
+    const tab = within(tablist).getByRole('tab', { name: /知识保鲜/ })
+    // Unloaded: no number and no alert dot (no expired card, no Skill ledger).
+    expect(tab).not.toHaveTextContent(/\d/)
+    expect(within(tab).queryByTitle(/Skill/)).not.toBeInTheDocument()
+
+    await user.click(tab)
+    expect(await screen.findByRole('heading', { name: '知识笔记保鲜期' })).toBeInTheDocument()
+    // Two pending notes: the archived one is expired but no longer pending.
+    expect(tab).toHaveTextContent('知识保鲜2')
+    expect(api.listKnowledge).toHaveBeenCalledTimes(1)
+    expect(screen.getByText(/待复核笔记\s*2/)).toBeInTheDocument()
   })
 
   it('keeps a half-filled new-rule form across a tab switch', async () => {

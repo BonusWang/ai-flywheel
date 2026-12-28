@@ -322,9 +322,7 @@ def build_governance_router(rt: FlywheelRuntime) -> APIRouter:
     @router.get("/api/site/growth-metrics")
     def site_growth_metrics() -> dict[str, Any]:
         return {
-            "live": rt.db.compute_live_growth_metrics(
-                stale_skill_days=rt.cfg.governance.stale_skill_days
-            ),
+            "live": rt.db.compute_live_growth_metrics(),
             "latest_snapshot": rt.db.get_latest_metrics_snapshot(),
             "history": rt.db.list_metrics_snapshots(limit=12),
         }
@@ -384,11 +382,7 @@ def build_governance_router(rt: FlywheelRuntime) -> APIRouter:
             raise HTTPException(status_code=404, detail="Document not found")
         return doc
 
-    # ---- Skill Effectiveness Ledger & Read-Only Preview ----
-    @router.get("/api/site/skills")
-    def site_list_skills() -> dict[str, Any]:
-        return rt.governance.list_merged_skills()
-
+    # ---- Skill Body Preview (read-only) ----
     @router.get("/api/site/skills/{skill_name}/preview")
     def site_skill_preview(skill_name: str) -> dict[str, Any]:
         info = rt.skill_writer.inspect_existing_skill(skill_name)

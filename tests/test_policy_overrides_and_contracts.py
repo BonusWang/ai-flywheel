@@ -1900,21 +1900,26 @@ def test_the_core_card_shows_a_missing_check_as_missing(tmp_path: Path):
     rt.activation.register_rule(
         CreateRuleRequest(rule_id="rule-no-check", title="没有检查项的演示规则", triggers=["演示"], checklist=[])
     )
-    # A registered local Skill with one successful receipt: the card's Skill section
-    # only carries invoked Skills with a usable local source.
+    # A registered Skill with legacy usage counters must not bring any Skill usage text back.
     rt.db.upsert_skill_asset(
         skill_name="demo-skill",
         source_dir="skills/demo-skill",
         description="演示技能",
         origin="manual",
     )
-    rt.db.record_skill_usage(["demo-skill"], status="success")
+    with rt.db.connect() as conn:
+        conn.execute(
+            "UPDATE skill_assets SET invoke_count = 2, verified_pass_count = 1, fail_count = 0 "
+            "WHERE skill_name = 'demo-skill'"
+        )
 
     card = render_core_card(rt.db)
 
     assert "缺检查项，查看规则详情" in card
     assert "执行前真实验证" not in card
-    assert "成功回执" in card and "实测通过" not in card
+    assert "成功回执" not in card
+    assert "活跃 Skill 与实效账本" not in card
+    assert "已登记 Skill：1 个" in card
 
 
 # ---------------------------------------------------------------- 7. what things are called

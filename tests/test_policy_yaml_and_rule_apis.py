@@ -312,21 +312,51 @@ def test_preview_policy_yaml_endpoint_validates_renders_and_is_strictly_readonly
         assert _snapshot_tree(override_dir) == before_override
 
 
-def test_growth_metrics_route_forwards_configured_stale_skill_days(make_runtime, monkeypatch: pytest.MonkeyPatch):
+def test_growth_metrics_route_stops_passing_stale_skill_days(make_runtime, monkeypatch: pytest.MonkeyPatch):
     rt = make_runtime(skills_dir=None)
-    rt.cfg.governance.stale_skill_days = 45
-    captured: list[int] = []
+    captured: list[dict[str, object]] = []
     real_fn = rt.db.compute_live_growth_metrics
 
     def _spy(*args, **kwargs):
-        captured.append(kwargs.get("stale_skill_days"))
+        captured.append(dict(kwargs))
         return real_fn(*args, **kwargs)
 
     monkeypatch.setattr(rt.db, "compute_live_growth_metrics", _spy)
     with TestClient(create_app(runtime=rt, process_role="cli")) as client:
         resp = client.get("/api/site/growth-metrics")
         assert resp.status_code == 200
-    assert captured == [45]
+        assert "stale_skill_count" not in resp.json()["live"]
+    assert captured == [{}]
+
+
+def test_growth_metrics_snapshots_stop_exposing_the_retired_skill_column(make_runtime):
+    """The stored snapshot keeps its legacy column (no migration); no reader exposes it."""
+    rt = make_runtime(skills_dir=None)
+    rt.db.save_metrics_snapshot({"period_key": "2026-W01", "expired_card_count": 2})
+    with rt.db.connect() as conn:
+        conn.execute(
+            "UPDATE flywheel_metrics_snapshots SET stale_skill_count = 4 WHERE period_key = '2026-W01'"
+        )
+
+    with TestClient(create_app(runtime=rt, process_role="cli")) as client:
+        body = client.get("/api/site/growth-metrics").json()
+    assert "stale_skill_count" not in body["live"]
+    assert body["latest_snapshot"]["period_key"] == "2026-W01"
+    assert [row["period_key"] for row in body["history"]] == ["2026-W01"]
+    for row in (body["latest_snapshot"], *body["history"]):
+        assert "stale_skill_count" not in row
+        assert row["expired_card_count"] == 2
+
+    # Nothing is repaired: the stored row keeps the value it was written with.
+    with rt.db.connect() as conn:
+        stored = conn.execute(
+            "SELECT stale_skill_count FROM flywheel_metrics_snapshots WHERE period_key = '2026-W01'"
+        ).fetchone()[0]
+    assert stored == 4
+    # A snapshot written after retirement stores 0, whatever the caller passes in.
+    assert "stale_skill_count" not in rt.db.save_metrics_snapshot(
+        {"period_key": "2026-W02", "stale_skill_count": 9}
+    )
 
 
 def test_refuses_writing_when_data_dir_points_inside_override_dir(tmp_path: Path, make_runtime):

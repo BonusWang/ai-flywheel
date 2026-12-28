@@ -36,7 +36,6 @@ from ai_flywheel.core.rule_audit import (
 from ai_flywheel.core.time_utils import shanghai_iso_week_key, shanghai_today_ymd
 from ai_flywheel.models import RuleStatus
 from ai_flywheel.storage.db import FlywheelDB
-from ai_flywheel.storage.db.asset_repo import classify_skill_health
 from ai_flywheel.storage.db.knowledge_repo import is_episodic_practice_card
 from ai_flywheel.storage.db.rule_repo import (
     is_parked_rule_retire_candidate,
@@ -49,7 +48,6 @@ __all__ = [
     "_ACTIVE_AUDIT_STATUSES",
     "_GRADUATE_SIGNAL_PATTERNS",
     "_RULE_TRIPLE_FIELDS",
-    "_collect_skill_alerts",
     "_jaccard",
     "_plan_dream_actions",
     "_shanghai_iso_week_key",
@@ -229,36 +227,6 @@ def _shanghai_iso_week_key(now_utc: datetime | None = None) -> str:
     return shanghai_iso_week_key(now_utc)
 
 
-def _preview_skill_health_sync(
-    db: FlywheelDB, now: datetime, stale_days: int
-) -> dict[str, list[str]]:
-    """Read-only twin of ``sync_skill_health_states``: what the pass would move, without writing."""
-    cutoff = (now - timedelta(days=stale_days)).isoformat()
-    moved: dict[str, list[str]] = {
-        "marked_stale": [],
-        "marked_external": [],
-        "restored_active": [],
-    }
-    list_key = {"stale": "marked_stale", "external": "marked_external", "active": "restored_active"}
-    for sk in db.list_skill_assets():
-        name = str(sk.get("skill_name") or "")
-        if not name:
-            continue
-        current = str(sk.get("health_state") or "active")
-        target = classify_skill_health(
-            origin=str(sk.get("origin") or "manual"),
-            source_dir=str(sk.get("source_dir") or ""),
-            invoke_count=int(sk.get("invoke_count") or 0),
-            fail_count=int(sk.get("fail_count") or 0),
-            health_state=current,
-            created_at=str(sk.get("created_at") or ""),
-            cutoff_iso=cutoff,
-        )
-        if target != current and target in list_key:
-            moved[list_key[target]].append(name)
-    return {key: sorted(names) for key, names in moved.items()}
-
-
 def _preview_dissents_closeable(db: FlywheelDB) -> list[dict[str, Any]]:
     """The open rule dissents the close pass would dismiss, without writing."""
     rules_by_id = {r.rule_id: r for r in db.list_rules()}
@@ -272,42 +240,8 @@ def _preview_dissents_closeable(db: FlywheelDB) -> list[dict[str, Any]]:
     return closable
 
 
-def _collect_skill_alerts(
-    db: FlywheelDB,
-    now: datetime,
-    stale_skill_days: int = 21,
-) -> list[dict[str, Any]]:
-    cutoff_skill = (now - timedelta(days=stale_skill_days)).isoformat()
-    skill_alerts: list[dict[str, Any]] = []
-    for sk in db.list_skill_assets():
-        if str(sk.get("health_state") or "active") == "retired":
-            continue
-        inv = int(sk.get("invoke_count") or 0)
-        fails = int(sk.get("fail_count") or 0)
-        origin = str(sk.get("origin") or "manual")
-        created_at = str(sk.get("created_at") or "")
-        if fails >= 3:
-            skill_alerts.append(
-                {
-                    "skill_name": sk["skill_name"],
-                    "reason": f"实测失败 {fails} 次（调用 {inv} 次），建议检修或下线",
-                    "kind": "failing",
-                }
-            )
-        elif origin.startswith("flywheel") and inv == 0 and created_at and created_at < cutoff_skill:
-            skill_alerts.append(
-                {
-                    "skill_name": sk["skill_name"],
-                    "reason": f"飞轮创建超过 {stale_skill_days} 天且调用 0 次，疑似闲置 Skill，建议精简归档",
-                    "kind": "stale_unused",
-                }
-            )
-    return skill_alerts
-
-
 def _build_proposals(
     merge_candidates: list[dict[str, Any]],
-    skill_alerts: list[dict[str, Any]],
     expired_cards: list[dict[str, Any]],
     open_dissents: list[dict[str, Any]],
     auto_archived_cards: list[dict[str, Any]] | None = None,
@@ -339,8 +273,6 @@ def _build_proposals(
         proposals.append(
             f"规则毕业进代码建议：`{item['rule_id']}`（{item['title']}）— {item['reason']}"
         )
-    for sk_alert in skill_alerts[:5]:
-        proposals.append(f"Skill 清理/检修建议：`{sk_alert['skill_name']}` — {sk_alert['reason']}")
     if auto_archived_cards:
         proposals.append(f"经验卡自动退场：已归档 {len(auto_archived_cards)} 篇超期零助益经验卡")
     if expired_cards:
@@ -364,7 +296,6 @@ def _select_tier1_preview(
     dormant_days: int,
     park_days: int,
     retire_days: int,
-    skill_days: int,
     obs_days: int,
     stale_card_grace_days: int,
 ) -> dict[str, Any]:
@@ -431,7 +362,6 @@ def _select_tier1_preview(
     ]
     expired_cards.sort(key=lambda item: str(item.get("valid_until") or ""))
 
-    skill_health_sync = _preview_skill_health_sync(db, now, skill_days)
     # The run closes these first, so the convergence hints must not count them.
     closed_dissents = _preview_dissents_closeable(db)
     closed_ids = {d["dissent_id"] for d in closed_dissents}
@@ -448,7 +378,6 @@ def _select_tier1_preview(
         "archived_observations": archived_observations,
         "auto_archived_cards": auto_archived_cards,
         "expired_cards": expired_cards,
-        "skill_health_sync": skill_health_sync,
         "closed_dissents": closed_dissents,
         "open_dissents": open_dissents,
     }
@@ -463,7 +392,6 @@ def _execute_tier1(
     dormant_days: int,
     park_days: int,
     retire_days: int,
-    skill_days: int,
     obs_days: int,
     stale_card_grace_days: int,
 ) -> dict[str, Any]:
@@ -490,7 +418,6 @@ def _execute_tier1(
 
     expired_cards = db.mark_expired_knowledge_cards(today)
     archived_observations = db.archive_stale_low_severity_observations(days=obs_days, now_utc=now)
-    skill_health_sync = db.sync_skill_health_states(stale_days=skill_days, now_utc=now)
     closed_dissents = db.close_dissents_for_retired_rules(actor="dream")
     all_rules = db.list_rules()
     open_dissents = db.list_dissent_records(status="open", limit=30)
@@ -502,7 +429,6 @@ def _execute_tier1(
         "archived_observations": archived_observations,
         "auto_archived_cards": auto_archived_cards,
         "expired_cards": expired_cards,
-        "skill_health_sync": skill_health_sync,
         "closed_dissents": closed_dissents,
         "open_dissents": open_dissents,
     }
@@ -517,7 +443,6 @@ def _plan_dream_actions(
     dormant_days: int = 14,
     park_after_days: int | None = None,
     park_retire_days: int | None = None,
-    stale_skill_days: int | None = None,
     stale_observation_days: int | None = None,
     stale_card_grace_days: int = 30,
     now_utc: datetime | None = None,
@@ -527,9 +452,6 @@ def _plan_dream_actions(
     park_days = int(cfg.governance.park_after_days if park_after_days is None else park_after_days)
     retire_days = int(
         cfg.governance.park_retire_days if park_retire_days is None else park_retire_days
-    )
-    skill_days = int(
-        cfg.governance.stale_skill_days if stale_skill_days is None else stale_skill_days
     )
     obs_days = int(
         cfg.governance.stale_observation_days
@@ -550,7 +472,6 @@ def _plan_dream_actions(
             dormant_days=dormant_days,
             park_days=park_days,
             retire_days=retire_days,
-            skill_days=skill_days,
             obs_days=obs_days,
             stale_card_grace_days=stale_card_grace_days,
         )
@@ -562,7 +483,6 @@ def _plan_dream_actions(
             dormant_days=dormant_days,
             park_days=park_days,
             retire_days=retire_days,
-            skill_days=skill_days,
             obs_days=obs_days,
             stale_card_grace_days=stale_card_grace_days,
         )
@@ -574,15 +494,13 @@ def _plan_dream_actions(
     archived_observations = tier1["archived_observations"]
     auto_archived_cards = tier1["auto_archived_cards"]
     expired_cards = tier1["expired_cards"]
-    skill_health_sync = tier1["skill_health_sync"]
     closed_dissents = tier1["closed_dissents"]
     open_dissents = tier1["open_dissents"]
 
-    # Tier 2: overlapping rules, demotion/graduation hints, skill alerts, Wiki compaction proposals
+    # Tier 2: overlapping rules, demotion/graduation hints, Wiki compaction proposals
     merge_candidates = find_overlapping_rule_pairs(all_rules, threshold=0.7)
     demote_to_card_candidates = find_demote_to_card_candidates(all_rules)
     graduate_to_code_candidates = find_graduate_to_code_candidates(all_rules)
-    skill_alerts = _collect_skill_alerts(db, now, stale_skill_days=skill_days)
     wiki_compaction_proposals = (
         scan_wiki_compaction_proposals(knowledge_sink, max_proposals=MAX_WIKI_COMPACTION_PROPOSALS)
         if knowledge_sink is not None
@@ -590,7 +508,6 @@ def _plan_dream_actions(
     )
     proposals = _build_proposals(
         merge_candidates,
-        skill_alerts,
         expired_cards,
         open_dissents,
         auto_archived_cards,
@@ -604,7 +521,7 @@ def _plan_dream_actions(
     # Tier 3 / Ledger: weekly snapshot + completion audit (execution only)
     snapshot: dict[str, Any] | None = None
     if execute:
-        live = db.compute_live_growth_metrics(today, stale_skill_days=skill_days)
+        live = db.compute_live_growth_metrics(today)
         snapshot = db.save_metrics_snapshot(
             {
                 "period_key": period_key,
@@ -617,7 +534,6 @@ def _plan_dream_actions(
                 "dormant_rule_count": live["dormant_rule_count"],
                 "open_dissent_count": live["open_dissent_count"],
                 "expired_card_count": live["expired_card_count"],
-                "stale_skill_count": live["stale_skill_count"],
                 "sample_sufficient": live["sample_sufficient"],
             }
         )
@@ -630,7 +546,6 @@ def _plan_dream_actions(
                 f"每周蒸馏完成（{period_key}）：自动休眠 {len(dormant_rules)} 条零命中试运行规则，"
                 f"自动停放 {len(auto_parked_rules)} 条、盲测停用 {len(auto_retired_parked_rules)} 条，"
                 f"归档 {len(archived_observations)} 条超期低危单次错题，"
-                f"更新 Skill 健康态 {sum(len(v) for v in skill_health_sync.values())} 个，"
                 f"联动结案 {len(closed_dissents)} 条停用规则分歧，"
                 f"自动归档 {len(auto_archived_cards)} 篇超期零助益经验卡，"
                 f"标记 {len(expired_cards)} 篇过期经验卡，生成 {len(proposals)} 项精简建议"
@@ -641,14 +556,12 @@ def _plan_dream_actions(
                 "auto_parked_rules": [r["rule_id"] for r in auto_parked_rules],
                 "auto_retired_parked_rules": [r["rule_id"] for r in auto_retired_parked_rules],
                 "archived_observations": [o["obs_id"] for o in archived_observations],
-                "skill_health_sync": skill_health_sync,
                 "closed_dissents": [d["dissent_id"] for d in closed_dissents],
                 "auto_archived_cards": [c["doc_path"] for c in auto_archived_cards],
                 "expired_cards": [c["doc_path"] for c in expired_cards[:10]],
                 "merge_candidates": merge_candidates[:5],
                 "demote_to_card_candidates": demote_to_card_candidates[:5],
                 "graduate_to_code_candidates": graduate_to_code_candidates[:5],
-                "skill_alerts": skill_alerts[:5],
                 "open_dissent_count": len(open_dissents),
                 "wiki_compaction_proposals": wiki_compaction_proposals,
                 "proposals": proposals,
@@ -667,8 +580,6 @@ def _plan_dream_actions(
         "merge_candidates": merge_candidates,
         "demote_to_card_candidates": demote_to_card_candidates,
         "graduate_to_code_candidates": graduate_to_code_candidates,
-        "skill_alerts": skill_alerts,
-        "skill_health_sync": skill_health_sync,
         "closed_dissents": closed_dissents,
         "open_dissents_count": len(open_dissents),
         "wiki_compaction_proposals": wiki_compaction_proposals,
@@ -684,7 +595,6 @@ def preview_dream_consolidation(
     dormant_days: int = 14,
     park_after_days: int | None = None,
     park_retire_days: int | None = None,
-    stale_skill_days: int | None = None,
     stale_observation_days: int | None = None,
     stale_card_grace_days: int = 30,
     now_utc: datetime | None = None,
@@ -698,7 +608,6 @@ def preview_dream_consolidation(
         dormant_days=dormant_days,
         park_after_days=park_after_days,
         park_retire_days=park_retire_days,
-        stale_skill_days=stale_skill_days,
         stale_observation_days=stale_observation_days,
         stale_card_grace_days=stale_card_grace_days,
         now_utc=now_utc,
@@ -714,7 +623,6 @@ def run_dream_consolidation(
     dormant_days: int = 14,
     park_after_days: int | None = None,
     park_retire_days: int | None = None,
-    stale_skill_days: int | None = None,
     stale_observation_days: int | None = None,
     stale_card_grace_days: int = 30,
     now_utc: datetime | None = None,
@@ -729,7 +637,6 @@ def run_dream_consolidation(
         and no recent hit (enters blind-test isolation).
       - Auto-archive stale zero-help knowledge cards older than `stale_card_grace_days`.
       - Auto-archive low-severity single-occurrence observing mistakes older than `stale_observation_days`.
-      - Re-derive Skill health states (`stale` / `external` / `active`) from the usage ledger.
       - Close the open dissents of already-retired rules.
       - Mark expired knowledge cards (`valid_until < today`) as `needs_recheck`.
       - Persist weekly `flywheel_metrics_snapshots` row.
@@ -738,8 +645,10 @@ def run_dream_consolidation(
       - Duplicate/overlapping active rules (trigger Jaccard >= 0.7).
       - Single-project rules that should be demoted into project experience/incident cards.
       - Mechanizable rules that can graduate into lint/AST/hook/test enforcement.
-      - Stale flywheel-created Skills (`invoke_count == 0` for >= 21 days) or failing Skills (`fail_count >= 3`).
       - Open dissents waiting to converge into conditional rules.
+
+    Skill usage monitoring is retired: dream never writes `skill_assets` and emits no Skill
+    health-sync or alert output.
 
     ``now_utc`` overrides the current time; without it the store's clock decides,
     so a test with an injected clock sees the same "today" as the store does.
@@ -752,7 +661,6 @@ def run_dream_consolidation(
         dormant_days=dormant_days,
         park_after_days=park_after_days,
         park_retire_days=park_retire_days,
-        stale_skill_days=stale_skill_days,
         stale_observation_days=stale_observation_days,
         stale_card_grace_days=stale_card_grace_days,
         now_utc=now_utc,

@@ -44,7 +44,6 @@ export interface RouteIntent {
   rulesTab?: 'rules' | 'guidelines' | 'action' | 'assets'
   cluesSub?: 'action' | 'observations' | 'dissents' | 'retros'
   assetsDocFilter?: 'all' | 'expired' | 'fresh'
-  assetsSkillFilter?: 'all' | 'used' | 'untested' | 'attention' | 'failing' | 'stale' | 'external'
   settingsTab?: 'schedule' | 'storage' | 'connect'
   /** Increments on each explicit navigation so deep-link effects always fire cleanly. */
   nonce?: number
@@ -102,18 +101,6 @@ function parseLocation(pathname: string, search: string): {
     }
     const doc = params.get('doc')
     if (doc === 'all' || doc === 'expired' || doc === 'fresh') intent.assetsDocFilter = doc
-    const skill = params.get('skill')
-    if (
-      skill === 'all' ||
-      skill === 'used' ||
-      skill === 'untested' ||
-      skill === 'attention' ||
-      skill === 'failing' ||
-      skill === 'stale' ||
-      skill === 'external'
-    ) {
-      intent.assetsSkillFilter = skill
-    }
     return { page: 'rules', intent, redirected }
   }
   if (clean === '/connect') {
@@ -152,7 +139,6 @@ function buildUrl(page: PageKey, intent?: RouteIntent): string {
     if (intent.rulesTab) params.set('tab', intent.rulesTab)
     if (intent.cluesSub) params.set('sub', intent.cluesSub)
     if (intent.assetsDocFilter) params.set('doc', intent.assetsDocFilter)
-    if (intent.assetsSkillFilter) params.set('skill', intent.assetsSkillFilter)
   } else if (page === 'settings') {
     if (intent.settingsTab) params.set('tab', intent.settingsTab)
   }
