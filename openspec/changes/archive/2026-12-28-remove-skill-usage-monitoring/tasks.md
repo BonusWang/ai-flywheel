@@ -34,7 +34,12 @@
 - [x] 5.3 写 `evidence.md`（门禁原始数字、反证数字、测试增删明细、偏差与未验证项），按证据等级勾选第 1–5 阶段任务（6.1–6.2 留给维护者） 【static】
 - [x] 5.4 在隔离端口沙箱打开 `/rules`「知识保鲜」页签：无 Skill 栏与 Skill 计数、页签名与计数正确、`?tab=assets&skill=stale` 被忽略；同一沙箱用真实 HTTP 核对退役接口与输出字段（不碰 8765 现役服务与真实数据库） 【real】
 
-## 6. 维护者收尾（留给维护者，不在本变更内执行）
+## 6. 维护者收尾
 
-- [ ] 6.1 合并到 main，重启现役 serve 后核对 `/rules`「知识保鲜」页签与旧链接行为 【real】
-- [ ] 6.2 Verify 通过且真实运行证据齐全后归档本变更 【static】
+- [x] 6.1 合并到 main，重启现役 serve 后核对 `/rules`「知识保鲜」页签与旧链接行为 【real】
+  - 合并提交 `abeb69b`（`--no-ff`，树与分支头 `7ea619f` 完全相同），已推送；主检出完整门禁 `scripts/verify_repo.py --frontend` 5/5：guardrails 132、hygiene 705 files clean、openspec scanned 20 / hits 0、pytest 1897 passed、frontend built（合并后先由这次门禁重建了 `frontend/dist`，再重启）。
+  - 重启前 `doctor`：PASS 7 / WARN 0 / FAIL 0，`knowledge_sink` PASS；`/health` 的 `lock` 为 null。重启后 `/health`：`status ok`、`version 1.2.0`、`lock null`、`started_at 2026-12-28T12:43:13+08:00`；启动日志无 `knowledge_fts rebuild skipped`、无 WARNING / ERROR。
+  - 现役 HTTP：`GET /api/site/skills` → 404；`GET /api/site/growth-metrics` 的 `live`、`latest_snapshot` 与 4 行 `history` 均不含 `stale_skill_count`；`GET /api/site/connect` 仍返回 `probed_skills` 48 个；`GET /api/site/dream` 的 `preview` 不含 `skill_alerts` / `skill_health_sync`（`recent_events` 里 2026-12-25 那次真实蒸馏的历史 payload 仍含，属历史记录，下一次真实蒸馏后刷新）；`GET /api/site/core-card` 不含「活跃 Skill」节，页头「已登记 Skill」保留。
+  - 现役浏览器（真实 Chromium）：`/rules` 页签为「避坑规则 / 执行规矩 / 待拍板 / 知识保鲜」，「资产保鲜」不存在；「知识保鲜」面板只有「知识笔记保鲜期」一个标题（待复核 0 / 943），整页无「Skill 使用效果」「待检修」字样；旧链接 `/rules?tab=assets&skill=stale` 正常打开「知识保鲜」、无弹窗，`skill=` 被忽略。
+- [x] 6.2 Verify 通过且真实运行证据齐全后归档本变更 【static】
+  - 独立审核（第 1 轮）通过、无阻塞项。`openspec archive` 后逐 Requirement 对账：`control-plane-console` 的 5 条 MODIFIED、3 条 REMOVED、4 条 ADDED 与 `rule-lineage` 的 1 条 REMOVED、1 条 ADDED 全部落到基线；`openspec validate --all --strict` 通过。

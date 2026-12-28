@@ -68,7 +68,7 @@
 
 ## Migration Plan
 
-无数据库结构变更、无数据迁移、不修存量数据。上线后：旧 `skill_assets` 计数与健康态保持原值；下一次周五蒸馏写出的周快照 `stale_skill_count` 为 0，且任何接口都不再输出该列；`record_outcome` 不再触碰 `skill_assets`。回滚：revert 本次提交即可（无持久状态变化）。
+无数据库结构变更、无数据迁移、不修存量数据。上线后：旧 `skill_assets` 计数与健康态保持原值；下一次周五蒸馏写出的周快照 `stale_skill_count` 为 0，且任何接口都不再输出该列；`record_outcome` 不再触碰 `skill_assets`。回滚：revert 本次提交即可。回滚后仍会留下两类本次上线期间产生的持久状态：一是新写入的周快照行里 `stale_skill_count` 为 0（列本身未动，回滚后会继续输出这个 0）；二是启动探测的 `upsert_skill_asset` 已把带本地目录的 `retired` / `external` 行改回 `active`（这是本变更的预期行为，回滚不会改回去）。两者都不需要修复。
 
 ## Open Questions
 

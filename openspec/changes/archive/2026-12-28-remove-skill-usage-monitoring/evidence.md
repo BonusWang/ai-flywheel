@@ -13,7 +13,7 @@
 
 ### 2.1 后端
 
-方法：`git archive 89022e0 backend tests` 导出基线树到仓外临时目录，再把本变更最终的 11 个改动测试文件覆盖进去，`PYTHONPATH` 指向基线导出树（运行前核对 `ai_flywheel.__file__` 指到导出树），运行这 11 个文件：
+方法：`git archive 89022e0 backend tests docs profile pyproject.toml flywheel.yaml.example` 导出基线树到仓外临时目录，再把本变更最终的 11 个改动测试文件覆盖进去，`PYTHONPATH` 指向基线导出树（运行前核对 `ai_flywheel.__file__` 指到导出树），运行这 11 个文件：
 
 ```
 19 failed, 129 passed in 50.87s
