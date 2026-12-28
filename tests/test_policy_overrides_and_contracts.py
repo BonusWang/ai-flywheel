@@ -2003,11 +2003,18 @@ def test_slimmed_rules_page_copy_matches_the_recorded_counts():
     """The slimmed copy has one fixed count; any string growing back fails here."""
     import importlib.util
 
-    script = next(
-        REPO_ROOT.glob("openspec/changes/**/feat-slim-rules-page-copy/evidence/count_copy.py"),
-        None,
+    matches = [
+        path
+        for pattern in (
+            "openspec/changes/feat-slim-rules-page-copy/evidence/count_copy.py",
+            "openspec/changes/archive/*-feat-slim-rules-page-copy/evidence/count_copy.py",
+        )
+        for path in REPO_ROOT.glob(pattern)
+    ]
+    assert len(matches) == 1, (
+        f"expected one feat-slim-rules-page-copy evidence script, found {matches}"
     )
-    assert script is not None, "the feat-slim-rules-page-copy evidence script is missing"
+    script = matches[0]
     spec = importlib.util.spec_from_file_location("slim_copy_count", script)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
