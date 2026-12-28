@@ -30,3 +30,31 @@
 
 - **WHEN** 按 `.claude/skills/verify/SKILL.md` 执行静态门禁与运行期烟测
 - **THEN** 报告逐条以 [real] / [test] / [static] / [unknown] 标注证据等级与来源，写明未验证范围；任一步失败即停止并原样给出错误
+
+## MODIFIED Requirements
+
+### Requirement: 仓库门禁的集中阳性对照注册表与目录缺失根守卫
+
+仓库 SHALL 在单一位置登记「会给出干净 / 通过结论的检查器 → 已知必坏样本」，由 `scripts/verify_repo.py` 每次运行（含 `--core-only`）先执行这段自检；任一检查器对必坏样本返回 0 条 MUST 使门禁失败并在输出中指出是哪个检查器。注册表 MUST 同时登记目录缺失根守卫：目录缺失时扫描入口必须抛错而不是返回 0 条。
+
+本条关于「单一位置登记」与「每个检查器登记必坏样本」的要求，仅适用于 `scripts/verify_repo.py` 的静态门禁检查器及其 `scripts/guardrail_registry.py` 注册表；运行期烟测 `scripts/verify_smoke.py` 是独立的第二道运行期门禁，其对照（必坏样本与干净样本）随每次运行先执行并写在脚本内，不登记进该注册表，其检查器不在本条的登记范围内。
+
+- 注册表 MUST 覆盖卫生检查家族（全部个人路径与身份模式、全部凭据标签、UTF-8 BOM、死代码标记、生产 sleep hook token、CHANGELOG 标题规则）、结构不变量家族（循环依赖、层级方向、插件隔离、共享叶子向上依赖、重复方法、mixin 冲突、遗留 shim、ad-hoc frontmatter、敏感度解析重复、前端直接 `fetch` / `EventSource` / `catch (any)` / `as any`）、Wiki 校验家族（validator 与领域页校验的每个 issue code）、Wiki 写后后检家族（脚本缺失、lint 失败、D2 失败、D2 阻断）与 Wiki 检查器家族（实践卡去重、领域页合并、领域页与事故卡构建、凭据形态、单表名校验）；
+- 每个检查器家族 MUST 登记至少一个会输出干净 / 通过结论的样本（防止检查器恒报错），每个检查器 / 问题码 MUST 登记至少一个已知必坏样本；
+- pytest MUST 断言注册表对活清单的覆盖完备：新增卫生模式、凭据标签、validator / postflight issue code 或检查器家族而未登记必坏样本时测试失败；
+- 自检探针只使用内存样本或临时目录，MUST NOT 读取或写入真实知识库、数据库或个人配置。
+
+#### Scenario: 每个登记检查器都能拦截其必坏样本
+
+- **WHEN** 门禁运行阳性对照自检
+- **THEN** 注册表中的每个必坏样本都至少得到 1 条发现；任一检查器得到 0 条时门禁判为失败，并在明细中列出该检查器 id 与原因
+
+#### Scenario: 目录缺失根守卫成立
+
+- **WHEN** 门禁运行根守卫检查
+- **THEN** 每个登记的扫描入口在目标缺失、不是仓库根、凭据形态不可用、项目目录缺失、Schema 缺失、索引缺失或合同版本不支持时抛出预期错误，任一未抛出即门禁失败
+
+#### Scenario: 活清单新增检查项未登记必坏样本时测试失败
+
+- **WHEN** 仓库新增一个卫生模式、凭据标签、validator / postflight issue code 或检查器家族，而注册表没有对应的必坏样本
+- **THEN** pytest 的注册表完整性测试失败并指出缺失项

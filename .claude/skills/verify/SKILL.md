@@ -41,7 +41,7 @@ python scripts/verify_smoke.py --controls-only   # 只跑阳性对照，自检�
 python scripts/verify_smoke.py --python <path>   # 指定解释器（或设置 FLYWHEEL_PYTHON）
 ```
 
-脚本每次先跑阳性对照（不可达端口、返回 HTTP 500、错误形状、错误版本、非 JSON 的桩服务都必须让健康探针失败，合法桩必须通过；doctor / MCP 校验器同样配必有样本与干净样本）。随后启动真实产物并主动尝试弄坏：
+脚本每次先跑阳性对照（不可达端口、返回 HTTP 500、错误形状、错误版本、非 JSON 的桩服务都必须让健康探针失败，合法桩必须通过；doctor / MCP 校验器同样配必坏样本与干净样本）。随后启动真实产物并主动尝试弄坏：
 
 - **CLI**：新鲜临时 base-dir（无 `flywheel.yaml`）跑 `doctor --json`，校验报告形状且只读不落文件；空配置文件按默认值接受；格式错误 YAML 退出 1 且无 traceback；`local_markdown_wiki` 知识根缺失时 doctor 退出 1 并报 fail-closed。
 - **MCP stdio**：`initialize` 握手、7 个工具与 4 个资源齐全；畸形 JSON 行不使服务退出；缺参工具调用返回结构化错误；重复 `flywheel_register_session` 幂等（数据库仅 1 行）；stdin EOF 正常退出。
