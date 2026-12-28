@@ -31,7 +31,6 @@ from ai_flywheel.adapters.runners.contracts import (
 )
 from ai_flywheel.adapters.runners.experience import (
     EXPERIENCE_CANDIDATE_LIMIT,
-    EXPERIENCE_KINDS,
     normalize_experience_candidates as _normalize_experience_candidates,
 )
 from ai_flywheel.core.markdown_utils import parse_frontmatter

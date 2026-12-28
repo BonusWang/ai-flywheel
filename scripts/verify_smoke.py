@@ -599,7 +599,6 @@ def _check_cli_config_inputs(python_exe: str) -> Check:
         base = Path(tmp)
         empty_path = base / "empty.yaml"
         empty_path.write_bytes(b"")
-        before = _files_under(base)
         empty_proc = run_cli(python_exe, base, ["doctor", "--json"], config_path=empty_path)
         if empty_proc.returncode != 0:
             return Check(
