@@ -226,6 +226,32 @@ describe('GovernancePage tab list', () => {
     expect(tab).toHaveTextContent('知识保鲜0')
   })
 
+  it('titles the 知识保鲜 alert dot 待复核笔记 and keeps the retired Skill repair wording out', async () => {
+    const user = userEvent.setup()
+    // An expired core card raises the hint dot before the tab has loaded.
+    vi.mocked(api.growthMetrics).mockResolvedValueOnce({
+      live: {
+        red_count: 0,
+        observing_pool_count: 0,
+        self_catch_rate: 0,
+        active_rule_count: 0,
+        dormant_rule_count: 0,
+        open_dissent_count: 0,
+        expired_card_count: 1,
+        sample_sufficient: false,
+      },
+    })
+    render(renderPage())
+    const tablist = screen.getByRole('tablist', { name: '规则与规矩视图切换' })
+    const tab = within(tablist).getByRole('tab', { name: /知识保鲜/ })
+    const dot = await within(tab).findByTitle('待复核笔记')
+    expect(dot).toHaveClass('bg-amber')
+
+    await user.click(tab)
+    expect(await screen.findByRole('heading', { name: '知识笔记保鲜期' })).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('待检修')
+  })
+
   it('opens 知识保鲜 from the doc deep link with that filter pressed', async () => {
     // `/rules?tab=assets&doc=expired` resolves to this intent; a stale `skill=` adds nothing to it.
     const intent: RouteIntent = { rulesTab: 'assets', assetsDocFilter: 'expired', nonce: 1 }
