@@ -329,6 +329,8 @@ delivery:
 | 文档 | 内容说明 |
 |---|---|
 | [`AGENTS.md`](./AGENTS.md) | 包依赖方向、唯一事实源、P00–P07 副作用契约、8 条不可协商护栏与跨层核对清单 |
+| [`docs/PRODUCT.md`](./docs/PRODUCT.md) | 产品定位、范围边界（In Scope / Non-Goals）与演进取舍原则 |
+| [`docs/SECURITY.md`](./docs/SECURITY.md) | 威胁模型：可信边界、安全红线、明确非威胁与变更校验底线 |
 | [`docs/methodology.md`](./docs/methodology.md) | 证据分级、规则晋升与抗熵增方法论说明 |
 | [`docs/data-model.md`](./docs/data-model.md) · [`docs/schema.sql`](./docs/schema.sql) | SQLite 数据模型说明与权威 DDL |
 | [`docs/architecture-governance/ADR.md`](./docs/architecture-governance/ADR.md) | 架构治理与插件隔离决策记录 |
