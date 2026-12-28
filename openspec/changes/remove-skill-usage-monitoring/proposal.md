@@ -9,12 +9,12 @@
 ## What Changes
 
 - **控制台「知识保鲜」**：`/rules` 第四个页签更名「知识保鲜」（页签键与深链 `?tab=assets` 保留），页签数字与未加载时的提示点只由待复核知识笔记决定；面板只保留「知识笔记保鲜期」单栏并占满整行，删除「Skill 使用效果」栏、Skill 计数、Skill 筛选、Skill 详情抽屉与顶部 Skill 摘要；`/rules` 深链不再产生或消费 `skill` 查询参数；周五蒸馏卡片删除「Skill 提醒」与说明里的 Skill 字样；前端去掉 `api.listSkills()` 及相关类型与标签。
-- **控制面接口**：退役 `GET /api/site/skills`；`GET /api/site/growth-metrics` 的 `live` 不再返回 `stale_skill_count`；`GET /api/site/dream` 预览与 `POST /api/site/dream/run` 结果不再包含 `skill_alerts`、`skill_health_sync` 与「Skill 清理/检修建议」提案，周五蒸馏不再改写 `skill_assets`。
+- **控制面接口**：退役 `GET /api/site/skills`；`GET /api/site/growth-metrics` 的 `live` 不再返回 `stale_skill_count`，其快照行（`latest_snapshot` / `history`）与周五蒸馏执行结果里的 `snapshot` 也不再输出该列（`flywheel_metrics_snapshots.stale_skill_count` 列保留：新快照写 0，存量行不修复）；`GET /api/site/dream` 预览与 `POST /api/site/dream/run` 结果不再包含 `skill_alerts`、`skill_health_sync` 与「Skill 清理/检修建议」提案，周五蒸馏不再改写 `skill_assets`。
 - **回执 Skill 归因**：`record_outcome` 继续在 outcome 与回执里保存 `used_skills`（可追溯），但不再写入 `skill_assets` 计数、`last_used_at` 或 `health_state`，也不再为未知 Skill 建 `observed` 行。
 - **核心索引卡**：删除「活跃 Skill 与实效账本」一节（调用 / 成功回执 / 失败计数与健康态），后续章节顺延为 3；页头「已登记 Skill：N 个」保留；删除 `MAX_CARD_SKILLS`。
-- **配置与文档**：删除 `governance.stale_skill_days`（旧 `flywheel.yaml` 里的该键被忽略、不报错）与 `flywheel.yaml.example` 对应键；同步 MCP 资源说明、README、AGENTS.md、`docs/data-model.md`、`docs/glossary.md`、`openspec/config.yaml` 与 OpenSpec 基线。
+- **配置与文档**：删除 `governance.stale_skill_days`（旧 `flywheel.yaml` 里的该键被忽略、不报错）与 `flywheel.yaml.example` 对应键；同步 MCP 资源说明、README、AGENTS.md、`docs/data-model.md`、`docs/glossary.md`、`openspec/config.yaml` 与 OpenSpec 基线（周五蒸馏不再更新 Skill，相关表述一并删除）。
 
-明确不动：`skill_assets` 表结构与既有迁移（含 v5 一次性启动修复）；Skill 登记、本地目录探测、`retired` / 恢复生命周期、`GET /api/site/skills/{skill_name}/preview`、`SkillPreview` 类型与 Skill 更新面板；知识笔记保鲜（待复核 / 有效 / 已归档）与复核 / 归档操作；存量 `skill_assets` 计数与健康态（不修复、不迁移）；`CHANGELOG.md`。
+明确不动：`skill_assets` 表结构、`flywheel_metrics_snapshots` 表结构与既有迁移（含 v5 一次性启动修复）；Skill 登记、本地目录探测、`retired` / 恢复生命周期、`GET /api/site/skills/{skill_name}/preview`、`SkillPreview` 类型与 Skill 更新面板；知识笔记保鲜（待复核 / 有效 / 已归档）与复核 / 归档操作；存量 `skill_assets` 计数与健康态（不修复、不迁移）；`CHANGELOG.md`。
 
 ## Capabilities
 

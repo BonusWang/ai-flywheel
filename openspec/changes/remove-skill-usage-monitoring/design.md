@@ -32,7 +32,7 @@
 
 3. **页签数字与提示点只算待复核知识笔记。** 已加载时数字取 `countPendingKnowledgeDocs(gov.knowledgeDocs)`；未加载时提示点取 `growth.expired_card_count > 0`。两者口径与「知识笔记保鲜期」标题右侧的 `待复核 N / M` 一致。为什么不沿用 `expired_card_count + stale_skill_count`：`stale_skill_count` 已随接口退役，且该提示的含义从「有待检修 Skill 或待复核笔记」收窄为「存在待复核笔记」。
 
-4. **`GET /api/site/skills` 退役（返回 404），`GET /api/site/skills/{skill_name}/preview` 与 `core/governance.py::list_merged_skills` 一删一留。** 公开仓内该列表接口只有 `useGovernanceData` 一个消费者；预览接口由 Skill 更新面板使用，属于「Skill 本身」。代价：外部脚本再调 `/api/site/skills` 得 404（仓内无此调用）。
+4. **`GET /api/site/skills` 退役（返回 404），`GET /api/site/skills/{skill_name}/preview` 保留，`core/governance.py::list_merged_skills` 随列表接口一起删除。** 公开仓内该列表接口只有 `useGovernanceData` 一个消费者；预览接口由 Skill 更新面板使用，属于「Skill 本身」。代价：外部脚本再调 `/api/site/skills` 得 404（仓内无此调用）。
 
 5. **`record_outcome` 只删归因调用，`used_skills` 字段保留。** outcome 记录、回执载荷与指纹继续包含 `used_skills`（可追溯、可离线汇总），`mcp_server.py` 的 `used_skills` 说明去掉 anti-Skill-theater 措辞。为什么不连字段一起删：删字段会改 outcome 回执指纹与 `RecordOutcomeRequest`，违背「不改写历史回执口径」。
 
@@ -49,25 +49,26 @@
 
 8. **核心索引卡删除第 3 节「活跃 Skill 与实效账本」，后续章节顺延（关键经验卡与时效提醒变为 `## 3.`）；页头 `已登记 Skill：N 个` 保留；删 `MAX_CARD_SKILLS`。** 备选是改为列出全部已登记 Skill（不放计数）——被否决：索引卡有 200 行 / 24 KB 硬上限，零调用登记是清单不是指导，且登记清单已在控制台设置页与 `overview.probed_skills`。保留页头数量只是登记总数，不含调用 / 成功 / 失败 / 健康态。代价：既有测试按 `## 4.` 切片的断言需随节号改。
 
-9. **`compute_live_growth_metrics(today_ymd=None)`：删 `stale_skill_days` 形参、`stale_cutoff` 与 `stale_skill_count` 查询与返回键。** `save_metrics_snapshot` 代码不动：它用 `snapshot.get("stale_skill_count", 0)`，dream 不再传该键，落库即 0；`flywheel_metrics_snapshots.stale_skill_count` 列保留（DDL 不动）。为什么不删列：那需要结构迁移，违背约束。
+9. **`compute_live_growth_metrics(today_ymd=None)`：删 `stale_skill_days` 形参、`stale_cutoff` 与 `stale_skill_count` 查询与返回键；快照读取方不再输出该列。** `flywheel_metrics_snapshots.stale_skill_count` 是 NOT NULL 列，DDL 不动（删列需要结构迁移，违背约束），因此：写入方 `save_metrics_snapshot` 固定写 0（不再从入参取值）；读取方 `save_metrics_snapshot` 的返回值、`get_latest_metrics_snapshot` 与 `list_metrics_snapshots` 统一经 `_metrics_snapshot_row` 去掉该键。这一点是 Apply 阶段核实出来的：这些读取方用 `SELECT *`，列会原样回显到 `GET /api/site/growth-metrics` 的 `latest_snapshot` / `history` 和 `POST /api/site/dream/run` 结果的 `snapshot`，只删 `live` 会让退役的指标继续出现在同一份响应里。存量行里的历史值不修复，只是不再输出。备选「只删 `live`、让快照行继续回显」被否决：读取它的只有这条 HTTP 响应，留着就是一个无人消费的退役口径。
 
 10. **删除 `governance.stale_skill_days` 配置键及 `flywheel.yaml.example` 对应键。** `FlywheelConfig` / `GovernanceConfig` 没有 `extra="forbid"`，旧 `flywheel.yaml` 带着这个键照常加载（被忽略）；`flywheel.yaml.example` 与 `FlywheelConfig().model_dump()` 的叶子路径双向对齐测试随之收紧为「不存在该键」。
 
 11. **周五蒸馏的 `stale_skill_days` 参数链一并删除。** `_plan_dream_actions`、`preview_dream_consolidation`、`run_dream_consolidation`、`_select_tier1_preview`、`_execute_tier1` 不再接受 `stale_skill_days` / `skill_days`；`__all__` 去掉 `_collect_skill_alerts`；`_build_proposals` 去掉 `skill_alerts` 形参与对应提案；审计摘要、payload 与返回结果去掉 `skill_health_sync` / `skill_alerts` / `stale_skill_count`。
 
-12. **文档与资源说明同步。** `core/publication.py` 的 `flywheel://core-card` 描述去掉「活跃 Skill 实效账本 / skill effectiveness ledger」；`docs/data-model.md` 把 `skill_assets` 的作用改为「Skill 登记与生命周期」；`docs/glossary.md` 的 `dream` 行去掉「同步 21 天 Skill 健康态」，核心索引卡行去掉「Skill 实效」；`README.md`、`AGENTS.md`、`openspec/config.yaml` 的「资产保鲜」改「知识保鲜」并删除 Skill 调用监控表述。
+12. **文档与资源说明同步。** `core/publication.py` 的 `flywheel://core-card` 描述去掉「活跃 Skill 实效账本 / skill effectiveness ledger」；`mcp_server.py` 的 `used_skills` 说明改为「仅随 outcome 留痕」；`docs/data-model.md` 把 `skill_assets` 的作用改为「Skill 登记与生命周期」并注明计数 / 健康态列冻结，给 `flywheel_metrics_snapshots` 注明 `stale_skill_count` 列冻结；`docs/glossary.md` 的 `dream` 行去掉「同步 21 天 Skill 健康态」，核心索引卡行去掉「Skill 实效」；`README.md`、`AGENTS.md`、`openspec/config.yaml` 的「资产保鲜」改「知识保鲜」，并删除「周五蒸馏更新 Skill」「回执记录 Skill 真实调用」等 Skill 调用监控表述（P05 阶段矩阵同步）。
 
 ## Risks / Trade-offs
 
 - **外部消费者**：若仓外脚本调用 `GET /api/site/skills` 会得到 404。仓内无其他调用者；`/api/site/skills/{name}/preview` 保留。回滚只需 revert 代码。
-- **存量 `skill_assets` 行**：历史 `failing` / `stale` / `external` 值原样冻结，不再有界面或蒸馏读取它们。若将来要复用这份台账，需要先从 `outcomes.used_skills_json` 重新汇总（`aggregate_skill_usage_from_outcomes` 仍在）。
+- **存量数据**：`skill_assets` 行上历史的 `failing` / `stale` / `external` 值与 `flywheel_metrics_snapshots.stale_skill_count` 的历史值原样冻结，不再有界面或蒸馏读取它们，也不做修复。若将来要复用这份台账，需要先从 `outcomes.used_skills_json` 重新汇总（`aggregate_skill_usage_from_outcomes` 仍在）；`stale_skill_count` 列的删除留到下一次开迁移时处理。
 - **旧配置键**：`governance.stale_skill_days` 被静默忽略，不影响任何行为；如果维护者的 `flywheel.yaml` 里有它，不会报错，也不会被读。
 - **测试夹具**：多处后端测试原先靠 `record_skill_usage` 或 `record_outcome(used_skills=...)` 造台账行；停记后改为直接 `upsert_skill_asset` 或 SQL 构造行。v5 迁移测试原依赖 `record_outcome(used_skills=...)` 自动建档，改为先 `upsert_skill_asset` 再 `UPDATE` 旧口径计数。
 - **核心索引卡节号**：`## 4.` → `## 3.` 会改派生卡文本；下游若按节号解析索引卡需同步（仓内只有测试按节号切片）。
+- **快照读取方**：`GET /api/site/growth-metrics` 的 `latest_snapshot` / `history` 与蒸馏结果的 `snapshot` 少一个键；仓内前端类型（`GrowthMetricsPayload` 只有 `live`、`DreamResult` 没有 `snapshot`）不读它们，外部脚本若取该键需自行停止。
 
 ## Migration Plan
 
-无数据库结构变更、无数据迁移、不修存量数据。上线后：旧 `skill_assets` 计数与健康态保持原值；下一次周五蒸馏写出的周快照 `stale_skill_count` 为 0；`record_outcome` 不再触碰 `skill_assets`。回滚：revert 本次提交即可（无持久状态变化）。
+无数据库结构变更、无数据迁移、不修存量数据。上线后：旧 `skill_assets` 计数与健康态保持原值；下一次周五蒸馏写出的周快照 `stale_skill_count` 为 0，且任何接口都不再输出该列；`record_outcome` 不再触碰 `skill_assets`。回滚：revert 本次提交即可（无持久状态变化）。
 
 ## Open Questions
 

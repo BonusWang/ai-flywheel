@@ -118,7 +118,7 @@ Web 控制台 SHALL 遵循统一的工作台交互规范（浅/深双主题一�
 ### Requirement: 控制面 Skill 使用监控接口与周五蒸馏输出退役
 控制面 SHALL 退役 Skill 使用监控的读取与输出路径，同时保留 Skill 的登记与生命周期：
 - `GET /api/site/skills` MUST 退役并不再注册；`GET /api/site/skills/{skill_name}/preview` 保留；
-- `GET /api/site/growth-metrics` 返回的 `live` MUST NOT 包含 `stale_skill_count`；
+- `GET /api/site/growth-metrics` 的 `live` MUST NOT 包含 `stale_skill_count`；同一响应的快照行（`latest_snapshot` 与 `history` 各项）以及 `POST /api/site/dream/run`（`dry_run: false`）结果中的 `snapshot` MUST NOT 包含该键。`flywheel_metrics_snapshots` 表的该列保留：新写入的快照 MUST 存 0，存量行的值 MUST NOT 被修复；
 - `GET /api/site/dream` 的只读预览与 `POST /api/site/dream/run` 的结果 MUST NOT 包含 `skill_alerts`、`skill_health_sync`，`proposals` MUST NOT 含以「Skill 清理/检修建议」开头的条目；`dream_completed` 审计事件摘要与 payload MUST NOT 含 Skill 健康态统计；
 - 周五蒸馏（预览与执行）MUST NOT 改写 `skill_assets` 的 `health_state` 或计数；`capabilities.skills_dirs` 的本地探测、登记与 `retired` / 恢复生命周期保持。
 
@@ -129,6 +129,10 @@ Web 控制台 SHALL 遵循统一的工作台交互规范（浅/深双主题一�
 #### Scenario: 增长指标不再输出 Skill 闲置数
 - **WHEN** 客户端请求 `GET /api/site/growth-metrics`
 - **THEN** `live` 含 `expired_card_count` 等既有字段，MUST NOT 含 `stale_skill_count`
+
+#### Scenario: 存量快照行不再输出 Skill 闲置数且不被修复
+- **WHEN** 数据库中某条 `flywheel_metrics_snapshots` 行的 `stale_skill_count` 仍留有退役前的非零值，客户端请求 `GET /api/site/growth-metrics`
+- **THEN** `latest_snapshot` 与 `history` 中该行的其余字段照常返回，但 MUST NOT 含 `stale_skill_count` 键；数据库中该行的值保持不变，此后新写入的快照在该列存 0
 
 #### Scenario: 周五蒸馏不输出也不改写 Skill 监控字段
 - **WHEN** 存在 `health_state = 'failing'` 或长期零调用的 `skill_assets` 行，客户端调用 `GET /api/site/dream` 或 `POST /api/site/dream/run`
