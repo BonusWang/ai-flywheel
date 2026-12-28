@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { GovernancePage } from './GovernancePage'
+import type { RouteIntent } from '../App'
 import { api } from '../api'
 import { driveTabListKeyboard, expectTabListContract } from '../test/tabAssertions'
 
@@ -95,12 +96,13 @@ vi.mock('../api', () => ({
 
 afterEach(cleanup)
 
-function renderPage() {
+function renderPage(intent?: RouteIntent) {
   return (
     <GovernancePage
       refreshToken={0}
       onGlobalRefresh={() => {}}
       overview={null}
+      intent={intent}
     />
   )
 }
@@ -188,6 +190,59 @@ describe('GovernancePage tab list', () => {
     expect(tab).toHaveTextContent('知识保鲜2')
     expect(api.listKnowledge).toHaveBeenCalledTimes(1)
     expect(screen.getByText(/待复核笔记\s*2/)).toBeInTheDocument()
+  })
+
+  it('ignores legacy Skill ledger counts in the 知识保鲜 tab count and alert dot', async () => {
+    const user = userEvent.setup()
+    // A growth payload cached from before the retirement can still carry the Skill count.
+    const legacyLive = {
+      red_count: 0,
+      observing_pool_count: 0,
+      self_catch_rate: 0,
+      active_rule_count: 0,
+      dormant_rule_count: 0,
+      open_dissent_count: 1,
+      expired_card_count: 0,
+      sample_sufficient: false,
+      stale_skill_count: 3,
+    }
+    vi.mocked(api.growthMetrics).mockResolvedValueOnce({ live: legacyLive })
+    vi.mocked(api.listKnowledge).mockResolvedValueOnce({
+      sink_type: '',
+      root: '',
+      documents: [{ doc_path: 'notes/fresh.md', title: '有效笔记', size_bytes: 1, is_expired: false }],
+    })
+    render(renderPage())
+    const tablist = screen.getByRole('tablist', { name: '规则与规矩视图切换' })
+    // The 待拍板 hint dot proves the growth payload has already been applied.
+    expect(await screen.findByTitle('存在待拍板错题、分歧或异常线索')).toBeInTheDocument()
+    const tab = within(tablist).getByRole('tab', { name: /知识保鲜/ })
+    // No pending note: no alert dot for the legacy Skill count, and no number before loading.
+    expect(within(tab).queryByTitle(/Skill|待复核/)).not.toBeInTheDocument()
+    expect(tab).not.toHaveTextContent(/\d/)
+
+    await user.click(tab)
+    expect(await screen.findByText(/所有知识笔记状态良好/)).toBeInTheDocument()
+    expect(tab).toHaveTextContent('知识保鲜0')
+  })
+
+  it('opens 知识保鲜 from the doc deep link with that filter pressed', async () => {
+    // `/rules?tab=assets&doc=expired` resolves to this intent; a stale `skill=` adds nothing to it.
+    const intent: RouteIntent = { rulesTab: 'assets', assetsDocFilter: 'expired', nonce: 1 }
+    vi.mocked(api.listKnowledge).mockResolvedValueOnce({
+      sink_type: '',
+      root: '',
+      documents: [
+        { doc_path: 'notes/pending-a.md', title: '待复核甲', size_bytes: 1, is_expired: true },
+        { doc_path: 'notes/fresh.md', title: '有效笔记', size_bytes: 1, is_expired: false },
+      ],
+    })
+    render(renderPage(intent))
+    expect(await screen.findByRole('heading', { name: '知识笔记保鲜期' })).toBeInTheDocument()
+    const group = screen.getByRole('group', { name: '笔记保鲜状态筛选' })
+    expect(within(group).getByRole('button', { name: /待复核/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('notes/pending-a.md')).toBeInTheDocument()
+    expect(screen.queryByText('notes/fresh.md')).not.toBeInTheDocument()
   })
 
   it('keeps a half-filled new-rule form across a tab switch', async () => {
