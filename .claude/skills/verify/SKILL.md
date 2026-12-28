@@ -29,7 +29,7 @@ python scripts/verify_repo.py --frontend   # 改动涉及前端时追加前端 t
 
 它覆盖：阳性对照与目录根守卫、公开仓卫生扫描（含 `.md` / `.svg` / `.sql` 与最小扫描数下限）、OpenSpec 严格校验、pytest 通过数与最小下限、可选前端构建。底层单项命令供定位使用：`pytest tests -q`、`openspec validate --all --strict`、`cd frontend && npm run build`。
 
-耗时：完整门禁数分钟；`--core-only` 更快。最终门禁必须在最后一份文档与 PR 正文定稿后、于最终树重跑。
+耗时：完整门禁约数分钟至十分钟（视 pytest 规模而定）；`--core-only` 更快；运行期烟测通常十几秒到半分钟。最终门禁必须在最后一份文档与 PR 正文定稿后、于最终树重跑。
 
 ## 2. Real Runtime Smoke & Edge-Case Breakage
 
