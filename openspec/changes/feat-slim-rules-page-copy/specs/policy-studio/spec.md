@@ -19,4 +19,4 @@
 
 #### Scenario: 固定口径统计不超过基线
 - **WHEN** 对变更目录 `evidence/policy_baseline.yaml`、当前 `profile/policies/anti_laziness.yaml` 与 `evidence/frontend_after.json` 运行 `evidence/count_copy.py`
-- **THEN** 内置策略总长度 MUST 不高于基线 402 字（本次 343 字），公开默认页面合计 MUST 不高于基线 1057 字（本次 672 字）
+- **THEN** 内置策略总长度 MUST 为 343 字（基线 402 字），公开默认页面合计 MUST 为 689 字（基线 1057 字）

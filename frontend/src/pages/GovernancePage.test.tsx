@@ -368,5 +368,9 @@ describe('GovernancePage tab list', () => {
     // Discard so the module-level draft cache does not leak into another test.
     await user.click(screen.getByRole('button', { name: /放弃修改/ }))
     await waitFor(() => expect(screen.getByLabelText('反偷懒策略 YAML')).toHaveValue('policy_id: anti_laziness\nversion: 1\n'))
+
+    // The preview toggle keeps 预览 in its title so the narrow-screen name still names the object.
+    await user.click(screen.getByTitle('收起预览'))
+    expect(screen.getByTitle('显示预览')).toHaveAttribute('aria-pressed', 'false')
   })
 })

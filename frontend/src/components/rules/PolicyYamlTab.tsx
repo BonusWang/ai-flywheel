@@ -444,7 +444,7 @@ export const PolicyYamlTab: React.FC<{
       setTexts((prev) => ({ ...prev, [policyId]: { loaded: storedText, draft: storedText } }))
       setRefusal(null)
       onPolicySaved(result.policy)
-      toast.push('已删覆盖')
+      toast.push('覆盖已删，恢复默认')
     } catch (err: unknown) {
       toast.push({ message: errorMessage(err, '恢复失败'), tone: 'error' })
     } finally {
@@ -568,7 +568,7 @@ export const PolicyYamlTab: React.FC<{
           )}
           {overrideCount > 0 && (
             <span className="wb-dot-sep shrink-0 text-[11.5px] text-ink-3">
-              共{overrideCount}覆盖
+              共{overrideCount}网页覆盖
             </span>
           )}
         </div>
@@ -594,7 +594,7 @@ export const PolicyYamlTab: React.FC<{
             type="button"
             onClick={() => setShowPreview((v) => !v)}
             aria-pressed={showPreview}
-            title={showPreview ? '收起' : '显示'}
+            title={showPreview ? '收起预览' : '显示预览'}
             className={`pressable inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-[12px] font-medium ${
               showPreview
                 ? 'border-accent/35 bg-accent-softer text-accent-ink'

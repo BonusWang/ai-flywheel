@@ -112,8 +112,8 @@
     {
       "id": "toast.reset",
       "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
-      "text": "已删覆盖",
-      "chars": 4
+      "text": "覆盖已删，恢复默认",
+      "chars": 9
     },
     {
       "id": "err.reset",
@@ -196,8 +196,8 @@
     {
       "id": "meta.override_count",
       "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
-      "text": "共1覆盖",
-      "chars": 4
+      "text": "共1网页覆盖",
+      "chars": 6
     },
     {
       "id": "tip.wrap_off",
@@ -214,14 +214,14 @@
     {
       "id": "tip.preview_hide",
       "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
-      "text": "收起",
-      "chars": 2
+      "text": "收起预览",
+      "chars": 4
     },
     {
       "id": "tip.preview_show",
       "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
-      "text": "显示",
-      "chars": 2
+      "text": "显示预览",
+      "chars": 4
     },
     {
       "id": "tip.discard_dirty",
@@ -322,8 +322,8 @@
     {
       "id": "preview.anti.note",
       "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
-      "text": "路由：未命中基线/轻量，命中执行/深审",
-      "chars": 19
+      "text": "路由：未命中触发词走基线/轻量，命中走执行/深审",
+      "chars": 24
     },
     {
       "id": "preview.prefs.title",
@@ -334,8 +334,8 @@
     {
       "id": "preview.prefs.empty",
       "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
-      "text": "不注入：开关关或维度空",
-      "chars": 11
+      "text": "不注入：开关关或维度全空",
+      "chars": 12
     },
     {
       "id": "preview.gates.title",

@@ -34,13 +34,13 @@ function policyCopy(policyId: PolicyId): PolicyCopy {
     return {
       title: '注入预览',
       empty: '不注入：开关/分段关或规则空',
-      note: '路由：未命中基线/轻量，命中执行/深审',
+      note: '路由：未命中触发词走基线/轻量，命中走执行/深审',
     }
   }
   if (policyId === 'user_preferences') {
     return {
       title: '协作偏好预览',
-      empty: '不注入：开关关或维度空',
+      empty: '不注入：开关关或维度全空',
     }
   }
   return {

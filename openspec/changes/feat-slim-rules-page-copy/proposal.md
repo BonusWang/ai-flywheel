@@ -4,9 +4,9 @@
 
 ## What Changes
 
-- 精简 `frontend/src/pages/GovernancePage.tsx`、`frontend/src/components/rules/PolicyYamlTab.tsx`、`frontend/src/components/rules/PolicyPreviewPane.tsx` 的 68 条计数字符串（655 → 329 字，降 49.8%）；全部功能提示、状态、空态、错误与覆盖说明保留原意，页面标题、页签、策略/来源/模式标签、字段名、`policy_id`、结构键、后端状态值、按钮文案与 aria 标签不变。
+- 精简 `frontend/src/pages/GovernancePage.tsx`、`frontend/src/components/rules/PolicyYamlTab.tsx`、`frontend/src/components/rules/PolicyPreviewPane.tsx` 的 68 条计数字符串（655 → 346 字，降 47.2%）；全部功能提示、状态、空态、错误与覆盖说明保留原意，页面标题、页签名称、策略名、预览模式标签、字段名、`policy_id`、结构键、后端状态值、按钮文案与 aria 标签不变；来源标签与保存状态等可见文案只缩短措辞并保留原意（如 `profile_override` 来源标签「个人配置覆盖」→「个人覆盖」、保存状态「与服务器一致」→「一致」，逐条见 `mapping.md`）。
 - 精简内置 `profile/policies/anti_laziness.yaml` 的 `description`、3 条 `baseline.rules` 与 4 条 `execution.rules` 文案（402 → 343 字，降 14.7%）；`policy_id`、`name`、`version`、`enabled`、`tag`、规则条数与 22 个 `execution.trigger_keywords` 不变，逐条约束见 `mapping.md`。
-- 固定同口径计数脚本与前后清单（见 `evidence/`）：公开默认页面（内置策略 343 + 前端 329）由 1057 → 672 字，降 36.4%；实际实例挂载外部个人覆盖包时页面文案由该覆盖包自行维护，不在本仓公开计数内，也不按 50% 宣称。
+- 固定同口径计数脚本与前后清单（见 `evidence/`）：公开默认页面（内置策略 343 + 前端 346）由 1057 → 689 字，降 34.8%；实际实例挂载外部个人覆盖包时页面文案由该覆盖包自行维护，不在本仓公开计数内，也不按 50% 宣称。
 - 仅改文案与计数证据；不改后端、数据库、HTTP 路由、MCP 工具、配置键、字段契约与运行中配置。
 
 ## Capabilities
