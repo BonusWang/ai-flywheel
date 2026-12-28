@@ -345,14 +345,16 @@ delivery:
 | [`docs/glossary.md`](./docs/glossary.md) | 核心术语与状态名词表 |
 | [`CHANGELOG.md`](./CHANGELOG.md) | 版本演进历史与迁移说明 |
 
-提交或验收前，使用仓库内置门禁脚本一次性校验公开仓卫生、OpenSpec 规格、全量单元测试（含跨层与插件隔离架构不变量）以及前端构建；改动写入链路、API、CLI 或脚本时，再运行隔离的运行期烟测（临时 base-dir 与空闲端口，不接触运行中的服务与真实数据），完整验证流程见 [`.claude/skills/verify/SKILL.md`](./.claude/skills/verify/SKILL.md)：
+提交或验收前，使用仓库内置门禁脚本一次性校验公开仓卫生、OpenSpec 规格、全量单元测试（含跨层与插件隔离架构不变量）以及前端构建；改动写入链路、API、CLI 或脚本时，再运行隔离的运行期烟测（临时 base-dir 与空闲端口，不接触运行中的服务与真实数据）：
 
 ```bash
 python scripts/verify_repo.py --core-only  # 快速内核门禁（跳过 tests/plugins）
 python scripts/verify_repo.py              # 全量后端门禁（含 Wiki Schema 与飞书插件套件）
 python scripts/verify_repo.py --frontend   # 全量门禁 + 前端构建
-python scripts/verify_smoke.py             # 隔离运行期烟测（阳性对照 + 真实 CLI / serve / MCP）
+python scripts/verify_smoke.py             # 隔离运行期烟测：真实 CLI / serve / MCP，空闲端口与临时数据目录
 ```
+
+完整验证流程（跑什么、失败怎么读、证据等级怎么报）见 [`.claude/skills/verify/SKILL.md`](./.claude/skills/verify/SKILL.md)。
 
 ---
 

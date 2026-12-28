@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Added
+- **Repository verify skill and isolated runtime smoke script** (`.claude/skills/verify/SKILL.md`, `scripts/verify_smoke.py`, `tests/test_verify_smoke.py`): the repository verification loop is documented in one skill — run the static/unit gate (`scripts/verify_repo.py`), run the runtime smoke, and report evidence honestly with grades (`real` / `test` / `static` / `unknown`) and positive-control results; documentation-only changes may skip the runtime smoke but must still run the static gate. `scripts/verify_smoke.py` runs 10 positive controls, then 11 smoke checks that start the real CLI (`doctor` on a fresh base dir, empty and malformed config, missing knowledge root fails closed), the real MCP stdio server (7 tools and 4 resources, malformed JSON lines, structured errors, idempotent registration) and the real FastAPI `serve` process on a free port with a temporary base dir (`/health`, 422 on unknown query params, policy preview edge cases, idempotent seed and session registration, interrupt cleanup and SQLite integrity), without touching the default service port, the real database or local configuration.
+
+### Security
+- **Portal Host/Origin guard and allowlisted CORS** (`core/portal_security.py`, `app.py`, `cli.py`, `config.py`, `runtime.py`, `frontend/vite.config.ts`, `tests/test_portal_host_origin_guard.py`): the portal now rejects any `Host` other than loopback (`127.0.0.1` / `localhost` / `[::1]`, any port) with 400 unless it is listed in `server.allowed_hosts` (default empty); requests with no `Origin` (CLI, hooks, local scripts) still pass, same-origin requests pass, and a third-party `Origin` is rejected with 400 on preflight and 403 on the actual request, neither carrying CORS headers and neither reaching a route. Portal CORS now echoes only origins listed in `server.allowed_origins` (default empty) instead of `*`; the `/mcp` sub-app keeps its previous behavior and is skipped by the portal guard. Binding `serve` to a non-loopback host without `server.allowed_hosts` logs a startup warning naming that key while Host validation still applies, and the Vite dev proxy keeps the browser `Host` (`changeOrigin: false`) so proxied requests remain same-origin.
+
 ## [1.2.1] - 2026-12-28
 
 ### Changed

@@ -144,7 +144,11 @@ python scripts/verify_repo.py --frontend   # ... and the frontend build
 pytest tests -q
 openspec validate --all --strict
 cd frontend && npm run build
+python scripts/verify_smoke.py             # isolated runtime smoke: real CLI / serve / MCP, free port + temp data dir
 ```
+
+The full loop — what to run, how to read a failure, and how to report evidence grades — lives in
+`.claude/skills/verify/SKILL.md`.
 
 `verify_repo.py` is the one command a reviewer runs: it exits non-zero as soon as a check fails,
 never repairs anything, and its hygiene check covers code, docs, config and SVG text. **Why:** a
