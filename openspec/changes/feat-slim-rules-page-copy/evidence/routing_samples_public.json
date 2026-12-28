@@ -1,0 +1,326 @@
+{
+  "summary": {
+    "cases": 47,
+    "positive": 22,
+    "negative": 10,
+    "boundary": 15,
+    "changed": 0,
+    "positive_all_execution": true
+  },
+  "previews": {
+    "baseline": {
+      "old_chars": 127,
+      "new_chars": 99
+    },
+    "execution": {
+      "old_chars": 313,
+      "new_chars": 264
+    }
+  },
+  "cases": [
+    {
+      "kind": "positive",
+      "keyword": "修改",
+      "task": "请帮我处理这个修改相关的任务",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "实现",
+      "task": "请帮我处理这个实现相关的任务",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "修复",
+      "task": "请帮我处理这个修复相关的任务",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "调试",
+      "task": "请帮我处理这个调试相关的任务",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "部署",
+      "task": "请帮我处理这个部署相关的任务",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "重构",
+      "task": "请帮我处理这个重构相关的任务",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "测试",
+      "task": "请帮我处理这个测试相关的任务",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "脚本",
+      "task": "请帮我处理这个脚本相关的任务",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "配置",
+      "task": "请帮我处理这个配置相关的任务",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "沉淀",
+      "task": "请帮我处理这个沉淀相关的任务",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "构建",
+      "task": "请帮我处理这个构建相关的任务",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "压测",
+      "task": "请帮我处理这个压测相关的任务",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "导入",
+      "task": "请帮我处理这个导入相关的任务",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "fix",
+      "task": "please fix this module",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "implement",
+      "task": "please implement this module",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "debug",
+      "task": "please debug this module",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "deploy",
+      "task": "please deploy this module",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "refactor",
+      "task": "please refactor this module",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "test",
+      "task": "please test this module",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "build",
+      "task": "please build this module",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "sql",
+      "task": "please sql this module",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "positive",
+      "keyword": "mcp",
+      "task": "please mcp this module",
+      "baseline": "execution",
+      "after": "execution"
+    },
+    {
+      "kind": "negative",
+      "task": "你好，介绍一下你自己",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "negative",
+      "task": "整理一下会议纪要",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "negative",
+      "task": "总结这篇文章的要点",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "negative",
+      "task": "查看日志文件",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "negative",
+      "task": "解释这段英文的意思",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "negative",
+      "task": "列出当前目录的文件",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "negative",
+      "task": "设计一个按钮颜色",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "negative",
+      "task": "比较两种方案的优缺点",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "negative",
+      "task": "帮我写一封邮件",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "negative",
+      "task": "翻译这句话",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "boundary",
+      "task": "调整表格样式",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "boundary",
+      "task": "打开表格文件看看",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "boundary",
+      "task": "核对表格数据",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "boundary",
+      "task": "代码风格建议",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "boundary",
+      "task": "解释这段代码",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "boundary",
+      "task": "看板架构图",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "boundary",
+      "task": "架构概览说明",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "boundary",
+      "task": "生产环境是什么",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "boundary",
+      "task": "生产线的概念",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "boundary",
+      "task": "线上文档链接",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "boundary",
+      "task": "回滚是什么意思",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "boundary",
+      "task": "数据迁移方案介绍",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "boundary",
+      "task": "数据库写入权限说明",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "boundary",
+      "task": "审计报告格式",
+      "baseline": "baseline",
+      "after": "baseline"
+    },
+    {
+      "kind": "boundary",
+      "task": "架构设计的常见模式",
+      "baseline": "baseline",
+      "after": "baseline"
+    }
+  ]
+}

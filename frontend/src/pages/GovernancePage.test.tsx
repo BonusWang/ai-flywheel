@@ -215,7 +215,7 @@ describe('GovernancePage tab list', () => {
     render(renderPage())
     const tablist = screen.getByRole('tablist', { name: '规则与规矩视图切换' })
     // The 待拍板 hint dot proves the growth payload has already been applied.
-    expect(await screen.findByTitle('存在待拍板错题、分歧或异常线索')).toBeInTheDocument()
+    expect(await screen.findByTitle('有待拍板')).toBeInTheDocument()
     const tab = within(tablist).getByRole('tab', { name: /知识保鲜/ })
     // No pending note: no alert dot for the legacy Skill count, and no number before loading.
     expect(within(tab).queryByTitle(/Skill|待复核/)).not.toBeInTheDocument()

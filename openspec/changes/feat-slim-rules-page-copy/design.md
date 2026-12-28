@@ -1,0 +1,56 @@
+# Design: 精简规则与规矩页说明文案与内置反偷懒策略文案
+
+## Context
+
+本次涉及两类可独立计数的可见文案：前端三个组件内的 68 条固定字符串，以及内置默认策略 `profile/policies/anti_laziness.yaml` 的 `description`、规则与触发词。公开仓库的干净默认页面基线为 1066 字（策略 402 + 前端 664）。实际运行实例若通过 `profile.override_dir` 挂载外部覆盖包，生效策略文本来自该覆盖包；公开仓库不得写入该覆盖包的内容或路径，本变更在该覆盖包一侧另行按同一口径核对并单独提交。
+
+「规则与规矩」页面的可见文案分散在：
+- `frontend/src/pages/GovernancePage.tsx`：页标题、副标题、四个页签、页签角标提示；
+- `frontend/src/components/rules/PolicyYamlTab.tsx`：策略/来源标签、保存与重置反馈、状态、加载/空态、覆盖信息、工具提示、拒绝与未生效提示、图例；
+- `frontend/src/components/rules/PolicyPreviewPane.tsx`：预览标题、模式标签、空态、路由说明、复制与错误提示。
+
+## Goals / Non-Goals
+
+**Goals:**
+- 以固定脚本口径把前端 68 条计数字符串从 664 字压到 330 字（降 50.3%），同时保留全部功能提示、状态、空态、错误与覆盖说明。
+- 把内置默认策略从 402 字压到 343 字（降 14.7%），保持 3 条基线、4 条执行规则与 22 个触发词不变，逐条语义保留。
+- 公开默认页面合计 1066 → 673 字（降 36.9%），在变更目录留下可复算的脚本、前后清单与计数结果。
+- 不改任何交互行为、API、状态迁移、字段名、`policy_id`、结构键、后端状态值、按钮文案与可访问名称。
+
+**Non-Goals:**
+- 不修改后端策略引擎、路由逻辑、渲染函数、HTTP 路由、SQLite、MCP 工具与配置键。
+- 不修改外部个人覆盖包的内容到公开仓库；其文案与触发词变更在私有仓库单独提交，只用同一口径脚本在报告里核对。
+- 不删除任何功能反馈路径或把提示文案移入未计数位置来规避统计。
+- 不追求把页面文案压到基线的 50%；语义完整优先，报告如实给出百分比。
+
+## Decisions
+
+### 1. 固定统计口径与前后清单
+
+- **采用**：`evidence/count_copy.py` 对策略 `description`、所有 `rules[]` 与 `trigger_keywords[]` 逐条取 `len()`（含标点与内部空格）；前端按 `frontend_baseline.json` / `frontend_after.json` 的 68 条清单逐条取 `len()`；模板字符串按 N=1 计；渲染预览是同一策略规则的投影，不重复计；字段名、结构键、`policy_id`、tag、后端状态值、按钮文案与 aria-only 标签不计。
+- **备选：按渲染后页面全文逐字计数**。拒绝：渲染结果随预览模式、面板折叠与实例覆盖变化，无法在同一基线上复算；且预览会与源规则重复计数。
+- **好处**：前后使用同一脚本与同一组清单 id；清单文件本身可由 reviewer 逐条核对；`evidence/counts_baseline_public.json` 与 `evidence/counts_after_public.json` 保留计数明细。
+
+### 2. 前端保留全部 68 条功能文案，只压缩措辞
+
+- **采用**：67 条保留原功能类别并缩短措辞；`GovernancePage.subtitle` 只保留四个视图的概括，删去评价性尾句。按钮文案（保存/放弃修改/恢复默认/新增规则等）、aria 标签、字段名与后端状态值不动；工具提示保留但缩短，空态/错误/toast 均保留原因与后果。
+- **备选：删除低价值 tooltip 或合并 toast**。拒绝：会减少可发现的操作说明，且把文案从清单中移除会改变计数口径；本次以缩短措辞达到压缩目标。
+- **取舍**：极简措辞依赖上下文（例如预览面板的“未命中/命中”对应下方触发路由说明），但 `mapping.md` 逐条记录原意映射；测试覆盖页面标签、模式切换与预览文本渲染。
+
+### 3. 内置默认策略保持结构与触发词不动
+
+- **采用**：`description` 与 7 条规则按原文约束逐条改写精简，保留 `version`、`name`、`enabled`、`tag`、3/4 条规则与 22 个触发词原值；`execution.trigger_keywords` 一项不改，因此模式路由前后完全一致。
+- **备选：像外部覆盖包那样合并触发词词干**。拒绝：公开默认策略被 `test_the_public_policies_are_the_unified_three_plus_four_backbone` 钉住 22 个触发词与唯一性，且合并会改变边界任务的路由；外部覆盖包的词干合并与边界新命中在私有报告单独如实列出。
+- **语义保留核对**：47 条样例（22 正例 + 10 负例 + 15 边界）用真实内核 `PolicyEngine._keyword_matches` 对比，变化 0 条；预览文本字符数 baseline 127→99、execution 313→264，段落与条数不变。
+
+### 4. 不宣称达到 50%
+
+公开默认页面由 1066 降至 673 字，降幅 36.9%；前端单项降 50.3%，内置策略降 14.7%。剩余字符中固定 token（`real/test/static/unknown`、22 个中英文触发词）与全部功能提示构成压缩下限；语义完整优先，报告按实际数字写明，不写成“达 50%”。带外部覆盖包的实例页面在私有报告中按同一口径给出实际值。
+
+## 验证方式与证据等级
+
+- 计数复算：`evidence/count_copy.py` 对基线/新清单与策略文件输出公开默认 1066→673 字【test】。
+- 后端测试：`tests/test_policy_overrides_and_contracts.py`、`test_governance_hygiene_and_core_card.py`、`test_tiered_preflight_routing.py`、`test_policy_yaml_and_rule_apis.py`、`test_arch_invariants.py`【test】。
+- 前端：`GovernancePage.test.tsx` 与 `npm run build`【test】。
+- 仓库门禁：`python scripts/verify_repo.py --frontend`【test】。
+- 浏览器视觉排版与运行中 8765 实例未重启核对：本次未验证【unknown】。

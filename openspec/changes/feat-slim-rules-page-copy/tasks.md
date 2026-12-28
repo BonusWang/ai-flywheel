@@ -1,0 +1,8 @@
+## 实施与验收
+
+- [x] 1. 清点三处前端文案与内置 `anti_laziness` 策略，建立 68 条前端基线清单（664 字）与策略基线（402 字），保存固定口径脚本与前后清单到 `evidence/`【test】
+- [x] 2. 精简 `GovernancePage.tsx`、`PolicyYamlTab.tsx`、`PolicyPreviewPane.tsx` 的 68 条说明/状态/空态/错误/提示文案，前端总计 664 → 330 字，保持按钮文案、字段名、`policy_id`、结构键、aria 与交互行为不变【test】
+- [x] 3. 精简内置 `profile/policies/anti_laziness.yaml` 的 `description` 与 7 条规则文案（402 → 343 字），保持版本、结构、tag、规则条数与 22 个触发词不变，并写语义映射表 `mapping.md`【test】
+- [x] 4. 用真实内核函数核对公开默认策略 47 条触发/路由样例（22 正例、10 负例、15 边界）与注入预览文本：正例全部 execution、正负与边界变化 0 条，证据存 `evidence/routing_samples_public.json`【test】
+- [x] 5. 运行相关后端测试、前端 GovernancePage 测试与构建，并运行 `scripts/verify_repo.py --frontend` 门禁【test】
+- [x] 6. 复算公开默认页面总字数 1066 → 673（降 36.9%），在报告如实标注未达 50%，并记录外部覆盖包一侧按同一口径的核对结果【test】

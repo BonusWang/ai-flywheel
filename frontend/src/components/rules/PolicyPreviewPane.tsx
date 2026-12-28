@@ -33,20 +33,20 @@ function policyCopy(policyId: PolicyId): PolicyCopy {
   if (policyId === 'anti_laziness') {
     return {
       title: '注入预览',
-      empty: '当前设置下不注入文本：总开关或对应分段已关闭，或规则列表为空。',
-      note: '开局按任务自动路由模式注入：未命中触发词走基线（或轻量），命中走执行（或深审）。',
+      empty: '不注入：开关/分段关或规则空',
+      note: '路由：未命中基线/轻量，命中执行/深审',
     }
   }
   if (policyId === 'user_preferences') {
     return {
-      title: '注入预览 · 协作偏好',
-      empty: '当前设置下不注入文本：总开关已关闭，或四个维度都为空。',
+      title: '协作偏好预览',
+      empty: '不注入：开关关或维度空',
     }
   }
   return {
     title: '执行读取摘要',
-    empty: '没有可读的硬门禁设置。',
-    note: '由 Hook、回执校验与复盘建议直接读取，不进入提示词。',
+    empty: '无硬门禁设置',
+    note: 'Hook/回执/复盘读取，不入提示词',
   }
 }
 
@@ -173,9 +173,9 @@ export const PolicyPreviewPane: React.FC<{
       setCopied(true)
       if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
       copiedTimerRef.current = window.setTimeout(() => setCopied(false), 1500)
-      toast.push('预览文本已复制')
+      toast.push('已复制')
     } catch {
-      toast.push({ message: '浏览器没有允许访问剪贴板，请直接选中文本复制', tone: 'warn' })
+      toast.push({ message: '剪贴板不可用，手动复制', tone: 'warn' })
     }
   }
 
@@ -221,7 +221,7 @@ export const PolicyPreviewPane: React.FC<{
       >
         {error ? (
           <div className="rounded-[var(--radius-control)] border border-hot/30 bg-hot-soft px-3 py-2.5 text-[12.5px] leading-relaxed text-hot">
-            预览请求失败：{error}
+            预览失败：{error}
           </div>
         ) : preview && preview.ok ? (
           !displayText ? (
@@ -240,7 +240,7 @@ export const PolicyPreviewPane: React.FC<{
                       </span>
                       {block.clauses.length > 1 && (
                         <span className="num text-[11px] text-ink-4">
-                          {block.clauses.length} 条
+                          {block.clauses.length}条
                         </span>
                       )}
                     </div>
@@ -280,10 +280,10 @@ export const PolicyPreviewPane: React.FC<{
             </div>
           )
         ) : preview && !preview.ok ? (
-          <p className="text-[13px] leading-relaxed text-ink-3">修正左侧校验问题后显示预览。</p>
+          <p className="text-[13px] leading-relaxed text-ink-3">修正问题后预览</p>
         ) : (
           <p className="text-[13px] leading-relaxed text-ink-3">
-            {loading ? '正在向后端请求预览…' : '等待预览…'}
+            {loading ? '请求中…' : '待预览…'}
           </p>
         )}
       </div>
