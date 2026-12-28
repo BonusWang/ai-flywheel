@@ -386,9 +386,9 @@ def main(argv: list[str] | None = None) -> int:
             auto_seed=args.seed,
             process_role="serve",
         )
-        app = create_app(runtime=rt)
         host = args.host or rt.cfg.server.host
         port = args.port or rt.cfg.server.port
+        app = create_app(runtime=rt, bind_host=host)
         print(f"AI Flywheel running at http://{host}:{port}  (MCP HTTP: http://{host}:{port}/mcp)")
         # Grace window lets the lifespan shutdown (listener/recovery threads) actually run
         # instead of waiting forever on open SSE connections; a Ctrl+C does not interrupt

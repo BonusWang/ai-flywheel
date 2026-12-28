@@ -904,15 +904,18 @@ def test_the_surface_still_opens_when_the_token_is_also_somewhere_else(tmp_path:
 def test_even_a_cors_preflight_passes_with_the_supervisor_identity_on(tmp_path: Path):
     rt = _runtime(tmp_path)
     _enable(rt)
+    # A cross-origin preflight only reaches CORS when the origin is explicitly allowed;
+    # an unconfigured origin is refused by the portal Host/Origin guard with 400.
+    rt.cfg.server.allowed_origins = ["http://elsewhere"]
     preflight = {"Origin": "http://elsewhere", "Access-Control-Request-Method": "PUT"}
     with _client(rt) as client:
         # 浏览器发出的预检不带凭据，照旧由跨域中间件应答。
         plain = client.options("/api/site/config", headers=preflight)
-        assert plain.status_code == 200 and plain.headers.get("access-control-allow-origin") == "*"
+        assert plain.status_code == 200 and plain.headers.get("access-control-allow-origin") == "http://elsewhere"
         # 带着主管令牌的 OPTIONS 也是预检：应答照旧，方法是 OPTIONS 所以不留访问痕迹。
         carrying = client.options("/api/site/config", headers={**preflight, **AUTH})
         assert carrying.status_code == 200
-        assert carrying.headers.get("access-control-allow-origin") == "*"
+        assert carrying.headers.get("access-control-allow-origin") == "http://elsewhere"
         assert TOKEN not in carrying.text
         # 主管自己的接口连预检都要求令牌：浏览器从不调它，调它的客户端带得了 Bearer。
         surface = client.options("/api/supervisor/status", headers=preflight)
@@ -939,7 +942,8 @@ def _serve(app, path: str, query: str) -> tuple[dict, list[dict]]:
         "raw_path": path.encode("ascii"),
         "query_string": query.encode("ascii"),
         "root_path": "",
-        "headers": [],
+        # A real server always hands over a Host header; the portal validates it.
+        "headers": [(b"host", b"127.0.0.1:8765")],
         "client": ("127.0.0.1", 50000),
         "server": ("127.0.0.1", 8000),
     }

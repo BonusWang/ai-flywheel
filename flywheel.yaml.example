@@ -7,6 +7,17 @@ server:
   host: "127.0.0.1"
   port: 8765
   data_dir: "./data"
+  # Extra Host names the portal and MCP HTTP accept besides loopback
+  # (127.0.0.1, localhost, [::1]); any port is accepted. Entries are host names
+  # without a port (IPv6 literals may be bracketed). Keep empty on loopback-only
+  # deployments. When `flywheel serve --host` binds a non-loopback address without
+  # any entry here, Host validation still applies, other Host headers get 400, and a
+  # startup WARNING names this key.
+  allowed_hosts: []
+  # Extra exact origins allowed to call the portal API cross-origin, in the form
+  # `scheme://host[:port]` (e.g. "https://app.example.com"). Same-origin requests are
+  # always allowed; another loopback port is not allowed unless listed here.
+  allowed_origins: []
 
 profile:
   # Default bundled profile (replicable open-source defaults)

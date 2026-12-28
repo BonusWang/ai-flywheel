@@ -229,6 +229,12 @@ AI Flywheel 将客户端会话主档（`sessions`）与流水线任务队列（`
 复制 [`flywheel.yaml.example`](./flywheel.yaml.example) 为 `flywheel.yaml`（已加入 `.gitignore`），即可无侵入挂载私有策略、本地 Skills、Obsidian / Markdown 知识库与 OpenAI 兼容模型：
 
 ```yaml
+server:
+  host: "127.0.0.1"
+  port: 8765
+  allowed_hosts: []                               # 可选：回环之外允许访问门户的主机名（任意端口）
+  allowed_origins: []                             # 可选：同源之外允许跨域调用 API 的精确来源
+
 profile:
   override_dir: "/path/to/your-private-profile"   # 可选：只读挂载个人策略覆盖包
 
@@ -282,6 +288,8 @@ safety_valves:
   auto_approve_writes: false                      # 最终否决权：false 会将 auto 降级为 smart
   model_execution_enabled: null
 ```
+
+> **门户 Host / Origin 边界**：门户与 MCP 入口默认只接受回环 Host（`127.0.0.1`、`localhost`、`[::1]`，任意端口）；其他 Host 返回 400。请求不带 `Origin`（CLI、客户端 Hook、本机脚本）照常放行；带 `Origin` 时只放行与请求同源（协议、主机、端口一致）或在 `server.allowed_origins` 中显式列出的精确来源，其他来源（含 `null`）的实际请求返回 403、预检返回不带 CORS 放行头的 400。`server.allowed_origins` 默认不跨端口放行本机其他端口；`npm run dev` 的前端开发代理保持浏览器 Host（`changeOrigin: false`），因此仍按同源放行。`flywheel serve --host` 绑到非回环地址且未配置 `server.allowed_hosts` 时，校验照常生效，并在启动日志打印一条 WARNING 指明该配置键。
 
 </details>
 

@@ -50,6 +50,14 @@ class ServerConfig(BaseModel):
     host: str = "127.0.0.1"
     port: int = 8765
     data_dir: str = "./data"
+    # Extra Host names the portal (and MCP HTTP) accept besides loopback
+    # (`127.0.0.1`, `localhost`, `[::1]`, any port). Entries are host names without a
+    # port; IPv6 literals may be written bracketed. Default is empty: loopback only.
+    allowed_hosts: list[str] = Field(default_factory=list)
+    # Extra exact origins allowed to call the portal API cross-origin, in the form
+    # `scheme://host[:port]` (for example `https://app.example.com`). Same-origin
+    # requests are always allowed; another loopback port is not allowed by default.
+    allowed_origins: list[str] = Field(default_factory=list)
 
 
 class ProfileConfig(BaseModel):
@@ -777,6 +785,8 @@ EXPLAINED_KEYS: tuple[str, ...] = (
     "server.host",
     "server.port",
     "server.data_dir",
+    "server.allowed_hosts",
+    "server.allowed_origins",
     "profile.default_dir",
     "profile.override_dir",
     "knowledge_sink.type",

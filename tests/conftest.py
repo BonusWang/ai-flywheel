@@ -183,3 +183,28 @@ def make_db(tmp_path: Path) -> Callable[..., FlywheelDB]:
 def register_sample_session() -> Callable[..., SessionRecord]:
     """Factory fixture registering a fictional sample session on a runtime."""
     return build_sample_session
+
+
+def _point_test_client_at_loopback() -> None:
+    """Give ``TestClient(app)`` a loopback Host unless a test asks for another one.
+
+    The portal validates ``Host`` against loopback host names in production. The test
+    client's default ``http://testserver`` would be rejected, and ``testserver`` must
+    not enter the production allow list, so the suite's default base URL is loopback.
+    Tests that exercise Host or Origin validation pass their own ``base_url`` or
+    ``headers``.
+    """
+    from fastapi.testclient import TestClient as _TestClient
+
+    original_init = _TestClient.__init__
+    if getattr(original_init, "_flywheel_loopback_default", False):
+        return
+
+    def __init__(self, app: Any, base_url: str = "http://127.0.0.1:8765", *args: Any, **kwargs: Any) -> None:
+        original_init(self, app, base_url, *args, **kwargs)
+
+    __init__._flywheel_loopback_default = True  # type: ignore[attr-defined]
+    _TestClient.__init__ = __init__  # type: ignore[method-assign]
+
+
+_point_test_client_at_loopback()
