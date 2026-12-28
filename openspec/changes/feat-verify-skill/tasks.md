@@ -23,7 +23,8 @@
   - `scripts/verify_repo.py`：guardrails 132/132、hygiene 712 files clean（0 hits）、openspec scanned 20 / hits 0、pytest 1907 passed；`openspec validate --all --strict`：Totals 20 passed, 0 failed（0 items）。最终树复跑日志存入证据文件。
 - [x] 3.4 确认烟测不触碰运行中的默认服务：实跑前后比对 `/health` 的 `started_at` 未变，无遗留子进程 【real】
   - 实跑前后 `/health` 的 `started_at` 均为 `2026-12-28T12:43:13.498958+08:00`；进程查询无 `verify_smoke` / `mcp-stdio` 残留，临时目录无 `flywheel-smoke-*` 残留。
-- [ ] 3.5 写仓内忽略位置的证据文件（命令与输出摘要）并开非草稿 PR，回读 PR 正文与 Verification 小节 【real】
+- [x] 3.5 写仓内忽略位置的证据文件（命令与输出摘要）并开非草稿 PR，回读 PR 正文与 Verification 小节 【real】
+  - 证据文件 `data/verify-skill-evidence.md`（`.gitignore` 忽略，不入库）；PR #21（base main）已创建，`gh pr view` 回读 `isDraft=false`、`state=OPEN`、正文含 `## Verification` 且 7 条证据分别以 `[real]` / `[test]` / `[static]` 开头、结尾为署名行。
 
 ## 4. 维护者收尾
 
