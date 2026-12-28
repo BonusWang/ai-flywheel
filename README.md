@@ -351,7 +351,10 @@ delivery:
 python scripts/verify_repo.py --core-only  # 快速内核门禁（跳过 tests/plugins）
 python scripts/verify_repo.py              # 全量后端门禁（含 Wiki Schema 与飞书插件套件）
 python scripts/verify_repo.py --frontend   # 全量门禁 + 前端构建
+python scripts/verify_smoke.py             # 隔离运行期烟测：真实 CLI / serve / MCP，空闲端口与临时数据目录
 ```
+
+完整验证流程（跑什么、失败怎么读、证据等级怎么报）见 [`.claude/skills/verify/SKILL.md`](./.claude/skills/verify/SKILL.md)。
 
 ---
 
