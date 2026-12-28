@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -179,3 +180,46 @@ def test_cli_command_puts_global_options_before_the_subcommand(tmp_path: Path):
     assert command.index("--config") < subcommand_index
     assert command.index("--base-dir") < subcommand_index
     assert command[subcommand_index:] == ["doctor", "--json"]
+
+
+# ---------------------------------------------------------------- cli.config.inputs check
+
+
+def _fake_config_input_cli(*, write_on_empty: str | None):
+    """A `run_cli` stand-in for `_check_cli_config_inputs`: valid empty-config doctor, clean bad-YAML failure."""
+
+    def run_cli(python_exe, base_dir, args, *, config_path=None, timeout=60.0):
+        if Path(config_path).name == "empty.yaml":
+            if write_on_empty is not None:
+                (Path(base_dir) / write_on_empty).write_text("created", encoding="utf-8")
+            return subprocess.CompletedProcess(
+                args=args,
+                returncode=0,
+                stdout=json.dumps(smoke._clean_doctor_report()),
+                stderr="",
+            )
+        return subprocess.CompletedProcess(
+            args=args,
+            returncode=1,
+            stdout="",
+            stderr="cannot load configuration: invalid YAML\n",
+        )
+
+    return run_cli
+
+
+def test_cli_config_inputs_passes_when_doctor_writes_no_files(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(smoke, "run_cli", _fake_config_input_cli(write_on_empty=None))
+    check = smoke._check_cli_config_inputs("python-placeholder")
+    assert check.name == "cli.config.inputs"
+    assert check.ok is True, check.summary
+    assert "no files created" in check.summary
+
+
+def test_cli_config_inputs_fails_when_empty_config_doctor_creates_a_file(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(smoke, "run_cli", _fake_config_input_cli(write_on_empty="doctor-created.db"))
+    check = smoke._check_cli_config_inputs("python-placeholder")
+    assert check.name == "cli.config.inputs"
+    assert check.ok is False
+    assert "empty config check created files:" in check.summary
+    assert "doctor-created.db" in check.summary

@@ -601,6 +601,15 @@ def _check_cli_config_inputs(python_exe: str) -> Check:
         empty_path.write_bytes(b"")
         before = _files_under(base)
         empty_proc = run_cli(python_exe, base, ["doctor", "--json"], config_path=empty_path)
+        after_empty = _files_under(base)
+        if after_empty != before:
+            return Check(
+                "cli.config.inputs",
+                False,
+                f"empty config check created files: {sorted(set(after_empty) - set(before))}",
+                [_tail((empty_proc.stdout or "") + (empty_proc.stderr or ""))],
+                time.monotonic() - started,
+            )
         if empty_proc.returncode != 0:
             return Check(
                 "cli.config.inputs",

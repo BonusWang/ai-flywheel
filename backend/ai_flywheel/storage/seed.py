@@ -189,7 +189,7 @@ def seed_demo_data(
             origin_session_key="codex:demo-session-01",
         )
     )
-    r3 = activation.register_rule(
+    activation.register_rule(
         CreateRuleRequest(
             rule_id="rule-config-decouple-guard",
             title="公开产品仓库严禁硬编码个人绝对路径与私有业务域",

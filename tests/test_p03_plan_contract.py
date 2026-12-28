@@ -38,6 +38,7 @@ from ai_flywheel.adapters.runners import (
     DryRunHeuristicRunner,
     OpenAICompatibleRunner,
     PlanDiagnostics,
+    PlanOutcome,
     PlanUnavailableError,
     _build_p03_prompt,
     _plan_from_items,

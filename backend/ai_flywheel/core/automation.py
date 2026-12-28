@@ -22,7 +22,7 @@ from ai_flywheel.adapters.runners.clients import resolve_runner_mode
 from ai_flywheel.config import FlywheelConfig
 from ai_flywheel.core.orchestrator import EventBroker, WorkflowLockError, WorkflowOrchestrator
 from ai_flywheel.core.time_utils import SHANGHAI_TZ, shanghai_now_iso, shanghai_today_ymd
-from ai_flywheel.models import QueueStatus, RunStatus, SessionStatus, WorkflowRunRecord
+from ai_flywheel.models import QueueStatus, RunStatus, SessionStatus
 from ai_flywheel.storage.db import FlywheelDB
 
 logger = logging.getLogger("ai_flywheel.automation")

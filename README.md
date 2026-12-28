@@ -345,7 +345,7 @@ delivery:
 | [`docs/glossary.md`](./docs/glossary.md) | 核心术语与状态名词表 |
 | [`CHANGELOG.md`](./CHANGELOG.md) | 版本演进历史与迁移说明 |
 
-提交或验收前，使用仓库内置门禁脚本一次性校验公开仓卫生、OpenSpec 规格、全量单元测试（含跨层与插件隔离架构不变量）以及前端构建：
+提交或验收前，使用仓库内置门禁脚本一次性校验公开仓卫生、OpenSpec 规格、全量单元测试（含跨层与插件隔离架构不变量）以及前端构建；改动写入链路、API、CLI 或脚本时，再运行隔离的运行期烟测（临时 base-dir 与空闲端口，不接触运行中的服务与真实数据）：
 
 ```bash
 python scripts/verify_repo.py --core-only  # 快速内核门禁（跳过 tests/plugins）

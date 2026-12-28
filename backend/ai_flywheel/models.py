@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator
 
 from ai_flywheel.core.markdown_utils import parse_frontmatter
-from ai_flywheel.core.privacy import PRIVATE_SENSITIVITY, is_sensitive_frontmatter
+from ai_flywheel.core.privacy import is_sensitive_frontmatter
 
 
 def normalize_session_key(client: str = "", session_key: str = "", session_id: str = "") -> str:
