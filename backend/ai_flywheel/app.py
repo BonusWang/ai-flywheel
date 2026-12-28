@@ -9,13 +9,19 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from mcp.server.transport_security import TransportSecuritySettings
 
 from ai_flywheel import __version__
 from ai_flywheel.core.automation import CATCHUP_CHECK_INTERVAL_SECONDS, recovery_watchdog_settings
+from ai_flywheel.core.portal_security import (
+    PortalCORSMiddleware,
+    PortalRequestGuardMiddleware,
+    allowed_mcp_hosts,
+    allowed_mcp_origins,
+    is_loopback_bind_host,
+)
 from ai_flywheel.core.supervisor import (
     SAFE_METHODS,
     SUPERVISOR_SOURCE,
@@ -75,6 +81,7 @@ def create_app(
     base_dir: str | Path | None = None,
     auto_seed: bool = False,
     process_role: str | None = None,
+    bind_host: str | None = None,
 ) -> FastAPI:
     # The role decides what this process does (the recovery loop, the Feishu
     # listener). An explicitly requested role wins; without one the runtime's
@@ -93,10 +100,11 @@ def create_app(
         stateless_http=True,
         transport_security=TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
-            allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*", "127.0.0.1", "localhost", "testserver"],
-            allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
+            allowed_hosts=allowed_mcp_hosts(rt.cfg.server.allowed_hosts),
+            allowed_origins=allowed_mcp_origins(rt.cfg.server.allowed_origins),
         ),
     )
+    effective_bind_host = bind_host or rt.cfg.server.host
 
     recovery_stop: threading.Event | None = None
     recovery_thread: threading.Thread | None = None
@@ -110,6 +118,16 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         nonlocal recovery_stop, recovery_thread, archive_stop, archive_thread
+        if not is_loopback_bind_host(effective_bind_host) and not [
+            host for host in rt.cfg.server.allowed_hosts if str(host).strip()
+        ]:
+            logging.getLogger("ai_flywheel.security").warning(
+                "portal is bound to non-loopback address %r while server.allowed_hosts is "
+                "empty; Host validation still applies, so requests whose Host is not "
+                "loopback (127.0.0.1, localhost, [::1]) will be rejected with 400. Add the "
+                "host name or IP clients use to server.allowed_hosts to allow it.",
+                effective_bind_host,
+            )
         if effective_role == "serve":
             rt.automation.start(process_role=effective_role)
             # Recovery loop: reap runs whose executor is gone and reconcile ask cards.
@@ -207,10 +225,8 @@ def create_app(
     app.state.mcp = mcp_server
 
     app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
+        PortalCORSMiddleware,
+        allowed_origins=rt.cfg.server.allowed_origins,
     )
 
     # Normalize /mcp -> /mcp/ so MCP HTTP clients posting directly to /mcp never hit a 307 redirect
@@ -220,7 +236,7 @@ def create_app(
             request.scope["path"] = "/mcp/"
         return await call_next(request)
 
-    # Added last, so it is the outermost layer: the supervisor's credential is checked
+    # Added after CORS/normalize, so it wraps them: the supervisor's credential is checked
     # before the CORS layer could answer for a request. Its own surface only works with
     # the token; every other request passes exactly as it does without the identity,
     # and the supervisor's token there carries the maintainer's authority.
@@ -253,6 +269,15 @@ def create_app(
             if carriers:
                 _record_supervisor_access(rt, request.method, path, ", ".join(carriers))
         return await call_next(request)
+
+    # Added last, so it is the outermost layer: an invalid Host or Origin is answered
+    # before the credential check, CORS or any route sees the request. ``/mcp`` is
+    # skipped: its own transport security validates Host and Origin.
+    app.add_middleware(
+        PortalRequestGuardMiddleware,
+        allowed_hosts=rt.cfg.server.allowed_hosts,
+        allowed_origins=rt.cfg.server.allowed_origins,
+    )
 
     # Mount official MCP Streamable HTTP at /mcp
     app.mount("/mcp", mcp_http_app)

@@ -351,6 +351,8 @@ class FlywheelRuntime:
         ("server", "host"),
         ("server", "port"),
         ("server", "data_dir"),
+        ("server", "allowed_hosts"),
+        ("server", "allowed_origins"),
         ("delivery", "feishu_cli", "command"),
         ("delivery", "feishu_cli", "command_args"),
         ("delivery", "feishu_cli", "identity"),
