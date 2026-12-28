@@ -82,8 +82,8 @@ MCP_RESOURCE_CATALOG: list[dict[str, str]] = [
     {
         "uri": "flywheel://core-card",
         "title_zh": "核心索引卡",
-        "description_zh": "自动派生的 ≤200 行跨智能体索引卡：生效规则（含未决分歧）、错题观察池聚类、活跃 Skill 实效账本、过期经验卡提醒。",
-        "description": "Derived <=200-line cross-agent index card: active rules with open dissents, mistake-pool clusters, skill effectiveness ledger, expired card warnings.",
+        "description_zh": "自动派生的 ≤200 行跨智能体索引卡：生效规则（含未决分歧）、错题观察池聚类、过期经验卡提醒。",
+        "description": "Derived <=200-line cross-agent index card: active rules with open dissents, mistake-pool clusters, expired card warnings.",
     },
     {
         "uri": "flywheel://policies/active",

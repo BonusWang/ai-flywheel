@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { Layers, Plus } from 'lucide-react'
 import type { RouteIntent } from '../App'
 import { PageHeader, PageShell, UnderlineTabs, tabId, tabPanelId } from '../components/PageLayout'
-import { AssetsFreshnessTab, countAssetAlerts } from '../components/rules/AssetsFreshnessTab'
+import { KnowledgeFreshnessTab, countPendingKnowledgeDocs } from '../components/rules/KnowledgeFreshnessTab'
 import { CluesObservationsTab, countActionableClues } from '../components/rules/CluesObservationsTab'
 import { CoreCardModal } from '../components/rules/CoreCardModal'
 import { PolicyYamlTab } from '../components/rules/PolicyYamlTab'
@@ -35,7 +35,7 @@ const TabSkeleton: React.FC = () => (
 function resolveIntentTab(intent?: RouteIntent): GovernanceTabKey | null {
   if (intent?.rulesTab) return intent.rulesTab
   if (intent?.cluesSub) return 'action'
-  if (intent?.assetsDocFilter || intent?.assetsSkillFilter) return 'assets'
+  if (intent?.assetsDocFilter) return 'assets'
   return null
 }
 
@@ -65,7 +65,6 @@ export const GovernancePage: React.FC<Props> = ({
     intent?.rulesTab,
     intent?.cluesSub,
     intent?.assetsDocFilter,
-    intent?.assetsSkillFilter,
   ])
 
   const gov = useGovernanceData({
@@ -104,22 +103,20 @@ export const GovernancePage: React.FC<Props> = ({
     [gov.observations, gov.dissents, gov.retros]
   )
   const assetsIssueCount = useMemo(
-    () => countAssetAlerts(gov.skills, gov.knowledgeDocs),
-    [gov.skills, gov.knowledgeDocs]
+    () => countPendingKnowledgeDocs(gov.knowledgeDocs),
+    [gov.knowledgeDocs]
   )
 
   const actionHintCount =
     (gov.growth ? gov.growth.red_count + gov.growth.open_dissent_count : 0) +
     (overview?.metrics.open_retro_count ?? 0)
-  const assetsAlertCount = gov.growth
-    ? gov.growth.expired_card_count + gov.growth.stale_skill_count
-    : 0
+  const assetsAlertCount = gov.growth ? gov.growth.expired_card_count : 0
 
   return (
     <PageShell>
       <PageHeader
         title="规则与规矩"
-        subtitle="管理避坑规则、执行规矩、待拍板异常与资产保鲜，保持规则少而精、始终有效。"
+        subtitle="管理避坑规则、执行规矩、待拍板异常与知识保鲜，保持规则少而精、始终有效。"
         actions={
           <>
             <button
@@ -177,13 +174,13 @@ export const GovernancePage: React.FC<Props> = ({
           },
           {
             key: 'assets',
-            label: '资产保鲜',
+            label: '知识保鲜',
             count: gov.loadedTabs.assets ? assetsIssueCount : undefined,
             badge:
               !gov.loadedTabs.assets && assetsAlertCount > 0 ? (
                 <span
                   className="size-1.5 rounded-full bg-amber"
-                  title="存在待检修 Skill 或待复核笔记"
+                  title="存在待复核知识笔记"
                 />
               ) : undefined,
           },
@@ -282,11 +279,9 @@ export const GovernancePage: React.FC<Props> = ({
           {!gov.loadedTabs.assets ? (
             <TabSkeleton />
           ) : (
-            <AssetsFreshnessTab
-              skills={gov.skills}
+            <KnowledgeFreshnessTab
               knowledgeDocs={gov.knowledgeDocs}
               initialDocFilter={intent?.assetsDocFilter}
-              initialSkillFilter={intent?.assetsSkillFilter}
               intentNonce={intent?.nonce}
               onChanged={gov.reloadActive}
             />

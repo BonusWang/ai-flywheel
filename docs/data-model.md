@@ -36,7 +36,7 @@
 | `rules` | 规则主档，含状态、命中统计、双时态血缘（`supersedes_rule_id` / `effective_*`）与高位格治理字段（`why` / `apply_when` / `sunset_condition` / `parked_at`） | 主键 `rule_id` |
 | `mistake_observations` | 错题观察池 | 主键 `obs_id`；`root_cause_key` 唯一 |
 | `dissent_records` | 规则 / 知识 / Skill 的分歧记录 | 主键 `dissent_id` |
-| `flywheel_metrics_snapshots` | 周期性成长指标快照 | 主键 `snapshot_id`；`period_key` 唯一 |
+| `flywheel_metrics_snapshots` | 周期性成长指标快照（`stale_skill_count` 列随 Skill 使用监控退役而冻结：新快照写 0，读取时不输出） | 主键 `snapshot_id`；`period_key` 唯一 |
 
 > 注：网页策略覆盖不入 SQLite，以纯 YAML 文件落盘在 gitignored 的 `data/policies/<policy_id>.yaml`（仅保留变更审计事件于 `audit_events`）。
 
@@ -56,7 +56,7 @@
 |---|---|---|
 | `knowledge_fts` | FTS5 虚拟表：知识库检索索引 | 虚拟表（unindexed 元数据列 + 分词列） |
 | `knowledge_card_metrics` | 知识卡片的表面次数、有效性等级与新鲜度状态 | 主键 `doc_path` |
-| `skill_assets` | Skill 台账：调用次数、验证通过次数与健康状态 | 主键 `skill_name` |
+| `skill_assets` | Skill 登记与生命周期台账：来源目录、指纹、版本与 `retired` / 恢复状态（调用 / 通过 / 失败计数与健康态列随 Skill 使用监控退役而冻结，不再写入） | 主键 `skill_name` |
 
 ### 2.5 系统、字典与统一轨迹
 

@@ -492,15 +492,9 @@ class ReceiptService:
         record.revalidation_effects = effects
         self.db.save_outcome(record)
 
-        # v3: Attribute Skill invocation & pass/fail outcomes (anti-Skill-theater).
-        # Only explicit `failed` outcomes increment `fail_count`; `partial` / `unverified`
-        # still record the invocation without penalizing failure counters.
-        if used_skills:
-            self.db.record_skill_usage(
-                used_skills,
-                status=req.status.value,
-                at=payload["created_at"],
-            )
+        # `used_skills` stays on the outcome record and receipt for traceability, but
+        # Skill usage monitoring is retired: receipts never write `skill_assets` counters
+        # or health states.
 
         # D6 (2026-11-23): helped_count for cards the agent re-read and used.
         # cited_count only when the card also appeared in this task's preflight

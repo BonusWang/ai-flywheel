@@ -19,7 +19,7 @@ export interface DocumentFreshnessMeta {
 }
 
 /**
- * Shared knowledge-note reader modal used by AssetsFreshnessTab.
+ * Shared knowledge-note reader modal used by KnowledgeFreshnessTab.
  * Handles loading skeleton and read error gracefully instead of failing silently.
  * When freshness is passed, provides lightweight control-plane ledger management
  * with zero modifications to source files.

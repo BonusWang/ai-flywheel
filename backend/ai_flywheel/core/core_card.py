@@ -11,8 +11,6 @@ from ai_flywheel.storage.db import FlywheelDB
 
 MAX_LINES = 200
 MAX_BYTES = 24 * 1024
-#: Skill rows shown in the card: only ones actually invoked, best used first.
-MAX_CARD_SKILLS = 16
 #: Experience cards shown: renderable `.md` paths only, freshest ledger order kept.
 MAX_CARD_KNOWLEDGE = 18
 
@@ -97,38 +95,7 @@ def render_core_card(db: FlywheelDB) -> str:
             rc = (obs.get("thinking_root_cause") or obs.get("phenomenon") or "")[:48]
             lines.append(f"- [{badge} · {cnt}/3] `{obs['root_cause_key']}` {obs['title'][:34]} — {rc}")
 
-    lines.extend(["", "## 3. 活跃 Skill 与实效账本"])
-    # Only Skills with real usage and a usable local source (or a failing one worth
-    # repairing). Zero-call flywheel/manual registrations are inventory, not guidance,
-    # and an external observed Skill has no local body to invoke: neither belongs here.
-    used_healthy = [
-        s
-        for s in skills
-        if int(s.get("invoke_count") or 0) > 0
-        and str(s.get("health_state") or "active") in {"active", "failing"}
-    ]
-    used_healthy.sort(
-        key=lambda s: (
-            -int(s.get("invoke_count") or 0),
-            -int(s.get("verified_pass_count") or 0),
-            str(s.get("skill_name") or ""),
-        )
-    )
-    shown_skills = used_healthy[:MAX_CARD_SKILLS]
-    if not shown_skills:
-        lines.append("- 暂无已实测调用的 Skill。")
-    else:
-        for s in shown_skills:
-            inv = int(s.get("invoke_count") or 0)
-            ok = int(s.get("verified_pass_count") or 0)
-            fail = int(s.get("fail_count") or 0)
-            health = " ⚠️需检修" if fail >= 3 else ""
-            desc = str(s.get("description") or "").replace("\n", " ")[:44]
-            # The counter is outcomes whose status is success; the evidence kind behind them
-            # is not checked here, so it is a count of successful receipts, not of real passes.
-            lines.append(f"- `{s['skill_name']}` (调用 {inv} / 成功回执 {ok} / 失败 {fail}{health}) — {desc}")
-
-    lines.extend(["", "## 4. 关键经验卡与时效提醒"])
+    lines.extend(["", "## 3. 关键经验卡与时效提醒"])
     shown_cards: list[tuple[dict[str, Any], dict[str, Any]]] = []
     seen_paths: set[str] = set()
     for km in knowledge_metrics:

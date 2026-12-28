@@ -323,9 +323,15 @@ def test_one_shot_repair_migrations_v5_and_v6_record_and_skip_subsequent_opens(
         ),
         root_cause_key="ghost-v6-key",
     )
+    # Receipts no longer attribute used_skills, so the legacy ledger row is seeded
+    # directly with the old-rule inflated shape (1 partial outcome -> invoke 1, fail 1).
+    rt.db.upsert_skill_asset(
+        skill_name="partial-skill", source_dir="", description="", origin="observed"
+    )
     with rt.db.connect() as conn:
         conn.execute(
-            "UPDATE skill_assets SET fail_count = 1, health_state = 'failing' WHERE skill_name = 'partial-skill'"
+            "UPDATE skill_assets SET invoke_count = 1, verified_pass_count = 0, fail_count = 1, "
+            "health_state = 'failing' WHERE skill_name = 'partial-skill'"
         )
         conn.execute("DELETE FROM schema_migrations WHERE version IN (5, 6)")
 

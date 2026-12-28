@@ -277,7 +277,7 @@ def build_mcp_server(runtime: FlywheelRuntime) -> MCPServer:
         - For deliveries attach checks[].experience with root_cause_key, scope, history_ref,
           path and observed stages only. Cite direct evidence in that check. Use real fail for
           an observed recurrence, real pass for a verified action, omit unknown stages.
-        - used_skills lists local Skills actually invoked during this task (anti-Skill-theater tracking).
+        - used_skills lists local Skills actually invoked during this task; stored with the outcome for traceability only.
         - rule_attributions optionally records how matched rules changed concrete task decisions.
         - Optional delivery evidence (opt-in; pass delivery_id together with delivery_version):
           delivery_version is the idempotency boundary for that delivery_id; replaying the same

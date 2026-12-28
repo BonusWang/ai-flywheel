@@ -970,6 +970,8 @@ def test_governance_example_config_and_cross_layer_parked_status():
     assert parsed.governance.park_after_days == defaults.park_after_days == 60
     assert parsed.governance.park_retire_days == defaults.park_retire_days == 14
     assert parsed.governance.block_single_project_rules is defaults.block_single_project_rules is True
+    assert "stale_skill_days" not in GovernanceConfig.model_fields
+    assert "stale_skill_days" not in example_raw["governance"]
 
     types_ts = (REPO_ROOT / "frontend" / "src" / "types.ts").read_text(encoding="utf-8")
     # `RuleStatus` is generated from the backend models; types.ts re-exports it.
