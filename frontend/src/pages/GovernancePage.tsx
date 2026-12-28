@@ -116,7 +116,7 @@ export const GovernancePage: React.FC<Props> = ({
     <PageShell>
       <PageHeader
         title="规则与规矩"
-        subtitle="管理避坑规则、执行规矩、待拍板异常与知识保鲜，保持规则少而精、始终有效。"
+        subtitle="避坑、执行、拍板与保鲜"
         actions={
           <>
             <button
@@ -168,7 +168,7 @@ export const GovernancePage: React.FC<Props> = ({
               !gov.loadedTabs.action && actionHintCount > 0 ? (
                 <span
                   className="size-1.5 rounded-full bg-amber"
-                  title="存在待拍板错题、分歧或异常线索"
+                  title="有待拍板"
                 />
               ) : undefined,
           },
@@ -180,7 +180,7 @@ export const GovernancePage: React.FC<Props> = ({
               !gov.loadedTabs.assets && assetsAlertCount > 0 ? (
                 <span
                   className="size-1.5 rounded-full bg-amber"
-                  title="存在待复核知识笔记"
+                  title="待复核笔记"
                 />
               ) : undefined,
           },

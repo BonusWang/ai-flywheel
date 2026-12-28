@@ -19,7 +19,7 @@ const POLICY_NAMES: Record<PolicyId, string> = {
 }
 const COMPACT_SOURCE_LABELS: Record<string, string> = {
   default: '默认',
-  profile_override: '个人配置覆盖',
+  profile_override: '个人覆盖',
   ui_override: '网页覆盖',
 }
 const SOURCE_DOT_CLASS: Record<string, string> = {
@@ -360,7 +360,7 @@ export const PolicyYamlTab: React.FC<{
             policyId: currentPolicy,
             draft: currentDraft,
             data: null,
-            error: requestFailureMessage(err, '无法连接后端预览接口'),
+            error: requestFailureMessage(err, '预览不可用'),
           })
           setPreviewLoading(false)
         })
@@ -423,10 +423,10 @@ export const PolicyYamlTab: React.FC<{
       setTexts((prev) => ({ ...prev, [about]: { loaded: storedText, draft: storedText } }))
       setRefusal(null)
       onPolicySaved(result.policy)
-      toast.push('策略已保存')
+      toast.push('已保存')
     } catch (err: unknown) {
       setRefusal({
-        message: requestFailureMessage(err, '保存失败，后端没有确认这次写入'),
+        message: requestFailureMessage(err, '未确认写入'),
         draft: sent,
       })
       toast.push({ message: errorMessage(err, '保存失败'), tone: 'error' })
@@ -444,9 +444,9 @@ export const PolicyYamlTab: React.FC<{
       setTexts((prev) => ({ ...prev, [policyId]: { loaded: storedText, draft: storedText } }))
       setRefusal(null)
       onPolicySaved(result.policy)
-      toast.push('已恢复默认：本机覆盖文件已删除')
+      toast.push('覆盖已删，恢复默认')
     } catch (err: unknown) {
-      toast.push({ message: errorMessage(err, '恢复默认失败'), tone: 'error' })
+      toast.push({ message: errorMessage(err, '恢复失败'), tone: 'error' })
     } finally {
       setBusy(false)
     }
@@ -466,14 +466,14 @@ export const PolicyYamlTab: React.FC<{
   const sourceTextClass = SOURCE_TEXT_CLASS[sourceKey] ?? SOURCE_TEXT_CLASS.default
 
   const stateText = busy
-    ? '正在保存…'
+    ? '保存中…'
     : problemCount
-      ? `${problemCount} 处问题`
+      ? `${problemCount}个问题`
       : previewLoading && dirty
         ? '校验中…'
         : dirty
-          ? '有未保存修改'
-          : '与服务器一致'
+          ? '未保存'
+          : '一致'
 
   const stateDotClass = busy
     ? 'bg-ink-4'
@@ -509,7 +509,7 @@ export const PolicyYamlTab: React.FC<{
             </button>
           </div>
         ) : (
-          <span>{policies ? '服务器没有返回这个策略' : '正在加载策略…'}</span>
+          <span>{policies ? '策略缺失' : '加载中…'}</span>
         )}
       </div>
     )
@@ -517,8 +517,8 @@ export const PolicyYamlTab: React.FC<{
 
   const editableTooltip =
     editableFields.length > 0
-      ? `网页可改字段：${editableFields.join(', ')}`
-      : '当前策略没有网页可改字段'
+      ? `可改：${editableFields.join(', ')}`
+      : '无网页可改'
 
   const refusalLine = refusalShown ? locateIssueLine(refusalShown.message, draft, pathToLine) : undefined
 
@@ -545,7 +545,7 @@ export const PolicyYamlTab: React.FC<{
         <div className="wb-meta min-w-0">
           <span
             className={`inline-flex shrink-0 items-center gap-1.5 font-medium ${sourceTextClass}`}
-            title={item.override_path ? `本机覆盖路径：${item.override_path}` : undefined}
+            title={item.override_path ? `路径：${item.override_path}` : undefined}
           >
             <span aria-hidden="true" className={`size-1.5 rounded-full ${sourceDotClass}`} />
             <span>{sourceLabel}</span>
@@ -561,14 +561,14 @@ export const PolicyYamlTab: React.FC<{
           {item._override_fields && item._override_fields.length > 0 && (
             <span
               className="wb-dot-sep shrink-0 text-[11.5px] text-ink-3"
-              title={`本机覆盖字段：${item._override_fields.join(', ')}`}
+              title={`字段：${item._override_fields.join(', ')}`}
             >
-              覆写 {item._override_fields.length} 项
+              覆写{item._override_fields.length}项
             </span>
           )}
           {overrideCount > 0 && (
             <span className="wb-dot-sep shrink-0 text-[11.5px] text-ink-3">
-              共 {overrideCount} 个网页覆盖
+              共{overrideCount}网页覆盖
             </span>
           )}
         </div>
@@ -579,7 +579,7 @@ export const PolicyYamlTab: React.FC<{
             type="button"
             onClick={() => setSoftWrap((v) => !v)}
             aria-pressed={softWrap}
-            title={softWrap ? '关闭自动换行（横向滚动）' : '开启自动换行'}
+            title={softWrap ? '关闭换行' : '开启换行'}
             className={`pressable inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-[12px] font-medium ${
               softWrap
                 ? 'border-accent/35 bg-accent-softer text-accent-ink'
@@ -594,7 +594,7 @@ export const PolicyYamlTab: React.FC<{
             type="button"
             onClick={() => setShowPreview((v) => !v)}
             aria-pressed={showPreview}
-            title={showPreview ? '收起右侧预览，扩大编辑器宽度' : '展开右侧注入预览'}
+            title={showPreview ? '收起预览' : '显示预览'}
             className={`pressable inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-[12px] font-medium ${
               showPreview
                 ? 'border-accent/35 bg-accent-softer text-accent-ink'
@@ -619,7 +619,7 @@ export const PolicyYamlTab: React.FC<{
                   onClick={discard}
                   disabled={busy}
                   className="btn-secondary"
-                  title="放弃本次未保存的修改"
+                  title="放弃"
                 >
                   <RotateCcw className="size-3.5" />
                   放弃
@@ -630,8 +630,8 @@ export const PolicyYamlTab: React.FC<{
                 confirmLabel="删除本机覆盖文件？"
                 title={
                   item._override_error
-                    ? '删除这个无法读取的覆盖文件'
-                    : '删除本机覆盖文件，回到下层配置'
+                    ? '删损坏覆盖'
+                    : '删覆盖回退'
                 }
                 onConfirm={reset}
                 disabled={busy}
@@ -645,7 +645,7 @@ export const PolicyYamlTab: React.FC<{
               onClick={discard}
               disabled={!dirty || busy}
               className="btn-secondary"
-              title="放弃还没有保存的修改"
+              title="放弃"
             >
               <RotateCcw className="size-3.5" />
               放弃修改
@@ -656,7 +656,7 @@ export const PolicyYamlTab: React.FC<{
             type="button"
             onClick={save}
             disabled={!dirty || busy}
-            title="保存到本机覆盖文件（Ctrl/Cmd+S）"
+            title="保存本机覆盖"
             className="btn-primary-action h-8 rounded-[var(--radius-control)] px-3.5 text-[12.5px]"
           >
             <Save className="size-3.5" />
@@ -682,7 +682,7 @@ export const PolicyYamlTab: React.FC<{
             title={editableTooltip}
           >
             <span aria-hidden="true" className="h-2.5 w-[2.5px] rounded-full bg-accent/80" />
-            <span>可改行青色标示</span>
+            <span>青色可改</span>
           </span>
         )}
 
@@ -766,18 +766,18 @@ export const PolicyYamlTab: React.FC<{
                     onClick={() => editorRef.current?.revealLine(refusalLine)}
                     className="text-left hover:underline"
                   >
-                    第 {refusalLine} 行 · 后端未写入：{refusalShown.message}
+                    第 {refusalLine} 行 · 未写入：{refusalShown.message}
                   </button>
                 ) : (
-                  <>后端未写入：{refusalShown.message}</>
+                  <>未写入：{refusalShown.message}</>
                 )}
               </li>
             )}
             {item._override_error && (
-              <li className="text-amber-ink">本机覆盖文件没有生效：{item._override_error}</li>
+              <li className="text-amber-ink">覆盖未生效：{item._override_error}</li>
             )}
             {item._has_ui_override && !item._override_fields?.length && (
-              <li className="text-ink-3">本机覆盖文件与下层配置相同，现在不改变任何值。</li>
+              <li className="text-ink-3">同下层，无变化</li>
             )}
           </ul>
         </section>

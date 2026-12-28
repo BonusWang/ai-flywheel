@@ -1,0 +1,413 @@
+{
+  "method": "len(text) per counted string: page title/subtitle, tabs, badge hints, policy/source labels, override info, state/empty/notice/error/toast/tooltip/legend copy, preview pane copy; excludes field names, structural keys, policy ids, tags, backend status values, button labels, aria-only label strings, and rendered preview projection (same policy rule strings counted once at source); template strings counted with N=1.",
+  "items": [
+    {
+      "id": "GovernancePage.title",
+      "file": "frontend/src/pages/GovernancePage.tsx",
+      "text": "规则与规矩",
+      "chars": 5
+    },
+    {
+      "id": "GovernancePage.subtitle",
+      "file": "frontend/src/pages/GovernancePage.tsx",
+      "text": "避坑、执行、拍板与保鲜",
+      "chars": 11
+    },
+    {
+      "id": "tab.rules",
+      "file": "frontend/src/pages/GovernancePage.tsx",
+      "text": "避坑规则",
+      "chars": 4
+    },
+    {
+      "id": "tab.guidelines",
+      "file": "frontend/src/pages/GovernancePage.tsx",
+      "text": "执行规矩",
+      "chars": 4
+    },
+    {
+      "id": "tab.action",
+      "file": "frontend/src/pages/GovernancePage.tsx",
+      "text": "待拍板",
+      "chars": 3
+    },
+    {
+      "id": "tab.assets",
+      "file": "frontend/src/pages/GovernancePage.tsx",
+      "text": "知识保鲜",
+      "chars": 4
+    },
+    {
+      "id": "badge.action",
+      "file": "frontend/src/pages/GovernancePage.tsx",
+      "text": "有待拍板",
+      "chars": 4
+    },
+    {
+      "id": "badge.assets",
+      "file": "frontend/src/pages/GovernancePage.tsx",
+      "text": "待复核笔记",
+      "chars": 5
+    },
+    {
+      "id": "policy.anti_laziness",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "反偷懒",
+      "chars": 3
+    },
+    {
+      "id": "policy.hard_gates",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "硬门禁",
+      "chars": 3
+    },
+    {
+      "id": "policy.user_preferences",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "协作偏好",
+      "chars": 4
+    },
+    {
+      "id": "src.default",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "默认",
+      "chars": 2
+    },
+    {
+      "id": "src.profile_override",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "个人覆盖",
+      "chars": 4
+    },
+    {
+      "id": "src.ui_override",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "网页覆盖",
+      "chars": 4
+    },
+    {
+      "id": "error.preview",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "预览不可用",
+      "chars": 5
+    },
+    {
+      "id": "toast.saved",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "已保存",
+      "chars": 3
+    },
+    {
+      "id": "err.save_refusal",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "未确认写入",
+      "chars": 5
+    },
+    {
+      "id": "err.save",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "保存失败",
+      "chars": 4
+    },
+    {
+      "id": "toast.reset",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "覆盖已删，恢复默认",
+      "chars": 9
+    },
+    {
+      "id": "err.reset",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "恢复失败",
+      "chars": 4
+    },
+    {
+      "id": "state.saving",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "保存中…",
+      "chars": 4
+    },
+    {
+      "id": "state.problems",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "1个问题",
+      "chars": 4
+    },
+    {
+      "id": "state.validating",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "校验中…",
+      "chars": 4
+    },
+    {
+      "id": "state.dirty",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "未保存",
+      "chars": 3
+    },
+    {
+      "id": "state.synced",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "一致",
+      "chars": 2
+    },
+    {
+      "id": "empty.server",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "策略缺失",
+      "chars": 4
+    },
+    {
+      "id": "empty.loading",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "加载中…",
+      "chars": 4
+    },
+    {
+      "id": "tip.editable",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "可改：",
+      "chars": 3
+    },
+    {
+      "id": "tip.no_editable",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "无网页可改",
+      "chars": 5
+    },
+    {
+      "id": "tip.override_path",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "路径：",
+      "chars": 3
+    },
+    {
+      "id": "tip.override_fields",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "字段：",
+      "chars": 3
+    },
+    {
+      "id": "meta.override_fields",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "覆写1项",
+      "chars": 4
+    },
+    {
+      "id": "meta.override_count",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "共1网页覆盖",
+      "chars": 6
+    },
+    {
+      "id": "tip.wrap_off",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "关闭换行",
+      "chars": 4
+    },
+    {
+      "id": "tip.wrap_on",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "开启换行",
+      "chars": 4
+    },
+    {
+      "id": "tip.preview_hide",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "收起预览",
+      "chars": 4
+    },
+    {
+      "id": "tip.preview_show",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "显示预览",
+      "chars": 4
+    },
+    {
+      "id": "tip.discard_dirty",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "放弃",
+      "chars": 2
+    },
+    {
+      "id": "tip.discard_plain",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "放弃",
+      "chars": 2
+    },
+    {
+      "id": "tip.reset_err",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "删损坏覆盖",
+      "chars": 5
+    },
+    {
+      "id": "tip.reset_ok",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "删覆盖回退",
+      "chars": 5
+    },
+    {
+      "id": "tip.save",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "保存本机覆盖",
+      "chars": 6
+    },
+    {
+      "id": "legend.editable",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "青色可改",
+      "chars": 4
+    },
+    {
+      "id": "other_dirty",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "未保存：",
+      "chars": 4
+    },
+    {
+      "id": "notice.refusal",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "未写入：",
+      "chars": 4
+    },
+    {
+      "id": "notice.override_err",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "覆盖未生效：",
+      "chars": 6
+    },
+    {
+      "id": "notice.noop",
+      "file": "frontend/src/components/rules/PolicyYamlTab.tsx",
+      "text": "同下层，无变化",
+      "chars": 7
+    },
+    {
+      "id": "mode.execution",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "基线+执行",
+      "chars": 5
+    },
+    {
+      "id": "mode.baseline",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "仅基线",
+      "chars": 3
+    },
+    {
+      "id": "mode.fast",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "轻量",
+      "chars": 2
+    },
+    {
+      "id": "mode.deep",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "深审",
+      "chars": 2
+    },
+    {
+      "id": "preview.anti.title",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "注入预览",
+      "chars": 4
+    },
+    {
+      "id": "preview.anti.empty",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "不注入：开关/分段关或规则空",
+      "chars": 14
+    },
+    {
+      "id": "preview.anti.note",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "路由：未命中触发词走基线/轻量，命中走执行/深审",
+      "chars": 24
+    },
+    {
+      "id": "preview.prefs.title",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "协作偏好预览",
+      "chars": 6
+    },
+    {
+      "id": "preview.prefs.empty",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "不注入：开关关或维度全空",
+      "chars": 12
+    },
+    {
+      "id": "preview.gates.title",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "执行读取摘要",
+      "chars": 6
+    },
+    {
+      "id": "preview.gates.empty",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "无硬门禁设置",
+      "chars": 6
+    },
+    {
+      "id": "preview.gates.note",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "Hook/回执/复盘读取，不入提示词",
+      "chars": 18
+    },
+    {
+      "id": "toast.copied",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "已复制",
+      "chars": 3
+    },
+    {
+      "id": "err.clipboard",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "剪贴板不可用，手动复制",
+      "chars": 11
+    },
+    {
+      "id": "preview.syncing",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "同步中…",
+      "chars": 4
+    },
+    {
+      "id": "tip.copy",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "复制原文",
+      "chars": 4
+    },
+    {
+      "id": "err.preview_fail",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "预览失败：",
+      "chars": 5
+    },
+    {
+      "id": "preview.clause_count",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "1条",
+      "chars": 2
+    },
+    {
+      "id": "preview.fix_issues",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "修正问题后预览",
+      "chars": 7
+    },
+    {
+      "id": "preview.requesting",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "请求中…",
+      "chars": 4
+    },
+    {
+      "id": "preview.waiting",
+      "file": "frontend/src/components/rules/PolicyPreviewPane.tsx",
+      "text": "待预览…",
+      "chars": 4
+    }
+  ]
+}

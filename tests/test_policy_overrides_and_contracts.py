@@ -1999,6 +1999,38 @@ def test_the_public_policies_are_the_unified_three_plus_four_backbone():
     assert (len(prefs["expression_style"]), len(prefs["thinking_framework"]), len(prefs["non_negotiables"])) == (2, 2, 3)
 
 
+def test_slimmed_rules_page_copy_matches_the_recorded_counts():
+    """The slimmed copy has one fixed count; any string growing back fails here."""
+    import importlib.util
+
+    matches = [
+        path
+        for pattern in (
+            "openspec/changes/feat-slim-rules-page-copy/evidence/count_copy.py",
+            "openspec/changes/archive/*-feat-slim-rules-page-copy/evidence/count_copy.py",
+        )
+        for path in REPO_ROOT.glob(pattern)
+    ]
+    assert len(matches) == 1, (
+        f"expected one feat-slim-rules-page-copy evidence script, found {matches}"
+    )
+    script = matches[0]
+    spec = importlib.util.spec_from_file_location("slim_copy_count", script)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    evidence = script.parent
+    policy = module.count_policy(PROFILE / "policies" / "anti_laziness.yaml")
+    frontend = module.count_frontend(evidence / "frontend_after.json")
+    baseline = module.count_frontend(evidence / "frontend_baseline.json")
+
+    assert (baseline["count"], baseline["total"]) == (68, 655)
+    assert (frontend["count"], frontend["total"]) == (68, 346)
+    assert policy["total"] == 343
+    assert policy["total"] + frontend["total"] == 689
+
+
 def test_the_loop_contract_left_the_policy_directory():
     assert not (PROFILE / "policies" / "loop_contract.yaml").exists()
     assert sorted(path.name for path in (PROFILE / "policies").glob("*.yaml")) == [

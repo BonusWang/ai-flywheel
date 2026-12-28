@@ -215,7 +215,7 @@ describe('GovernancePage tab list', () => {
     render(renderPage())
     const tablist = screen.getByRole('tablist', { name: '规则与规矩视图切换' })
     // The 待拍板 hint dot proves the growth payload has already been applied.
-    expect(await screen.findByTitle('存在待拍板错题、分歧或异常线索')).toBeInTheDocument()
+    expect(await screen.findByTitle('有待拍板')).toBeInTheDocument()
     const tab = within(tablist).getByRole('tab', { name: /知识保鲜/ })
     // No pending note: no alert dot for the legacy Skill count, and no number before loading.
     expect(within(tab).queryByTitle(/Skill|待复核/)).not.toBeInTheDocument()
@@ -224,6 +224,32 @@ describe('GovernancePage tab list', () => {
     await user.click(tab)
     expect(await screen.findByText(/所有知识笔记状态良好/)).toBeInTheDocument()
     expect(tab).toHaveTextContent('知识保鲜0')
+  })
+
+  it('titles the 知识保鲜 alert dot 待复核笔记 and keeps the retired Skill repair wording out', async () => {
+    const user = userEvent.setup()
+    // An expired core card raises the hint dot before the tab has loaded.
+    vi.mocked(api.growthMetrics).mockResolvedValueOnce({
+      live: {
+        red_count: 0,
+        observing_pool_count: 0,
+        self_catch_rate: 0,
+        active_rule_count: 0,
+        dormant_rule_count: 0,
+        open_dissent_count: 0,
+        expired_card_count: 1,
+        sample_sufficient: false,
+      },
+    })
+    render(renderPage())
+    const tablist = screen.getByRole('tablist', { name: '规则与规矩视图切换' })
+    const tab = within(tablist).getByRole('tab', { name: /知识保鲜/ })
+    const dot = await within(tab).findByTitle('待复核笔记')
+    expect(dot).toHaveClass('bg-amber')
+
+    await user.click(tab)
+    expect(await screen.findByRole('heading', { name: '知识笔记保鲜期' })).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('待检修')
   })
 
   it('opens 知识保鲜 from the doc deep link with that filter pressed', async () => {
@@ -342,5 +368,9 @@ describe('GovernancePage tab list', () => {
     // Discard so the module-level draft cache does not leak into another test.
     await user.click(screen.getByRole('button', { name: /放弃修改/ }))
     await waitFor(() => expect(screen.getByLabelText('反偷懒策略 YAML')).toHaveValue('policy_id: anti_laziness\nversion: 1\n'))
+
+    // The preview toggle keeps 预览 in its title so the narrow-screen name still names the object.
+    await user.click(screen.getByTitle('收起预览'))
+    expect(screen.getByTitle('显示预览')).toHaveAttribute('aria-pressed', 'false')
   })
 })
