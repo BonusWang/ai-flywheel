@@ -56,7 +56,7 @@ Web 控制台 SHALL 遵循统一的工作台交互规范（浅/深双主题一�
 - 各页面一级子视图统一采用下划线标签栏（`UnderlineTabs`）；在多个面板之间切换的二级控件采用轻分段控件（`SegmentedControl`）；仅做状态筛选的分段控件 MUST 采用 `SegmentedFilterGroup`（`role="group"` 容器与带 `aria-pressed` 的按钮），消除多层胶囊嵌套；
 - 所有切换面板的标签栏（含 `UnderlineTabs`、切换型 `SegmentedControl` 与其承载的面板）MUST 实现 WAI-ARIA Tabs 模式：容器 `role="tablist"`、每个标签 `role="tab"` 并带 `aria-selected` 与 `aria-controls`、每个面板 `role="tabpanel"` 并以 `aria-labelledby` 指回所属标签；标签与面板的 `id` MUST 由同一处规则成对派生；选中标签 `tabindex=0`、其余 `-1`（roving tabindex）；`←`/`→` 循环移动焦点并同步选中、`Home`/`End` 跳到首尾标签，鼠标点击同样切换；同一时刻 MUST 只挂载当前选中的面板，未选中的面板 MUST NOT 留在 DOM 中；
 - 因切换标签而卸载面板前，用户尚未保存的输入 MUST 提升到页面级状态（或等价的跨挂载保留机制），使离开并返回该标签后草稿仍然存在；纯视图选择（当前选中客户端、筛选条件、子视图）不需要跨挂载保留；
-- 沉淀队列、避坑规则、待拍板与知识保鲜统一采用紧凑列表与右侧详情抽屉（`SlideOverDrawer`，移动端自动切为底部浮层），支持 `↑`/`↓` 或 `J`/`K` 连续切条、共享滚动锁与 LIFO `Esc` 栈（含 IME 与非文本复选框保护）；
+- 沉淀队列、避坑规则与待拍板统一采用紧凑列表与右侧详情抽屉（`SlideOverDrawer`，移动端自动切为底部浮层），支持 `↑`/`↓` 或 `J`/`K` 连续切条、共享滚动锁与 LIFO `Esc` 栈（含 IME 与非文本复选框保护）；知识保鲜的知识笔记列表 MUST 采用紧凑列表，点击笔记 MUST 以阅读弹窗（`role="dialog"`）打开全文并沿用共享滚动锁与 LIFO `Esc` 栈，MUST NOT 渲染 Skill 详情抽屉；
 - 「执行规矩」升级为 60/40 且右侧预览可收起的纯 YAML 工作台，提供语法着色、默认开启中文软换行、同步行号对齐及基于 `editable_fields` 的可改/只读行号边条提示；
 - 「今日」页 MUST 在 `PageShell` 的统一版心内以桌面宽屏两栏布局呈现（只做桌面宽屏，不做窄屏适配），继续使用现有主题令牌并保持浅色、深色与跟随系统主题切换可用；状态色语义固定为绿色表示正常、琥珀色表示需要关注、红色表示失败或阻塞、蓝色表示可操作；首页 MUST 去掉装饰性渐变、无意义徽标与大图表，以列表而非时间线呈现待处理项。
 
@@ -84,7 +84,7 @@ Web 控制台 SHALL 遵循统一的工作台交互规范（浅/深双主题一�
 
 ### Requirement: Skill 实效账本只读查询接口
 **Reason**: Skill 使用情况监控整体退役，「资产保鲜」更名「知识保鲜」不再展示 Skill 使用效果，`GET /api/site/skills` 没有其他消费者。
-**Migration**: 删除列表接口；Skill 正文预览保留在 `GET /api/site/skills/{skill_name}/preview`，Skill 登记与本地探测由设置页与 `GET /api/site/overview` 的 `probed_skills` 提供。
+**Migration**: 删除列表接口；Skill 正文预览保留在 `GET /api/site/skills/{skill_name}/preview`，Skill 登记与本地探测由设置页使用的 `GET /api/site/connect`（`probed_skills`）提供。
 
 ### Requirement: Skill 实效账本与经验卡保鲜口径与探测/健康卡一致
 **Reason**: 该要求的前半（`GET /api/site/skills` 合并实效账本与本地探测）随 Skill 使用监控一并退役；经验卡保鲜一致性保留并改由「经验卡保鲜口径与探测/健康卡一致」承载。
