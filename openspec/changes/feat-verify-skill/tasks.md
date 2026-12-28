@@ -8,9 +8,10 @@
 
 ## 2. 实现
 
-- [ ] 2.1 新增 `scripts/verify_smoke.py`：阳性对照、真实 CLI / MCP stdio / serve 烟测与边界破坏检查，临时 base-dir + 空闲端口隔离与进程树清理 【test】
-- [ ] 2.2 新增 `.claude/skills/verify/SKILL.md`：触发范围、三段验证流程、耗时与失败处理、证据报告模板 【static】
-- [ ] 2.3 新增 `tests/test_verify_smoke.py`：钉住阳性对照、载荷校验器、坏桩失败 / 好桩通过、环境清除与命令参数顺序 【test】
+- [x] 2.1 新增 `scripts/verify_smoke.py`：阳性对照、真实 CLI / MCP stdio / serve 烟测与边界破坏检查，临时 base-dir + 空闲端口隔离与进程树清理 【test】
+- [x] 2.2 新增 `.claude/skills/verify/SKILL.md`：触发范围、三段验证流程、耗时与失败处理、证据报告模板 【static】
+- [x] 2.3 新增 `tests/test_verify_smoke.py`：钉住阳性对照、载荷校验器、坏桩失败 / 好桩通过、环境清除与命令参数顺序 【test】
+  - `pytest tests/test_verify_smoke.py -q` → 10 passed；阳性对照 10/10 命中（不可达端口、HTTP 500、错误形状、错误版本、非 JSON 与校验器必坏 / 干净样本）。
 
 ## 3. 验证
 
